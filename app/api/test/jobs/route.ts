@@ -12,7 +12,7 @@ import {
   toJobView,
   type JobConfig,
 } from './lib/jobStore';
-import { runJob } from './lib/jobRunner';
+import { enqueueOrRun, restoreQueuedJobs } from './lib/hostQueue';
 import { scheduleJobStart, cancelScheduledStart, restoreScheduledJobs } from './lib/jobScheduler';
 
 /** GET /api/test/jobs - 获取任务列表（支持摘要模式与服务端分页） */
@@ -27,6 +27,8 @@ export async function GET(request: NextRequest) {
 
   // 服务器重启后，前端首次拉取任务列表时重新挂起未执行的定时任务（幂等）
   restoreScheduledJobs();
+  // 服务器重启后，为排队中的任务重新派发（幂等）
+  restoreQueuedJobs();
 
   const allJobs = getAllJobs();
   const total = allJobs.length;
@@ -96,10 +98,8 @@ export async function POST(request: NextRequest) {
       addJobLog(job.id, 'info', `任务已排定，将于 ${new Date(scheduleAt).toLocaleString()} 自动开始`);
       scheduleJobStart(job.id, scheduleAt);
     } else {
-      // 在后台启动任务，不阻塞 HTTP 响应
-      runJob(job.id).catch((err) => {
-        console.error(`[Jobs API] Job ${job.id} crashed:`, err);
-      });
+      // 在后台启动任务；同主机已有任务在运行时自动进入排队
+      enqueueOrRun(job.id);
     }
 
     return NextResponse.json({ success: true, job: getJob(job.id) || job });
@@ -133,8 +133,8 @@ export async function DELETE(request: NextRequest) {
 
   if (status) {
     const statuses = status.split(',').filter((s) =>
-      ['pending', 'running', 'completed', 'aborted', 'error'].includes(s)
-    ) as Array<'pending' | 'running' | 'completed' | 'aborted' | 'error'>;
+      ['pending', 'queued', 'running', 'completed', 'aborted', 'error'].includes(s)
+    ) as Array<'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error'>;
     if (statuses.length === 0) {
       return NextResponse.json(
         { success: false, message: '无效的状态' },

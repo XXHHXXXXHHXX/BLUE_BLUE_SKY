@@ -365,7 +365,7 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           (j: Job) =>
             j.clientId === myClientId &&
             j.config.host === tab.sshConfig.host &&
-            (j.status === 'running' || j.status === 'pending')
+            (j.status === 'running' || j.status === 'pending' || j.status === 'queued')
         );
         if (runningJob) {
           // 已关联该任务且正在轮询时，避免重复恢复日志/结果导致重复输出
@@ -430,7 +430,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           prevJobStatusRef.current = runningJob.status;
           const pendingHint = runningJob.status === 'pending' && runningJob.scheduledStartAt
             ? `（定时任务，将于 ${new Date(runningJob.scheduledStartAt).toLocaleString()} 自动开始）`
-            : '';
+            : runningJob.status === 'queued'
+              ? '（目标主机正在执行其他任务，已排队等待）'
+              : '';
           addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 已恢复关联到后台任务 [${runningJob.id}]${pendingHint}`);
         } else if (activeJobIdRef.current || tab.isRunningTest) {
           // 当前主机没有运行中的后台任务，但标签页仍被标记为运行中：
@@ -1039,10 +1041,14 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
-          : '，正在运行中';
+          : job.status === 'queued'
+            ? '，目标主机正在执行其他任务，已进入排队'
+            : '，正在运行中';
         addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 后台任务已创建 [${job.id}]${scheduleHint}...`);
         if (job.scheduledStartAt) {
           message.success(`定时任务已创建，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`);
+        } else if (job.status === 'queued') {
+          message.info('目标主机正在执行其他任务，新任务已排队，前面的任务完成后会自动开始');
         }
       } else {
         throw new Error('创建后台任务失败');
@@ -1339,10 +1345,14 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
-          : '，正在运行中';
+          : job.status === 'queued'
+            ? '，目标主机正在执行其他任务，已进入排队'
+            : '，正在运行中';
         addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 流水线后台任务已创建 [${job.id}]${scheduleHint}...`);
         if (job.scheduledStartAt) {
           message.success(`定时流水线任务已创建，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`);
+        } else if (job.status === 'queued') {
+          message.info('目标主机正在执行其他任务，流水线任务已排队，前面的任务完成后会自动开始');
         }
       } else {
         throw new Error('创建流水线后台任务失败');
@@ -1456,8 +1466,13 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
-          : '，正在运行中';
+          : job.status === 'queued'
+            ? '，目标主机正在执行其他任务，已进入排队'
+            : '，正在运行中';
         addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 火眼后台任务已创建 [${job.id}]${scheduleHint}...`);
+        if (job.status === 'queued') {
+          message.info('目标主机正在执行其他任务，火眼任务已排队，前面的任务完成后会自动开始');
+        }
       } else {
         throw new Error('创建火眼后台任务失败');
       }

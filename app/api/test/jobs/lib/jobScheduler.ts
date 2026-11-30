@@ -1,6 +1,6 @@
 /** 定时任务调度器 - 到点后自动启动后台测试任务（单阶段与流水线通用） */
 import { getAllJobs, getJob, updateJob, addJobLog } from './jobStore';
-import { runJob } from './jobRunner';
+import { enqueueOrRun } from './hostQueue';
 
 /** setTimeout 的最大延迟（约 24.8 天），超过需要分段重新挂起 */
 const MAX_TIMEOUT = 2_147_483_647;
@@ -29,9 +29,8 @@ function fire(jobId: string): void {
 
   addJobLog(jobId, 'info', '定时启动时间已到，开始执行任务');
   updateJob(jobId, { scheduledStartAt: undefined });
-  runJob(jobId).catch((err) => {
-    console.error(`[JobScheduler] Job ${jobId} crashed:`, err);
-  });
+  // 同主机已有任务在运行时自动排队
+  enqueueOrRun(jobId);
 }
 
 /** 为任务挂起定时器；startAt 非法则忽略，已过期则立即启动 */

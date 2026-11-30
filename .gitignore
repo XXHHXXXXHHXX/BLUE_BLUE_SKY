@@ -45,6 +45,7 @@ tsconfig.tsbuildinfo
 .data/logs/
 .data/records/
 .data/serial-parse-templates.json
+.data/sessions.json
 .data/ai-sessions.json
 .data/ai-plugins/
 .data/ai-plugin-state.json

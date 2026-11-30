@@ -1,8 +1,9 @@
 /**
  * SSH会话管理 Store - 类似于XShell的会话管理
+ * 会话以服务器端存储为准（所有用户共享），localStorage 仅作为离线降级缓存。
  */
 import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
+import { persist } from 'zustand/middleware';
 
 export interface SSHSession {
   id: string;
@@ -21,8 +22,10 @@ export interface SSHSession {
 
 interface SSHSessionState {
   sessions: SSHSession[];
-  
+
   // Actions
+  /** 从服务器拉取会话（失败时保留本地缓存） */
+  loadSessions: () => Promise<void>;
   addSession: (session: Omit<SSHSession, 'id' | 'createdAt' | 'updatedAt' | 'useCount'>) => void;
   removeSession: (id: string) => void;
   updateSession: (id: string, updates: Partial<Omit<SSHSession, 'id'>>) => void;
@@ -50,10 +53,32 @@ const decryptPassword = (encrypted: string): string => {
   }
 };
 
+/** 把单条会话写入服务器（失败静默，本地已有副本） */
+function pushSessionToServer(session: SSHSession): void {
+  void fetch('/api/test/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'ssh', session }),
+  }).catch(() => { /* ignore */ });
+}
+
 export const useSSHSessionStore = create<SSHSessionState>()(
   persist(
     (set, get) => ({
       sessions: [],
+
+      loadSessions: async () => {
+        try {
+          const res = await fetch('/api/test/sessions?kind=ssh');
+          if (!res.ok) return;
+          const data = await res.json();
+          if (data.success && Array.isArray(data.sessions)) {
+            set({ sessions: data.sessions as SSHSession[] });
+          }
+        } catch {
+          // 网络失败：保留本地缓存
+        }
+      },
 
       addSession: (sessionData) => {
         const now = new Date().toISOString();
@@ -75,33 +100,40 @@ export const useSSHSessionStore = create<SSHSessionState>()(
         set((state) => ({
           sessions: [...state.sessions, newSession],
         }));
+        pushSessionToServer(newSession);
       },
 
       removeSession: (id) => {
         set((state) => ({
           sessions: state.sessions.filter((s) => s.id !== id),
         }));
+        void fetch(`/api/test/sessions?kind=ssh&id=${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        }).catch(() => { /* ignore */ });
       },
 
       updateSession: (id, updates) => {
+        let updated: SSHSession | undefined;
         set((state) => ({
           sessions: state.sessions.map((s) => {
             if (s.id !== id) return s;
-            
-            const updated: SSHSession = {
+
+            const next: SSHSession = {
               ...s,
               ...updates,
               updatedAt: new Date().toISOString(),
             };
-            
+
             // 如果更新了密码，需要重新加密
             if (updates.passwordEncrypted) {
-              updated.passwordEncrypted = encryptPassword(updates.passwordEncrypted);
+              next.passwordEncrypted = encryptPassword(updates.passwordEncrypted);
             }
-            
-            return updated;
+
+            updated = next;
+            return next;
           }),
         }));
+        if (updated) pushSessionToServer(updated);
       },
 
       getSessionById: (id) => {
@@ -115,13 +147,15 @@ export const useSSHSessionStore = create<SSHSessionState>()(
       },
 
       recordUsage: (id) => {
+        let updated: SSHSession | undefined;
         set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.id === id
-              ? { ...s, useCount: s.useCount + 1, lastUsedAt: new Date().toISOString() }
-              : s
-          ),
+          sessions: state.sessions.map((s) => {
+            if (s.id !== id) return s;
+            updated = { ...s, useCount: s.useCount + 1, lastUsedAt: new Date().toISOString() };
+            return updated;
+          }),
         }));
+        if (updated) pushSessionToServer(updated);
       },
 
       searchSessions: (keyword) => {
@@ -157,3 +191,8 @@ export const useSSHSessionStore = create<SSHSessionState>()(
     }
   )
 );
+
+// 客户端初始化时从服务器拉取会话（失败保留本地缓存）
+if (typeof window !== 'undefined') {
+  void useSSHSessionStore.getState().loadSessions();
+}

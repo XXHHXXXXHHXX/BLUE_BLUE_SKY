@@ -177,9 +177,11 @@ export interface Job {
   /** 创建任务的浏览器客户端 ID，用于多人共用时区分任务归属 */
   clientId?: string;
   name: string;
-  status: 'pending' | 'running' | 'completed' | 'aborted' | 'error';
+  status: 'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error';
   /** 定时启动时间（ISO 字符串）；设置后任务保持 pending，到点自动开始执行 */
   scheduledStartAt?: string;
+  /** 进入目标主机排队的时间（ISO 字符串）；status === 'queued' 时有值 */
+  queuedAt?: string;
   config: JobConfig;
   progress: {
     currentIteration: number;
@@ -295,8 +297,10 @@ function loadJobs(): void {
       // 定时任务：仍处于 pending 且计划时间未到，保留 pending 由调度器重新挂起；
       // 计划时间已过的定时任务同样保留 pending，由调度器立即启动
       const isScheduled = job.status === 'pending' && !!job.scheduledStartAt;
+      // 排队中的任务保留 queued，由 hostQueue.restoreQueuedJobs 重新派发
+      const isQueued = job.status === 'queued';
       // 恢复时，正在运行或等待中的任务标记为中断（因为服务器可能已重启）
-      if (!isScheduled && (job.status === 'running' || job.status === 'pending')) {
+      if (!isScheduled && !isQueued && (job.status === 'running' || job.status === 'pending')) {
         job.status = 'aborted';
         job.errorMessage = '服务器重启，任务已中止';
         if (job.logs.length >= MAX_LOGS_PER_JOB) {
@@ -775,7 +779,23 @@ export function isJobRunnerActive(id: string): boolean {
 
 export function requestAbortJob(id: string): boolean {
   const job = jobs.get(id);
-  if (!job || (job.status !== 'running' && job.status !== 'pending')) return false;
+  if (!job || (job.status !== 'running' && job.status !== 'pending' && job.status !== 'queued')) {
+    return false;
+  }
+
+  // 排队中的任务没有运行器，直接移出队列
+  if (job.status === 'queued') {
+    job.status = 'aborted';
+    job.queuedAt = undefined;
+    job.updatedAt = new Date().toISOString();
+    job.logs.push({
+      type: 'info',
+      message: '排队中的任务已取消',
+      timestamp: new Date().toISOString(),
+    });
+    saveJobs(id);
+    return true;
+  }
   job.abortRequested = true;
   job.updatedAt = new Date().toISOString();
   saveJobs(id);
@@ -1066,7 +1086,7 @@ export function batchDeleteJobs(ids: string[]): { deleted: string[]; failed: str
   return { deleted, failed };
 }
 
-export function deleteJobsByStatus(statuses: Array<'pending' | 'running' | 'completed' | 'aborted' | 'error'>): { deleted: string[] } {
+export function deleteJobsByStatus(statuses: Array<'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error'>): { deleted: string[] } {
   const toDelete: string[] = [];
   for (const [id, job] of jobs) {
     if (statuses.includes(job.status)) {

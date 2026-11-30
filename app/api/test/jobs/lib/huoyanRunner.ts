@@ -396,6 +396,11 @@ export async function runHuoyanJob(jobId: string): Promise<void> {
     }
   } finally {
     unregisterJobRunner(jobId);
+    // 火眼任务结束：启动同主机队列中的下一个任务
+    const hook = (globalThis as Record<string, unknown>)['__blue_sky_job_finished_hook__'] as
+      | ((id: string) => void)
+      | undefined;
+    hook?.(jobId);
   }
 }
 

@@ -215,7 +215,7 @@ export function createTestJob(input: CreateJobInput): { job?: Record<string, unk
 export function stopTestJob(jobId: string): { stopped: boolean; error?: string } {
   const job = getJob(jobId);
   if (!job) return { stopped: false, error: `任务不存在: ${jobId}` };
-  if (job.status !== 'running' && job.status !== 'pending') {
+  if (job.status !== 'running' && job.status !== 'pending' && job.status !== 'queued') {
     return { stopped: false, error: `任务当前状态为 ${job.status}，无法停止` };
   }
   const ok = requestAbortJob(jobId);

@@ -220,6 +220,8 @@ export default function JobListPage() {
     switch (status) {
       case 'running':
         return <Badge status="processing" text="运行中" />;
+      case 'queued':
+        return <Badge status="default" color="orange" text="排队中" />;
       case 'pending':
         return <Badge status="warning" text="等待中" />;
       case 'completed':
@@ -261,6 +263,11 @@ export default function JobListPage() {
       render: (status, record) => (
         <Space direction="vertical" size={0}>
           {getStatusTag(status)}
+          {record.status === 'queued' && (
+            <Text type="secondary" style={{ fontSize: 11 }}>
+              等待主机 {record.config?.host || ''} 空闲后自动开始
+            </Text>
+          )}
           {record.status === 'pending' && record.scheduledStartAt && (
             <Text type="secondary" style={{ fontSize: 11 }}>
               定时 {new Date(record.scheduledStartAt).toLocaleString()}
@@ -392,15 +399,15 @@ export default function JobListPage() {
               </Button>
             </Tooltip>
           )}
-          {(record.status === 'running' || record.status === 'pending') && (
-            <Tooltip title="中止任务">
+          {(record.status === 'running' || record.status === 'pending' || record.status === 'queued') && (
+            <Tooltip title={record.status === 'queued' ? '取消排队' : '中止任务'}>
               <Button
                 danger
                 size="small"
                 icon={<StopOutlined />}
                 onClick={() => handleAbort(record.id)}
               >
-                中止
+                {record.status === 'queued' ? '取消排队' : '中止'}
               </Button>
             </Tooltip>
           )}

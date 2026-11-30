@@ -27,6 +27,14 @@ import { compileTemplateSnapshot } from '../../../../../src/server/serialTemplat
 import type { CompiledSerialTemplate } from '../../../../../src/utils/serialTemplateContract';
 import { runHuoyanJob, runHuoyanStage, cancelActiveHuoyan } from './huoyanRunner';
 
+/** 任务结束后通知主机队列派发下一个任务（通过 globalThis 钩子避免循环依赖） */
+function notifyHostQueue(jobId: string): void {
+  const hook = (globalThis as Record<string, unknown>)['__blue_sky_job_finished_hook__'] as
+    | ((id: string) => void)
+    | undefined;
+  hook?.(jobId);
+}
+
 /** 单条监控命令的运行状态（SSH 轮询 / 持续模式 / 串口采集） */
 interface MonitorState {
   dataPoints: Array<{ timestamp: string; value: number; raw: string }>;
@@ -274,12 +282,13 @@ function configToStage(config: JobConfig): PipelineStage {
 
 /** 执行后台任务 */
 export async function runJob(jobId: string, options?: RunJobOptions): Promise<void> {
-  const { resumeFromIteration } = options || {};
   const job = getJob(jobId);
   if (!job) {
     console.error(`[JobRunner] Job ${jobId} not found`);
     return;
   }
+  // 恢复起点优先取入参；排队后启动时入参已丢失，回退到任务上保存的恢复点
+  const resumeFromIteration = options?.resumeFromIteration ?? job.resumeFromIteration;
 
   // 同一任务只允许一个运行器：重复调用（页面重复提交/重试）会重复向火眼队列追加用例
   if (isJobRunnerActive(jobId)) {
@@ -1637,5 +1646,7 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
     cleanupMonitors();
     cleanupLogMonitor();
     ssh.dispose();
+    // 任务结束（完成/出错/中止）后启动同主机队列中的下一个任务
+    notifyHostQueue(jobId);
   }
 }

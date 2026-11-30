@@ -1,6 +1,7 @@
 /**
  * BMC 会话管理 Store - 类似 Xshell 的会话持久化
- * 与拓扑完全解耦，独立存储在 localStorage 中
+ * 与拓扑完全解耦。会话以服务器端存储为准（所有用户共享），
+ * localStorage 仅作为离线降级缓存。
  */
 import { create } from 'zustand';
 import type { BMCConfig } from '../types/topology';
@@ -17,10 +18,10 @@ interface BMCSessionState {
   activeSessionId: string | null;   // 当前在面板中选中编辑的会话
   connectedSessionId: string | null; // 已通过测试连接、可用于监控的会话
 
-  // 初始化加载
-  loadSessions: () => void;
+  // 初始化加载（从服务器拉取，失败时回退本地缓存）
+  loadSessions: () => Promise<void>;
 
-  // CRUD
+  // CRUD（写操作同步到服务器）
   addSession: (session: Omit<BMCSession, 'id'>) => string;
   updateSession: (id: string, updates: Partial<Omit<BMCSession, 'id'>>) => void;
   deleteSession: (id: string) => void;
@@ -59,14 +60,49 @@ function saveToStorage(sessions: BMCSession[]) {
   }
 }
 
+/** 从服务器拉取会话；失败返回 null（调用方回退本地缓存） */
+async function fetchSessionsFromServer(): Promise<BMCSession[] | null> {
+  try {
+    const res = await fetch('/api/test/sessions?kind=bmc');
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data.success || !Array.isArray(data.sessions)) return null;
+    return data.sessions as BMCSession[];
+  } catch {
+    return null;
+  }
+}
+
+/** 把单条会话写入服务器（失败静默，本地已有副本） */
+function pushSessionToServer(session: BMCSession): void {
+  void fetch('/api/test/sessions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind: 'bmc', session }),
+  }).catch(() => { /* ignore */ });
+}
+
+/** 从服务器删除会话 */
+function deleteSessionOnServer(id: string): void {
+  void fetch(`/api/test/sessions?kind=bmc&id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  }).catch(() => { /* ignore */ });
+}
+
 export const useBMCSessionStore = create<BMCSessionState>((set, get) => ({
   sessions: [],
   activeSessionId: null,
   connectedSessionId: null,
 
-  loadSessions: () => {
-    const sessions = loadFromStorage();
-    set({ sessions });
+  loadSessions: async () => {
+    // 先展示本地缓存，避免等待网络时列表空白
+    const cached = loadFromStorage();
+    if (cached.length > 0) set({ sessions: cached });
+    const remote = await fetchSessionsFromServer();
+    if (remote) {
+      set({ sessions: remote });
+      saveToStorage(remote);
+    }
   },
 
   addSession: (session) => {
@@ -75,6 +111,7 @@ export const useBMCSessionStore = create<BMCSessionState>((set, get) => ({
     const sessions = [...get().sessions, newSession];
     set({ sessions, activeSessionId: id });
     saveToStorage(sessions);
+    pushSessionToServer(newSession);
     return id;
   },
 
@@ -84,6 +121,8 @@ export const useBMCSessionStore = create<BMCSessionState>((set, get) => ({
     );
     set({ sessions });
     saveToStorage(sessions);
+    const updated = sessions.find((s) => s.id === id);
+    if (updated) pushSessionToServer(updated);
   },
 
   deleteSession: (id) => {
@@ -96,6 +135,7 @@ export const useBMCSessionStore = create<BMCSessionState>((set, get) => ({
       connectedSessionId: nextConnected,
     });
     saveToStorage(sessions);
+    deleteSessionOnServer(id);
   },
 
   setActiveSessionId: (id) => set({ activeSessionId: id }),
@@ -134,7 +174,7 @@ export const useBMCSessionStore = create<BMCSessionState>((set, get) => ({
   },
 }));
 
-// 客户端初始化时自动加载
+// 客户端初始化时自动加载（先从服务器拉取，失败回退本地缓存）
 if (typeof window !== 'undefined') {
-  useBMCSessionStore.getState().loadSessions();
+  void useBMCSessionStore.getState().loadSessions();
 }

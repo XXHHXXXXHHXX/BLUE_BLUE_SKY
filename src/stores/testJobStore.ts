@@ -171,9 +171,11 @@ export interface Job {
   /** 创建任务的浏览器客户端 ID，用于多人共用时区分任务归属 */
   clientId?: string;
   name: string;
-  status: 'pending' | 'running' | 'completed' | 'aborted' | 'error';
+  status: 'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error';
   /** 定时启动时间（ISO 字符串）；设置后任务保持 pending，到点自动开始执行 */
   scheduledStartAt?: string;
+  /** 进入目标主机排队的时间（ISO 字符串）；status === 'queued' 时有值 */
+  queuedAt?: string;
   config: JobConfig;
   progress: {
     currentIteration: number;
@@ -411,7 +413,8 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
   getRunningJobForTab: (tabId) => {
     return get().jobs.find(
       (j) =>
-        j.tabId === tabId && (j.status === 'running' || j.status === 'pending')
+        j.tabId === tabId &&
+        (j.status === 'running' || j.status === 'pending' || j.status === 'queued')
     );
   },
 }));

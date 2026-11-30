@@ -325,6 +325,8 @@ export default function JobDetailPage() {
     switch (status) {
       case 'running':
         return <Badge status="processing" text="运行中" />;
+      case 'queued':
+        return <Badge status="default" color="orange" text="排队中" />;
       case 'pending':
         return <Badge status="warning" text="等待中" />;
       case 'completed':
@@ -360,7 +362,7 @@ export default function JobDetailPage() {
       },
       isSSHConnected: true,
       isTestingConnection: false,
-      testStatus: job.status === 'running' || job.status === 'pending' ? 'testing' :
+      testStatus: job.status === 'running' || job.status === 'pending' || job.status === 'queued' ? 'testing' :
                   job.status === 'completed' ? 'completed' :
                   job.status === 'error' ? 'error' : 'idle',
       testError: job.errorMessage || null,
@@ -409,7 +411,7 @@ export default function JobDetailPage() {
         monitorResults: r.monitorResults,
       })),
       currentIteration: job.progress.currentIteration,
-      isRunningTest: job.status === 'running' || job.status === 'pending',
+      isRunningTest: job.status === 'running' || job.status === 'pending' || job.status === 'queued',
     };
   }, [job]);
 
@@ -486,6 +488,9 @@ export default function JobDetailPage() {
           <Title level={5} style={{ margin: 0 }}>{job.name}</Title>
           {getStatusTag(job.status)}
           <Tag color="blue">{job.config.host}</Tag>
+          {job.status === 'queued' && (
+            <Tag color="orange">排队中，等待主机空闲</Tag>
+          )}
           {job.status === 'pending' && job.scheduledStartAt && (
             <Tag color="orange">
               定时 {new Date(job.scheduledStartAt).toLocaleString()}
@@ -506,9 +511,9 @@ export default function JobDetailPage() {
               恢复
             </Button>
           )}
-          {(job.status === 'running' || job.status === 'pending') && (
+          {(job.status === 'running' || job.status === 'pending' || job.status === 'queued') && (
             <Button danger size="small" icon={<StopOutlined />} onClick={handleAbort}>
-              中止
+              {job.status === 'queued' ? '取消排队' : '中止'}
             </Button>
           )}
         </Space>

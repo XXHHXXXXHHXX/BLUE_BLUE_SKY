@@ -1,7 +1,7 @@
 /** 后台测试任务 API - 恢复任务 */
 import { NextResponse } from 'next/server';
 import { resumeJob, isJobRunnerActive } from '../../lib/jobStore';
-import { runJob } from '../../lib/jobRunner';
+import { enqueueOrRun } from '../../lib/hostQueue';
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -29,10 +29,8 @@ export async function POST(_request: Request, { params }: RouteParams) {
     );
   }
 
-  // 在后台启动任务，不阻塞 HTTP 响应；从中止处继续而非重跑
-  runJob(id, { resumeFromIteration: job.resumeFromIteration }).catch((err) => {
-    console.error(`[Jobs API] Resume job ${id} crashed:`, err);
-  });
+  // 在后台启动任务；同主机已有任务在运行时自动排队
+  enqueueOrRun(id, { resumeFromIteration: job.resumeFromIteration });
 
   return NextResponse.json({ success: true, message: '任务已恢复', job });
 }
