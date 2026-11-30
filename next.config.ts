@@ -3,6 +3,11 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   // 移除 output: 'export' 以启用 API Routes 服务器模式
   distDir: 'dist',
+  // 显式限定文件追踪根为项目目录。
+  // 否则 Next 会向上查找 lockfile：部署机 /home/<user>/ 下若有游离的
+  // package-lock.json，会把整个家目录（可能数百 GB）当作工作区根做文件追踪，
+  // 构建时内存暴涨并 OOM。
+  outputFileTracingRoot: process.cwd(),
   images: {
     unoptimized: true,
   },
