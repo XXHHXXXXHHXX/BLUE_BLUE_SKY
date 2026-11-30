@@ -281,7 +281,8 @@ const createNewTab = (id: string, name: string): TestTab => ({
     packageFile: null,
     envVars: [],
     monitorCommands: [],
-    heartbeatEnabled: true,
+    // 默认关闭心跳检测（需要时在页面上手动开启）
+    heartbeatEnabled: false,
     heartbeatInterval: 10,
     heartbeatMaxFailures: 3,
     alertWebhook: '',
