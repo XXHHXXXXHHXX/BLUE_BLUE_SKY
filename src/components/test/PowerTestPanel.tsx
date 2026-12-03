@@ -361,11 +361,16 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         if (!data.success) return;
         // 只恢复当前浏览器客户端自己创建的任务，避免多人共用同一后台任务导致混乱
         const myClientId = getClientId();
+        // 属于其它「仍存在的标签页」的任务不能被本标签页抢占：
+        // 否则在同一主机上新建标签页准备排队跑第二个任务时，会被自动关联到前一个任务。
+        // 任务所属标签页已不存在（如页面刷新后标签页 id 丢失）时仍允许恢复。
+        const existingTabIds = new Set(useTestStore.getState().tabs.map((t) => t.id));
         const runningJob = data.jobs.find(
           (j: Job) =>
             j.clientId === myClientId &&
             j.config.host === tab.sshConfig.host &&
-            (j.status === 'running' || j.status === 'pending' || j.status === 'queued')
+            (j.status === 'running' || j.status === 'pending' || j.status === 'queued') &&
+            (!j.tabId || j.tabId === tab.id || !existingTabIds.has(j.tabId))
         );
         if (runningJob) {
           // 已关联该任务且正在轮询时，避免重复恢复日志/结果导致重复输出
