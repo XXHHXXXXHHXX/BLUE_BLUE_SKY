@@ -37,6 +37,42 @@ export interface ConstraintSpec {
 
 export type AcquisitionKind = 'ei' | 'pi' | 'ucb';
 
+/** 代理模型种类
+ * - gp：标准高斯过程（全局 RBF 核）
+ * - turbo：局部信赖域 GP（TuRBO），只在当前最优点附近建模并逐步扩张/收缩
+ * - saasbo：稀疏/监督子空间映射，先按与分数的相关性选低维子空间再线性建模
+ * - spbopt：分区建模，把样本聚成若干区域，各区域独立建模后按最近分区预测
+ * - tree：单棵 CART 回归树
+ * - rf：随机森林（bagging + 随机特征子集）
+ * - et：极端随机树 ExtraTrees（随机切分阈值）
+ * - gbdt：梯度提升树（XGBoost/LightGBM 风格，逐轮拟合残差）
+ */
+export type SurrogateKind = 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt';
+
+export interface SurrogateOption {
+  value: SurrogateKind;
+  label: string;
+  description: string;
+}
+
+export const SURROGATE_OPTIONS: SurrogateOption[] = [
+  { value: 'gp', label: '高斯过程 GP', description: '标准全局 RBF 核，通用稳健，默认推荐' },
+  { value: 'turbo', label: '局部信赖域 TuRBO', description: '只在最优点附近建模，适合高维/窄最优区域' },
+  { value: 'saasbo', label: '监督子空间 SAASBO', description: '按参数重要性选低维子空间线性建模，适合高维稀疏有效参数' },
+  { value: 'spbopt', label: '分区建模 SPBOpt', description: '样本分区后各区域独立建模，适合多峰/分段响应' },
+  { value: 'tree', label: '回归树 Tree', description: '单棵 CART 分段常数近似，适合强非线性或类别型参数' },
+  { value: 'rf', label: '随机森林 RandomForest', description: '多棵决策树 bagging 平均，抗噪声、方差小' },
+  { value: 'et', label: '极端随机树 ExtraTrees', description: '随机切分阈值，比随机森林更随机、偏差略高方差更低' },
+  { value: 'gbdt', label: '梯度提升 GBDT', description: 'XGBoost/LightGBM 风格逐轮拟合残差，拟合能力强' },
+];
+
+export interface TrustRegionConfig {
+  /** 归一化空间中的初始半径 */
+  initRadius?: number;
+  minRadius?: number;
+  maxRadius?: number;
+}
+
 export interface BayesConfig {
   maxIterations: number;
   initSamples: number;
@@ -44,6 +80,10 @@ export interface BayesConfig {
   acquisition: AcquisitionKind;
   noise: number;
   seed: number;
+  /** 代理模型种类，默认 gp */
+  surrogate?: SurrogateKind;
+  /** 局部信赖域参数（仅 turbo 使用） */
+  trustRegion?: TrustRegionConfig;
 }
 
 export interface Suggestion {
@@ -80,6 +120,7 @@ export const DEFAULT_BAYES_CONFIG: BayesConfig = {
   acquisition: 'ei',
   noise: 0.01,
   seed: 20261203,
+  surrogate: 'gp',
 };
 
 /** mulberry32 可复现随机数 */
@@ -282,6 +323,354 @@ class GaussianProcess {
   }
 }
 
+/** 代理模型统一接口：fit 拟合样本，predict 返回均值与不确定度 */
+export interface SurrogateModel {
+  fit(X: number[][], y: number[]): void;
+  predict(x: number[]): { mu: number; sigma: number };
+}
+
+/** 监督子空间模型（SAASBO 简化版）
+ * 先按参数与分数的相关性排序，取累计重要性达到阈值的前若干维，
+ * 在这些维度上拟合 GP；其余维度视为无效参数。
+ */
+class SubspaceModel implements SurrogateModel {
+  private dims: number[] = [];
+  private gp = new GaussianProcess();
+
+  fit(X: number[][], y: number[]): void {
+    const d = X[0]?.length ?? 0;
+    const n = y.length;
+    this.dims = Array.from({ length: d }, (_, i) => i);
+    if (n >= 3 && d > 2) {
+      const meanY = y.reduce((a, b) => a + b, 0) / n;
+      const varY = y.reduce((a, b) => a + (b - meanY) ** 2, 0);
+      const scored = this.dims.map((i) => {
+        const xs = X.map((row) => row[i]);
+        const meanX = xs.reduce((a, b) => a + b, 0) / n;
+        const varX = xs.reduce((a, b) => a + (b - meanX) ** 2, 0);
+        let cov = 0;
+        for (let k = 0; k < n; k += 1) cov += (xs[k] - meanX) * (y[k] - meanY);
+        const corr = varX > 0 && varY > 0 ? Math.abs(cov / Math.sqrt(varX * varY)) : 0;
+        return { i, corr };
+      }).sort((a, b) => b.corr - a.corr);
+      const total = scored.reduce((a, b) => a + b.corr, 0) || 1;
+      const keep: number[] = [];
+      let acc = 0;
+      for (const s of scored) {
+        keep.push(s.i);
+        acc += s.corr;
+        if (acc / total >= 0.9 && keep.length >= Math.max(2, Math.ceil(d / 3))) break;
+      }
+      this.dims = keep.sort((a, b) => a - b);
+    }
+    this.gp.fit(X.map((row) => this.dims.map((i) => row[i])), y);
+  }
+
+  predict(x: number[]): { mu: number; sigma: number } {
+    return this.gp.predict(this.dims.map((i) => x[i]));
+  }
+}
+
+/** 分区建模（SPBOpt 简化版）
+ * 用 k-means 把样本聚成若干区域，每个区域独立拟合 GP；
+ * 预测时用最近的区域中心对应的模型。
+ */
+class PartitionModel implements SurrogateModel {
+  private models: GaussianProcess[] = [];
+  private centroids: number[][] = [];
+  private fallback = new GaussianProcess();
+
+  fit(X: number[][], y: number[]): void {
+    const n = y.length;
+    this.fallback.fit(X, y);
+    this.models = [];
+    this.centroids = [];
+    if (n < 6) return;
+    const k = Math.min(4, Math.max(2, Math.round(Math.sqrt(n / 2))));
+    // 初始中心：均匀抽取
+    const centroids: number[][] = [];
+    for (let c = 0; c < k; c += 1) centroids.push(X[Math.floor((c * n) / k)].slice());
+    const assign = new Array(n).fill(0);
+    for (let iter = 0; iter < 12; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < n; i += 1) {
+        let best = 0;
+        let bestD = Infinity;
+        for (let c = 0; c < k; c += 1) {
+          let d = 0;
+          for (let j = 0; j < X[i].length; j += 1) d += (X[i][j] - centroids[c][j]) ** 2;
+          if (d < bestD) { bestD = d; best = c; }
+        }
+        if (assign[i] !== best) { assign[i] = best; moved = true; }
+      }
+      for (let c = 0; c < k; c += 1) {
+        const members = X.filter((_, i) => assign[i] === c);
+        if (members.length === 0) continue;
+        const dim = members[0].length;
+        const mean = new Array(dim).fill(0);
+        members.forEach((row) => row.forEach((v, j) => { mean[j] += v; }));
+        centroids[c] = mean.map((v) => v / members.length);
+      }
+      if (!moved) break;
+    }
+    for (let c = 0; c < k; c += 1) {
+      const idx = X.map((_, i) => i).filter((i) => assign[i] === c);
+      if (idx.length < 2) continue;
+      const gp = new GaussianProcess();
+      gp.fit(idx.map((i) => X[i]), idx.map((i) => y[i]));
+      this.models.push(gp);
+      this.centroids.push(centroids[c]);
+    }
+  }
+
+  predict(x: number[]): { mu: number; sigma: number } {
+    if (this.models.length === 0) return this.fallback.predict(x);
+    let best = 0;
+    let bestD = Infinity;
+    for (let c = 0; c < this.centroids.length; c += 1) {
+      let d = 0;
+      for (let j = 0; j < x.length; j += 1) d += (x[j] - this.centroids[c][j]) ** 2;
+      if (d < bestD) { bestD = d; best = c; }
+    }
+    return this.models[best].predict(x);
+  }
+}
+
+interface TreeNode {
+  leaf: boolean;
+  mean: number;
+  std: number;
+  dim: number;
+  threshold: number;
+  left: TreeNode | null;
+  right: TreeNode | null;
+}
+
+interface TreeOptions {
+  maxDepth: number;
+  minLeaf: number;
+  /** 每次切分随机考察的特征数；<=0 表示全部特征 */
+  maxFeatures: number;
+  /** 切分阈值是否随机取（ExtraTrees） */
+  randomThreshold: boolean;
+  rng: () => number;
+}
+
+/** 单棵 CART 回归树：支持特征子采样与随机阈值（随机森林/极端随机树复用） */
+class RegressionTree {
+  root: TreeNode | null = null;
+  private opts: TreeOptions;
+
+  constructor(opts: TreeOptions) {
+    this.opts = opts;
+  }
+
+  fit(X: number[][], y: number[]): void {
+    this.root = this.build(X, y, 0);
+  }
+
+  predictValue(x: number[]): number {
+    if (!this.root) return 0;
+    let node = this.root;
+    while (!node.leaf) {
+      node = x[node.dim] <= node.threshold ? node.left! : node.right!;
+    }
+    return node.mean;
+  }
+
+  private build(X: number[][], y: number[], depth: number): TreeNode {
+    const n = y.length;
+    const mean = y.reduce((a, b) => a + b, 0) / Math.max(1, n);
+    const std = Math.sqrt(y.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, n));
+    const leaf = (): TreeNode => ({ leaf: true, mean, std, dim: -1, threshold: 0, left: null, right: null });
+    const { maxDepth, minLeaf, maxFeatures, randomThreshold, rng } = this.opts;
+    if (depth >= maxDepth || n < Math.max(2, minLeaf * 2) || std < 1e-9) return leaf();
+
+    const d = X[0].length;
+    // 特征子采样
+    let dims = Array.from({ length: d }, (_, i) => i);
+    if (maxFeatures > 0 && maxFeatures < d) {
+      for (let i = dims.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rng() * (i + 1));
+        [dims[i], dims[j]] = [dims[j], dims[i]];
+      }
+      dims = dims.slice(0, maxFeatures);
+    }
+
+    let bestDim = -1;
+    let bestThr = 0;
+    let bestScore = Infinity;
+    for (const dim of dims) {
+      const values = Array.from(new Set(X.map((row) => row[dim]))).sort((a, b) => a - b);
+      if (values.length < 2) continue;
+      if (randomThreshold) {
+        // ExtraTrees：随机取一个阈值
+        const vi = Math.floor(rng() * (values.length - 1));
+        const thr = values[vi] + rng() * (values[vi + 1] - values[vi]);
+        const { sse, lN, rN } = this.splitSse(X, y, dim, thr);
+        if (lN > 0 && rN > 0 && sse < bestScore) { bestScore = sse; bestDim = dim; bestThr = thr; }
+      } else {
+        const step = Math.max(1, Math.floor(values.length / 8));
+        for (let vi = 0; vi < values.length - 1; vi += step) {
+          const thr = (values[vi] + values[vi + 1]) / 2;
+          const { sse, lN, rN } = this.splitSse(X, y, dim, thr);
+          if (lN === 0 || rN === 0) continue;
+          if (sse < bestScore) { bestScore = sse; bestDim = dim; bestThr = thr; }
+        }
+      }
+    }
+    if (bestDim < 0) return leaf();
+
+    const leftIdx: number[] = [];
+    const rightIdx: number[] = [];
+    for (let i = 0; i < n; i += 1) {
+      (X[i][bestDim] <= bestThr ? leftIdx : rightIdx).push(i);
+    }
+    if (leftIdx.length < minLeaf || rightIdx.length < minLeaf) return leaf();
+    return {
+      leaf: false,
+      mean,
+      std,
+      dim: bestDim,
+      threshold: bestThr,
+      left: this.build(leftIdx.map((i) => X[i]), leftIdx.map((i) => y[i]), depth + 1),
+      right: this.build(rightIdx.map((i) => X[i]), rightIdx.map((i) => y[i]), depth + 1),
+    };
+  }
+
+  private splitSse(X: number[][], y: number[], dim: number, thr: number): { sse: number; lN: number; rN: number } {
+    const n = y.length;
+    let lSum = 0; let lN = 0; let rSum = 0; let rN = 0;
+    for (let i = 0; i < n; i += 1) {
+      if (X[i][dim] <= thr) { lSum += y[i]; lN += 1; } else { rSum += y[i]; rN += 1; }
+    }
+    if (lN === 0 || rN === 0) return { sse: Infinity, lN, rN };
+    const lMean = lSum / lN;
+    const rMean = rSum / rN;
+    let sse = 0;
+    for (let i = 0; i < n; i += 1) {
+      const m = X[i][dim] <= thr ? lMean : rMean;
+      sse += (y[i] - m) ** 2;
+    }
+    return { sse, lN, rN };
+  }
+}
+
+/** 单棵回归树代理模型 */
+class TreeModel implements SurrogateModel {
+  private tree = new RegressionTree({ maxDepth: 4, minLeaf: 2, maxFeatures: 0, randomThreshold: false, rng: makeRng(1) });
+  private yMean = 0;
+  private yStd = 1;
+
+  fit(X: number[][], y: number[]): void {
+    const n = y.length;
+    this.yMean = y.reduce((a, b) => a + b, 0) / Math.max(1, n);
+    const variance = y.reduce((a, b) => a + (b - this.yMean) ** 2, 0) / Math.max(1, n);
+    this.yStd = Math.sqrt(variance) || 1;
+    this.tree.fit(X, y);
+  }
+
+  predict(x: number[]): { mu: number; sigma: number } {
+    const mu = this.tree.predictValue(x);
+    return { mu, sigma: Math.max(0.1 * this.yStd, 1e-6) };
+  }
+}
+
+/** 树集成模型：随机森林 / 极端随机树（bagging 平均），以及 GBDT（残差提升） */
+class ForestModel implements SurrogateModel {
+  private trees: RegressionTree[] = [];
+  private mode: 'rf' | 'et' | 'gbdt';
+  private yMean = 0;
+  private yStd = 1;
+  private rng: () => number;
+
+  constructor(mode: 'rf' | 'et' | 'gbdt', seed: number) {
+    this.mode = mode;
+    this.rng = makeRng(seed);
+  }
+
+  fit(X: number[][], y: number[]): void {
+    const n = y.length;
+    this.yMean = y.reduce((a, b) => a + b, 0) / Math.max(1, n);
+    const variance = y.reduce((a, b) => a + (b - this.yMean) ** 2, 0) / Math.max(1, n);
+    this.yStd = Math.sqrt(variance) || 1;
+    this.trees = [];
+    if (n === 0) return;
+
+    const d = X[0].length;
+    const maxFeatures = Math.max(1, Math.round(Math.sqrt(d)));
+
+    if (this.mode === 'gbdt') {
+      // 梯度提升：逐轮拟合残差，学习率收缩
+      const nTrees = 12;
+      const lr = 0.3;
+      const pred = new Array(n).fill(this.yMean);
+      for (let t = 0; t < nTrees; t += 1) {
+        const residual = y.map((v, i) => v - pred[i]);
+        const tree = new RegressionTree({
+          maxDepth: 3, minLeaf: 2, maxFeatures: 0, randomThreshold: false, rng: this.rng,
+        });
+        tree.fit(X, residual);
+        this.trees.push(tree);
+        for (let i = 0; i < n; i += 1) pred[i] += lr * tree.predictValue(X[i]);
+      }
+      return;
+    }
+
+    // rf / et：bagging
+    const nTrees = this.mode === 'et' ? 16 : 12;
+    for (let t = 0; t < nTrees; t += 1) {
+      const idx: number[] = [];
+      for (let i = 0; i < n; i += 1) idx.push(Math.floor(this.rng() * n));
+      const tree = new RegressionTree({
+        maxDepth: 5,
+        minLeaf: 1,
+        maxFeatures,
+        randomThreshold: this.mode === 'et',
+        rng: this.rng,
+      });
+      tree.fit(idx.map((i) => X[i]), idx.map((i) => y[i]));
+      this.trees.push(tree);
+    }
+  }
+
+  predict(x: number[]): { mu: number; sigma: number } {
+    if (this.trees.length === 0) return { mu: this.yMean, sigma: this.yStd };
+    if (this.mode === 'gbdt') {
+      let mu = this.yMean;
+      for (const tree of this.trees) mu += 0.3 * tree.predictValue(x);
+      return { mu, sigma: Math.max(0.1 * this.yStd, 1e-6) };
+    }
+    const values = this.trees.map((tree) => tree.predictValue(x));
+    const mu = values.reduce((a, b) => a + b, 0) / values.length;
+    const variance = values.reduce((a, b) => a + (b - mu) ** 2, 0) / values.length;
+    // 树间方差作为不确定度，并给一个下限避免采集函数退化
+    return { mu, sigma: Math.max(Math.sqrt(variance), 0.05 * this.yStd, 1e-6) };
+  }
+}
+
+/** 按种类创建代理模型 */
+function createSurrogate(kind: SurrogateKind | undefined, seed: number): SurrogateModel {
+  switch (kind) {
+    case 'saasbo':
+      return new SubspaceModel();
+    case 'spbopt':
+      return new PartitionModel();
+    case 'tree':
+      return new TreeModel();
+    case 'rf':
+      return new ForestModel('rf', seed);
+    case 'et':
+      return new ForestModel('et', seed);
+    case 'gbdt':
+      return new ForestModel('gbdt', seed);
+    case 'turbo':
+    case 'gp':
+    default:
+      return new GaussianProcess();
+  }
+}
+
 function normCdf(z: number): number {
   const t = 1 / (1 + 0.2316419 * Math.abs(z));
   const d = 0.3989423 * Math.exp((-z * z) / 2);
@@ -298,17 +687,41 @@ export class BayesianOptimizer {
   private constraints: ConstraintSpec[];
   private config: BayesConfig;
   private rng: () => number;
-  private gp = new GaussianProcess();
+  private surrogate: SurrogateModel;
   private sampleList: SamplePoint[] = [];
   private pending: Suggestion | null = null;
   private iteration = 0;
   private haltonIndex = 1;
+  /** 局部信赖域（turbo）：归一化空间中的半径 */
+  private trRadius: number;
+  private trInitRadius: number;
+  private trMinRadius: number;
+  private trMaxRadius: number;
+  /** 信赖域连续未改进轮数，用于收缩 */
+  private trFails = 0;
+  private trBestScore = -Infinity;
 
   constructor(config: BayesConfig, params: ParamSpec[], constraints: ConstraintSpec[]) {
     this.config = config;
     this.params = params;
     this.constraints = constraints;
     this.rng = makeRng(config.seed);
+    this.surrogate = createSurrogate(config.surrogate, config.seed);
+    const tr = config.trustRegion || {};
+    this.trInitRadius = tr.initRadius ?? 0.3;
+    this.trMinRadius = tr.minRadius ?? 0.02;
+    this.trMaxRadius = tr.maxRadius ?? 0.8;
+    this.trRadius = this.trInitRadius;
+  }
+
+  /** 当前代理模型种类 */
+  get surrogateKind(): SurrogateKind {
+    return this.config.surrogate || 'gp';
+  }
+
+  /** 当前信赖域半径（仅 turbo 有意义） */
+  get trustRegionRadius(): number {
+    return this.trRadius;
   }
 
   get samples(): SamplePoint[] {
@@ -347,7 +760,7 @@ export class BayesianOptimizer {
     const repaired = repairConstraints(values, this.params, this.constraints);
     if (source === 'model') {
       const norm = this.params.map((p) => normalize(p, repaired.values[p.key]));
-      const pred = this.gp.predict(norm);
+      const pred = this.surrogate.predict(norm);
       predictedMean = pred.mu;
       predictedStd = pred.sigma;
     }
@@ -371,7 +784,24 @@ export class BayesianOptimizer {
     };
     this.sampleList.push(record);
     this.pending = null;
+    this.updateTrustRegion(score);
     return record;
+  }
+
+  /** 信赖域自适应：有改进则扩张，连续多轮无改进则收缩 */
+  private updateTrustRegion(score: number): void {
+    if (this.surrogateKind !== 'turbo') return;
+    if (score > this.trBestScore) {
+      this.trBestScore = score;
+      this.trFails = 0;
+      this.trRadius = Math.min(this.trMaxRadius, this.trRadius * 1.5);
+    } else {
+      this.trFails += 1;
+      if (this.trFails >= 3) {
+        this.trRadius = Math.max(this.trMinRadius, this.trRadius / 2);
+        this.trFails = 0;
+      }
+    }
   }
 
   best(): SamplePoint | undefined {
@@ -424,18 +854,25 @@ export class BayesianOptimizer {
     this.sampleList = samples.slice();
     this.iteration = samples.length;
     this.haltonIndex = samples.length + 1;
+    this.trBestScore = samples.reduce((m, s) => Math.max(m, s.score), -Infinity);
   }
 
   private fitModel(): void {
     const X = this.sampleList.map((s) => this.params.map((p) => normalize(p, s.values[p.key])));
     const y = this.sampleList.map((s) => s.score);
-    this.gp.fit(X, y);
+    this.surrogate.fit(X, y);
   }
 
   private propose(): { values: Record<string, number>; mu: number; sigma: number } {
     const seen = new Set(
       this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
     );
+    const best = this.sampleList.reduce((acc, s) => (s.score > acc.score ? s : acc), this.sampleList[0]);
+    const bestNorm = this.params.map((p) => normalize(p, best.values[p.key]));
+    const isTurbo = this.surrogateKind === 'turbo';
+    // TuRBO：候选点限制在最优点周围的信赖域内
+    const radius = isTurbo ? this.trRadius : 1;
+
     const candidates: number[][] = [];
     for (let i = 0; i < 1200; i += 1) {
       candidates.push(this.params.map((p) => {
@@ -444,16 +881,22 @@ export class BayesianOptimizer {
         return normalize(p, quantize(p, v));
       }));
     }
-    const best = this.sampleList.reduce((acc, s) => (s.score > acc.score ? s : acc), this.sampleList[0]);
-    const bestNorm = this.params.map((p) => normalize(p, best.values[p.key]));
     for (let i = 0; i < 300; i += 1) {
-      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 0.25, 0, 1)));
+      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * radius, 0, 1)));
     }
 
     let bestIdx = -1;
     let bestAcq = -Infinity;
     let bestPred: { mu: number; sigma: number } | null = null;
     for (let i = 0; i < candidates.length; i += 1) {
+      if (isTurbo) {
+        // 超出信赖域的候选点跳过
+        let outside = false;
+        for (let d = 0; d < candidates[i].length; d += 1) {
+          if (Math.abs(candidates[i][d] - bestNorm[d]) > radius) { outside = true; break; }
+        }
+        if (outside) continue;
+      }
       const values: Record<string, number> = {};
       this.params.forEach((p, d) => {
         const { lo, hi } = effectiveRange(p);
@@ -461,7 +904,7 @@ export class BayesianOptimizer {
       });
       if (seen.has(this.params.map((p) => values[p.key]).join(','))) continue;
 
-      const pred = this.gp.predict(candidates[i]);
+      const pred = this.surrogate.predict(candidates[i]);
       const acq = this.acquisitionValue(pred.mu, pred.sigma);
       if (acq > bestAcq) {
         bestAcq = acq;
@@ -473,7 +916,7 @@ export class BayesianOptimizer {
     if (bestIdx < 0) {
       const values = this.haltonSample();
       const norm = this.params.map((p) => normalize(p, values[p.key]));
-      const pred = this.gp.predict(norm);
+      const pred = this.surrogate.predict(norm);
       return { values, mu: pred.mu, sigma: pred.sigma };
     }
 

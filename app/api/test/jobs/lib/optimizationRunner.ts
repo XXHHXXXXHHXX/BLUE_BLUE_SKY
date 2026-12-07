@@ -202,6 +202,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
     }));
     const constraints: ConstraintSpec[] = opt.constraints || [];
     const optimizer = new BayesianOptimizer(opt.bayes, params, constraints);
+    addJobLog(jobId, 'info', `代理模型: ${optimizer.surrogateKind}`);
 
     const existing = restoreSamples(getJob(jobId) || job, opt);
     if (existing.length > 0) {

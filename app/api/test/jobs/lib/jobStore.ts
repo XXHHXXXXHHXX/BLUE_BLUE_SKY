@@ -171,6 +171,10 @@ export interface OptimizationJobConfig {
     acquisition: 'ei' | 'pi' | 'ucb';
     noise: number;
     seed: number;
+    /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt */
+    surrogate?: 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt';
+    /** 局部信赖域参数（仅 turbo 使用） */
+    trustRegion?: { initRadius?: number; minRadius?: number; maxRadius?: number };
   };
   /** 目标分数名（多分数时选一个最大化；为空取主分数） */
   scoreName?: string;

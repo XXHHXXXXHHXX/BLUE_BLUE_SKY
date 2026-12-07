@@ -67,9 +67,11 @@ import ConfigTemplateSelect from '../test/ConfigTemplateSelect';
 import BMCConfigPanel from '../monitor/BMCConfigPanel';
 import {
   DEFAULT_BAYES_CONFIG,
+  SURROGATE_OPTIONS,
   type BayesConfig,
   type ConstraintSpec,
   type ParamSpec,
+  type SurrogateKind,
 } from '../../utils/bayesCore';
 import {
   HeboEngine,
@@ -677,6 +679,36 @@ const BayesOptimizePanel: React.FC = () => {
                     </Form.Item>
                   </Col>
                 </Row>
+                <Form.Item label="代理模型" tooltip="决定如何从历史样本拟合分数曲面；不同模型适合不同响应形态">
+                  <Select
+                    value={bayesConfig.surrogate || 'gp'}
+                    disabled={!!view.running}
+                    onChange={(v: SurrogateKind) => setBayesConfig((c) => ({ ...c, surrogate: v }))}
+                    options={SURROGATE_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: (
+                        <Space direction="vertical" size={0}>
+                          <span>{o.label}</span>
+                          <span style={{ color: '#999', fontSize: 11 }}>{o.description}</span>
+                        </Space>
+                      ),
+                    }))}
+                  />
+                </Form.Item>
+                {(bayesConfig.surrogate || 'gp') === 'turbo' && (
+                  <Form.Item
+                    label={`信赖域初始半径：${bayesConfig.trustRegion?.initRadius ?? 0.3}`}
+                    tooltip="归一化空间中的搜索半径，寻优过程中自适应扩张/收缩"
+                  >
+                    <Slider min={0.05} max={0.8} step={0.05}
+                      value={bayesConfig.trustRegion?.initRadius ?? 0.3}
+                      disabled={!!view.running}
+                      onChange={(v) => setBayesConfig((c) => ({
+                        ...c,
+                        trustRegion: { ...(c.trustRegion || {}), initRadius: v },
+                      }))} />
+                  </Form.Item>
+                )}
                 <Form.Item label="采集函数">
                   <Select value={bayesConfig.acquisition} disabled={!!view.running}
                     onChange={(v) => setBayesConfig((c) => ({ ...c, acquisition: v }))} options={acquisitionOptions} />
