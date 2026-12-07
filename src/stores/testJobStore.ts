@@ -153,6 +153,8 @@ export interface OptimizationJobConfig {
     step: number;
     default: number;
     unit?: string;
+    /** 自定义列表模式：只允许取这些值 */
+    candidates?: number[];
   }>;
   constraints: Array<{ id: string; left: string; right: string; label: string }>;
   bayes: {

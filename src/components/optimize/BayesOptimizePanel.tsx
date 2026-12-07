@@ -4,6 +4,13 @@
  *
  * 真实模式：创建 kind=optimization 的后台任务，服务端逐轮「建议→下发→跑 run.sh→回填」，
  * 前端轮询任务进度。复用用例测试的 SSH 会话、用例包库、任务生命周期与主机排队。
+ *
+ * 参数空间沿用用例测试页的「迭代参数 + 调整命令」形态：
+ * - 每个参数卡片内嵌自己的调整命令（名称 / 远程主机或 BMC / 命令模板）
+ * - 支持配置模板选择与多模板拼接
+ * - 参数支持范围模式与自定义列表两种模式
+ * - 所有 BMC 目标命令统一使用「BMC 连接配置」中选择的会话
+ *
  * 演示模式：本地运行同一套算法核心，用模拟目标函数展示收敛过程。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -22,11 +29,10 @@ import {
   Col,
   Table,
   Alert,
-  Divider,
   Typography,
-  Tooltip,
   Segmented,
   Input,
+  Radio,
   Popconfirm,
   message,
   Empty,
@@ -42,13 +48,23 @@ import {
   InfoCircleOutlined,
   PlusOutlined,
   DeleteOutlined,
+  ArrowUpOutlined,
+  ArrowDownOutlined,
+  MinusCircleOutlined,
+  SafetyOutlined,
 } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import type { ColumnsType } from 'antd/es/table';
 import { useTestPackageStore } from '../../stores/testPackageStore';
 import { useTestJobStore, type Job, type OptimizationJobConfig } from '../../stores/testJobStore';
+import { useBMCSessionStore } from '../../stores/bmcSessionStore';
+import type { IterationParameter, AdjustmentCommand } from '../../stores/testStore';
+import type { SavedTestConfig } from '../../stores/testIterationConfigStore';
+import { mergeIterationConfigs, describeMerge } from '../../utils/configTemplateMerge';
 import { getClientId } from '../../utils/clientId';
 import SSHConfigForm, { type SSHConfigValue } from './SSHConfigForm';
+import ConfigTemplateSelect from '../test/ConfigTemplateSelect';
+import BMCConfigPanel from '../monitor/BMCConfigPanel';
 import {
   DEFAULT_BAYES_CONFIG,
   type BayesConfig,
@@ -70,21 +86,52 @@ const acquisitionOptions = [
   { value: 'ucb', label: 'UCB 置信上界' },
 ];
 
-/** 真实模式的默认参数空间（用户可增删改） */
-const INITIAL_PARAMS: ParamSpec[] = [
-  { key: 'p0', label: '参数1', group: 'hardware', min: 0, max: 100, step: 1, default: 50 },
-  { key: 'p1', label: '参数2', group: 'hardware', min: 0, max: 100, step: 1, default: 50 },
-];
-
-interface ParamRow extends ParamSpec {
-  rowId: string;
+let idSeq = 0;
+function makeId(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idSeq}`;
 }
 
-const toRows = (params: ParamSpec[]): ParamRow[] =>
-  params.map((p, i) => ({ ...p, rowId: `r${i}-${p.key}` }));
+/** 生成一对「迭代参数 + 调整命令」 */
+function makeParamPair(index: number): { param: IterationParameter; cmd: AdjustmentCommand } {
+  const name = `参数${index + 1}`;
+  const param: IterationParameter = {
+    id: makeId('param'),
+    name,
+    mode: 'range',
+    start: 0,
+    end: 100,
+    step: 1,
+    values: [],
+  };
+  const cmd: AdjustmentCommand = {
+    id: makeId('adj'),
+    name: `调整命令${index + 1}`,
+    target: 'host',
+    sessionId: null,
+    parameterName: name,
+    paramId: param.id,
+    command: `echo "${name}={{${name}}}"`,
+  };
+  return { param, cmd };
+}
 
-const toParams = (rows: ParamRow[]): ParamSpec[] =>
-  rows.map(({ rowId: _rowId, ...p }) => p);
+/** 参数的默认值（范围模式取起始值，自定义列表取第一个合法值） */
+function defaultOf(param: IterationParameter): number {
+  if (param.mode === 'custom') {
+    const first = (param.values || []).map((v) => Number(v)).find((v) => Number.isFinite(v));
+    return first ?? 0;
+  }
+  return Number.isFinite(param.start) ? param.start : 0;
+}
+
+/** 自定义列表 → 数值候选（去重、升序） */
+function candidatesOf(param: IterationParameter): number[] {
+  const nums = (param.values || [])
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v));
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
 
 const BayesOptimizePanel: React.FC = () => {
   const [mode, setMode] = useState<'real' | 'demo'>('real');
@@ -96,12 +143,18 @@ const BayesOptimizePanel: React.FC = () => {
   // ===== 真实模式状态 =====
   const { packages, fetchPackages } = useTestPackageStore();
   const { startJob, abortJob } = useTestJobStore();
+  const { sessions: bmcSessions, loadSessions: loadBmcSessions } = useBMCSessionStore();
   const [packageId, setPackageId] = useState<string | null>(null);
-  const [params, setParams] = useState<ParamRow[]>(toRows(INITIAL_PARAMS));
+
+  const initialPair = useMemo(() => makeParamPair(0), []);
+  const [iterationParams, setIterationParams] = useState<IterationParameter[]>([initialPair.param]);
+  const [adjustmentCommands, setAdjustmentCommands] = useState<AdjustmentCommand[]>([initialPair.cmd]);
+  const [defaults, setDefaults] = useState<Record<string, number>>({ [initialPair.param.id]: defaultOf(initialPair.param) });
+  const [selectedConfigId, setSelectedConfigId] = useState<string | null>(null);
+  const [globalBmcSessionId, setGlobalBmcSessionId] = useState<string | null>(null);
+  const [isBmcPanelOpen, setIsBmcPanelOpen] = useState(false);
+
   const [constraints] = useState<ConstraintSpec[]>([]);
-  const [adjustCommands, setAdjustCommands] = useState<Array<{ id: string; name: string; command: string; target: 'host' | 'bmc' }>>([
-    { id: 'adj-1', name: '下发参数', command: 'echo "p0={{p0}} p1={{p1}}"', target: 'host' },
-  ]);
   const [bayesConfig, setBayesConfig] = useState<BayesConfig>({ ...DEFAULT_BAYES_CONFIG, maxIterations: 20, initSamples: 5 });
   const [activeJob, setActiveJob] = useState<Job | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -114,6 +167,130 @@ const BayesOptimizePanel: React.FC = () => {
   const demoTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => { fetchPackages(); }, [fetchPackages]);
+  useEffect(() => { void loadBmcSessions(); }, [loadBmcSessions]);
+
+  // ===== 参数与调整命令编辑 =====
+  const cmdOf = (paramId: string): AdjustmentCommand | undefined =>
+    adjustmentCommands.find((c) => c.paramId === paramId);
+
+  const updateParam = (paramId: string, patch: Partial<IterationParameter>) => {
+    setIterationParams((prev) => prev.map((p) => {
+      if (p.id !== paramId) return p;
+      const next = { ...p, ...patch };
+      return next;
+    }));
+    // 参数改名时同步调整命令的关联参数名（占位符用参数名）
+    if (patch.name !== undefined) {
+      setAdjustmentCommands((prev) => prev.map((c) => (
+        c.paramId === paramId ? { ...c, parameterName: patch.name as string } : c
+      )));
+    }
+  };
+
+  const updateCmd = (paramId: string, patch: Partial<AdjustmentCommand>) => {
+    setAdjustmentCommands((prev) => prev.map((c) => (c.paramId === paramId ? { ...c, ...patch } : c)));
+  };
+
+  const addParam = () => {
+    const pair = makeParamPair(iterationParams.length);
+    setIterationParams((prev) => [...prev, pair.param]);
+    setAdjustmentCommands((prev) => [...prev, pair.cmd]);
+    setDefaults((prev) => ({ ...prev, [pair.param.id]: defaultOf(pair.param) }));
+  };
+
+  const removeParam = (paramId: string) => {
+    setIterationParams((prev) => prev.filter((p) => p.id !== paramId));
+    setAdjustmentCommands((prev) => prev.filter((c) => c.paramId !== paramId));
+    setDefaults((prev) => {
+      const next = { ...prev };
+      delete next[paramId];
+      return next;
+    });
+  };
+
+  const moveParam = (paramId: string, dir: 'up' | 'down') => {
+    setIterationParams((prev) => {
+      const idx = prev.findIndex((p) => p.id === paramId);
+      if (idx < 0) return prev;
+      const target = dir === 'up' ? idx - 1 : idx + 1;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = prev.slice();
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  };
+
+  /** 应用单个模板 */
+  const applyTemplate = (config: SavedTestConfig | null) => {
+    setSelectedConfigId(config?.id ?? null);
+    if (!config) return;
+    const params = (config.iterationParams || []).map((p) => ({
+      ...p,
+      id: makeId('param'),
+      mode: p.mode || 'range',
+      values: p.values || [],
+    }));
+    const idMap = new Map<string, string>();
+    (config.iterationParams || []).forEach((p, i) => {
+      if (p.id) idMap.set(p.id, params[i].id);
+    });
+    const cmds = (config.adjustmentCommands || []).map((c, i) => ({
+      ...c,
+      id: makeId('adj'),
+      paramId: (c.paramId && idMap.get(c.paramId)) || params[i]?.id || '',
+      parameterName: c.parameterName || params[i]?.name || '',
+    }));
+    setIterationParams(params);
+    setAdjustmentCommands(cmds);
+    setDefaults(Object.fromEntries(params.map((p) => [p.id, defaultOf(p)])));
+    if (config.globalBmcSessionId !== undefined) setGlobalBmcSessionId(config.globalBmcSessionId ?? null);
+    message.success(`已加载模板「${config.name}」`);
+  };
+
+  /** 拼接多个模板 */
+  const handleMergeConfigs = (configs: SavedTestConfig[]) => {
+    const merged = mergeIterationConfigs(configs);
+    const params = merged.value.iterationParams;
+    setIterationParams(params);
+    setAdjustmentCommands(merged.value.adjustmentCommands);
+    setDefaults(Object.fromEntries(params.map((p) => [p.id, defaultOf(p)])));
+    if (merged.value.globalBmcSessionId !== undefined) {
+      setGlobalBmcSessionId(merged.value.globalBmcSessionId ?? null);
+    }
+    setSelectedConfigId(null);
+    message.success(describeMerge(merged, 'iteration'));
+  };
+
+  /** 参数空间 → 算法参数规格 */
+  const buildParams = (): ParamSpec[] => iterationParams.map((p) => {
+    const def = defaults[p.id] ?? defaultOf(p);
+    if (p.mode === 'custom') {
+      const candidates = candidatesOf(p);
+      const lo = candidates.length > 0 ? candidates[0] : 0;
+      const hi = candidates.length > 0 ? candidates[candidates.length - 1] : 0;
+      return {
+        key: p.id,
+        label: p.name,
+        group: 'hardware' as const,
+        min: lo,
+        max: hi,
+        step: 1,
+        default: def,
+        candidates,
+      };
+    }
+    return {
+      key: p.id,
+      label: p.name,
+      group: 'hardware' as const,
+      min: p.start,
+      max: p.end,
+      step: p.step,
+      default: def,
+    };
+  });
+
+  const builtParams = useMemo(buildParams, [iterationParams, defaults]);
 
   // ===== 真实模式：轮询任务 =====
   const stopPoll = () => {
@@ -161,15 +338,22 @@ const BayesOptimizePanel: React.FC = () => {
   const validateReal = (): string | null => {
     if (!ssh.host || !ssh.username || !ssh.password) return '请填写完整的目标主机连接信息';
     if (!packageId) return '请选择用例包';
-    const ps = toParams(params);
-    if (ps.length === 0) return '请至少配置一个寻优参数';
-    for (const p of ps) {
-      if (!p.key.trim()) return '参数标识不能为空';
-      if (!(p.max > p.min)) return `参数 [${p.label || p.key}] 的上界必须大于下界`;
-      if (!(p.step > 0)) return `参数 [${p.label || p.key}] 的步长必须大于 0`;
+    if (iterationParams.length === 0) return '请至少配置一个寻优参数';
+    for (const p of iterationParams) {
+      if (!p.name.trim()) return '参数名称不能为空';
+      if (p.mode === 'custom') {
+        if (candidatesOf(p).length === 0) return `参数 [${p.name}] 自定义列表至少需要一个数值`;
+      } else {
+        if (!(p.end > p.start)) return `参数 [${p.name}] 的终止值必须大于起始值`;
+        if (!(p.step > 0)) return `参数 [${p.name}] 的步长必须大于 0`;
+      }
+      const cmd = cmdOf(p.id);
+      if (!cmd) return `参数 [${p.name}] 缺少调整命令`;
+      if (!cmd.command.trim()) return `参数 [${p.name}] 的调整命令内容不能为空`;
     }
-    if (adjustCommands.length === 0) return '请至少配置一条调整命令';
-    if (adjustCommands.some((c) => !c.command.trim())) return '调整命令内容不能为空';
+    if (adjustmentCommands.some((c) => c.target === 'bmc') && !globalBmcSessionId) {
+      return '有调整命令选择了 BMC 目标，请先选择统一的 BMC 会话';
+    }
     if (!(bayesConfig.maxIterations > 0)) return '最大迭代轮数必须大于 0';
     return null;
   };
@@ -179,13 +363,18 @@ const BayesOptimizePanel: React.FC = () => {
     if (err) { message.error(err); return; }
     setSubmitting(true);
     try {
+      const globalBmcSession = globalBmcSessionId
+        ? bmcSessions.find((s) => s.id === globalBmcSessionId)
+        : null;
+
       const optimization: OptimizationJobConfig = {
         algorithm: 'bayes',
-        params: toParams(params),
+        params: builtParams,
         constraints,
         bayes: bayesConfig,
         onInvalid: 'skip',
       };
+
       const job = await startJob({
         name: `贝叶斯寻优 - ${ssh.host} - ${new Date().toLocaleTimeString()}`,
         tabId: 'optimize',
@@ -196,14 +385,26 @@ const BayesOptimizePanel: React.FC = () => {
           username: ssh.username,
           password: ssh.password,
           iterationParams: [],
-          adjustmentCommands: adjustCommands.map((c) => ({
+          adjustmentCommands: adjustmentCommands.map((c) => ({
             id: c.id,
             name: c.name,
             target: c.target,
+            sessionId: c.sessionId ?? undefined,
             command: c.command,
-            parameterName: '',
+            parameterName: c.parameterName,
+            ...(c.target === 'bmc' && globalBmcSession
+              ? {
+                  bmcConfig: {
+                    host: globalBmcSession.ip,
+                    port: globalBmcSession.port || 22,
+                    username: globalBmcSession.username,
+                    password: globalBmcSession.password,
+                  },
+                }
+              : {}),
           })),
           packageLibraryId: packageId || undefined,
+          globalBmcSessionId,
           kind: 'optimization',
           optimization,
         },
@@ -289,7 +490,7 @@ const BayesOptimizePanel: React.FC = () => {
       };
     }
     const opt = activeJob?.config.optimization;
-    const ps = opt?.params ?? toParams(params);
+    const ps = opt?.params ?? builtParams;
     const total = opt?.bayes.maxIterations ?? bayesConfig.maxIterations;
     const conv: Array<{ iteration: number; best: number; mean: number; uncertainty: number }> = [];
     let best = -Infinity; let sum = 0;
@@ -330,7 +531,7 @@ const BayesOptimizePanel: React.FC = () => {
       finished: activeJob?.status === 'completed',
       params: ps,
     };
-  }, [mode, demoSnapshot, demoRunning, activeJob, realSamples, params, bayesConfig.maxIterations]);
+  }, [mode, demoSnapshot, demoRunning, activeJob, realSamples, builtParams, bayesConfig.maxIterations]);
 
   const best = view.best;
   const progress = view.maxIterations > 0 ? Math.round((view.iteration / view.maxIterations) * 100) : 0;
@@ -375,9 +576,7 @@ const BayesOptimizePanel: React.FC = () => {
     key: p.key, label: p.label, def: p.default, best: best.values[p.key] ?? p.default,
   })) : []), [best, view.params]);
 
-  const updateParam = (rowId: string, patch: Partial<ParamRow>) => {
-    setParams((prev) => prev.map((p) => (p.rowId === rowId ? { ...p, ...patch } : p)));
-  };
+  const selectedBmcSession = bmcSessions.find((s) => s.id === globalBmcSessionId);
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: '#f5f5f5' }}>
@@ -404,7 +603,7 @@ const BayesOptimizePanel: React.FC = () => {
 
         <Row gutter={12} style={{ margin: 0 }}>
           {/* 左：配置 */}
-          <Col span={8} style={{ paddingLeft: 0 }}>
+          <Col span={9} style={{ paddingLeft: 0 }}>
             <div style={{ marginBottom: 12 }}>
               <SSHConfigForm
                 value={ssh}
@@ -414,6 +613,42 @@ const BayesOptimizePanel: React.FC = () => {
                 disabled={mode === 'demo' || !!view.running}
               />
             </div>
+
+            {mode === 'real' && (
+              <Card
+                size="small"
+                style={{ marginBottom: 12 }}
+                title={<><SafetyOutlined /> BMC 连接配置</>}
+                extra={
+                  <Space>
+                    {selectedBmcSession ? (
+                      <Tag color="success">已选择：{selectedBmcSession.name}</Tag>
+                    ) : (
+                      <Tag color="default">未选择会话</Tag>
+                    )}
+                    <Button size="small" type="primary" ghost icon={<SafetyOutlined />}
+                      onClick={() => setIsBmcPanelOpen(true)}>BMC会话管理</Button>
+                  </Space>
+                }
+              >
+                <div style={{ color: '#666', fontSize: 12, marginBottom: 8 }}>
+                  所有目标为 BMC 的调整命令统一使用此会话；与上方目标测试主机连接相互独立。
+                </div>
+                <Select
+                  size="small"
+                  style={{ width: '100%' }}
+                  placeholder={bmcSessions.length > 0 ? '选择 BMC 会话' : '暂无 BMC 会话，请先点击右上角「BMC会话管理」添加'}
+                  value={globalBmcSessionId || undefined}
+                  onChange={(v) => setGlobalBmcSessionId(v || null)}
+                  disabled={!!view.running || bmcSessions.length === 0}
+                  allowClear
+                  options={bmcSessions.map((s) => ({
+                    value: s.id,
+                    label: `${s.name}（${s.ip}:${s.port || 22}）`,
+                  }))}
+                />
+              </Card>
+            )}
 
             <Card size="small" title={<><ExperimentOutlined /> 寻优配置</>} style={{ marginBottom: 12 }}>
               <Form layout="vertical" size="small">
@@ -480,64 +715,189 @@ const BayesOptimizePanel: React.FC = () => {
             {mode === 'real' && (
               <Card
                 size="small"
-                title={<><AimOutlined /> 参数空间</>}
-                extra={<Button size="small" type="link" icon={<PlusOutlined />} disabled={!!view.running}
-                  onClick={() => setParams((prev) => [...prev, { rowId: `r${Date.now()}`, key: `p${prev.length}`, label: `参数${prev.length + 1}`, group: 'hardware', min: 0, max: 100, step: 1, default: 50 }])}>添加</Button>}
+                title={<><AimOutlined /> 迭代参数与调整命令</>}
+                extra={
+                  <Button size="small" type="link" icon={<ReloadOutlined />} disabled={!!view.running}
+                    onClick={() => {
+                      const pair = makeParamPair(0);
+                      setIterationParams([pair.param]);
+                      setAdjustmentCommands([pair.cmd]);
+                      setDefaults({ [pair.param.id]: defaultOf(pair.param) });
+                      setSelectedConfigId(null);
+                    }}>恢复默认</Button>
+                }
               >
-                <Table
-                  size="small"
-                  pagination={false}
-                  rowKey="rowId"
-                  dataSource={params}
-                  scroll={{ x: 520 }}
-                  columns={[
-                    { title: '标识', dataIndex: 'key', width: 90, render: (v: string, r) => <Input size="small" value={v} disabled={!!view.running} onChange={(e) => updateParam(r.rowId, { key: e.target.value })} /> },
-                    { title: '名称', dataIndex: 'label', width: 100, render: (v: string, r) => <Input size="small" value={v} disabled={!!view.running} onChange={(e) => updateParam(r.rowId, { label: e.target.value })} /> },
-                    { title: '下界', dataIndex: 'min', width: 80, render: (v: number, r) => <InputNumber size="small" value={v} disabled={!!view.running} onChange={(x) => updateParam(r.rowId, { min: Number(x ?? 0) })} /> },
-                    { title: '上界', dataIndex: 'max', width: 80, render: (v: number, r) => <InputNumber size="small" value={v} disabled={!!view.running} onChange={(x) => updateParam(r.rowId, { max: Number(x ?? 0) })} /> },
-                    { title: '步长', dataIndex: 'step', width: 80, render: (v: number, r) => <InputNumber size="small" min={0.0001} value={v} disabled={!!view.running} onChange={(x) => updateParam(r.rowId, { step: Number(x ?? 1) })} /> },
-                    { title: '默认', dataIndex: 'default', width: 80, render: (v: number, r) => <InputNumber size="small" value={v} disabled={!!view.running} onChange={(x) => updateParam(r.rowId, { default: Number(x ?? 0) })} /> },
-                    { title: '', key: 'op', width: 44, render: (_, r) => <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!!view.running} onClick={() => setParams((prev) => prev.filter((p) => p.rowId !== r.rowId))} /> },
-                  ]}
-                />
-              </Card>
-            )}
+                <div style={{ marginBottom: 8 }}>
+                  <ConfigTemplateSelect
+                    configType="iteration"
+                    value={selectedConfigId}
+                    onChange={applyTemplate}
+                    enableMerge
+                    onMerge={handleMergeConfigs}
+                    disabled={!!view.running}
+                    placeholder="选择迭代参数模板"
+                  />
+                  <div style={{ color: '#666', fontSize: 12, marginTop: 6 }}>
+                    每个参数对应一条调整命令；寻优时整组参数一起下发后执行 run.sh 评分。
+                  </div>
+                </div>
 
-            {mode === 'real' && (
-              <Card
-                size="small"
-                style={{ marginTop: 12 }}
-                title={<><ThunderboltOutlined /> 调整命令</>}
-                extra={<Button size="small" type="link" icon={<PlusOutlined />} disabled={!!view.running}
-                  onClick={() => setAdjustCommands((prev) => [...prev, { id: `adj-${Date.now()}`, name: `命令${prev.length + 1}`, command: '', target: 'host' }])}>添加</Button>}
-              >
-                <Text type="secondary" style={{ fontSize: 12 }}>
-                  用 {'{{参数标识}}'} 引用寻优值，例如 echo &quot;p0={'{{p0}}'}&quot;
-                </Text>
-                <Divider style={{ margin: '8px 0' }} />
-                <Space direction="vertical" style={{ width: '100%' }}>
-                  {adjustCommands.map((c) => (
-                    <div key={c.id}>
-                      <Space style={{ width: '100%' }} styles={{ item: { flex: 1 } }}>
-                        <Input size="small" value={c.name} disabled={!!view.running}
-                          onChange={(e) => setAdjustCommands((prev) => prev.map((x) => x.id === c.id ? { ...x, name: e.target.value } : x))} style={{ width: 120 }} />
-                        <Select size="small" value={c.target} disabled={!!view.running} style={{ width: 90 }}
-                          onChange={(v) => setAdjustCommands((prev) => prev.map((x) => x.id === c.id ? { ...x, target: v } : x))}
-                          options={[{ value: 'host', label: '目标机' }, { value: 'bmc', label: 'BMC' }]} />
-                        <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={!!view.running}
-                          onClick={() => setAdjustCommands((prev) => prev.filter((x) => x.id !== c.id))} />
-                      </Space>
-                      <Input.TextArea size="small" rows={2} value={c.command} disabled={!!view.running} style={{ marginTop: 4 }}
-                        onChange={(e) => setAdjustCommands((prev) => prev.map((x) => x.id === c.id ? { ...x, command: e.target.value } : x))} />
+                {iterationParams.map((param, index) => {
+                  const cmd = cmdOf(param.id);
+                  return (
+                    <div
+                      key={param.id}
+                      style={{ border: '1px solid #d9d9d9', borderRadius: 6, padding: 12, marginBottom: 12, background: '#fff' }}
+                    >
+                      {/* 参数头部 */}
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                        <span style={{ fontWeight: 'bold', fontSize: 13, color: '#1890ff' }}>
+                          参数 {index + 1}{param.name ? `: ${param.name}` : ''}
+                        </span>
+                        <Space>
+                          <Button type="link" size="small" icon={<ArrowUpOutlined />}
+                            onClick={() => moveParam(param.id, 'up')} disabled={!!view.running || index === 0}>上移</Button>
+                          <Button type="link" size="small" icon={<ArrowDownOutlined />}
+                            onClick={() => moveParam(param.id, 'down')} disabled={!!view.running || index === iterationParams.length - 1}>下移</Button>
+                          <Button type="link" danger size="small" icon={<MinusCircleOutlined />}
+                            onClick={() => removeParam(param.id)} disabled={!!view.running}>删除</Button>
+                        </Space>
+                      </div>
+
+                      {/* 参数配置 */}
+                      <Form layout="vertical" size="small">
+                        <Row gutter={8}>
+                          <Col span={24}>
+                            <Form.Item style={{ marginBottom: 6 }} label={<span style={{ fontSize: 12 }}>参数名称</span>}>
+                              <Input size="small" placeholder="如：功耗、电压" value={param.name}
+                                onChange={(e) => updateParam(param.id, { name: e.target.value })} disabled={!!view.running} />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                        <Row gutter={8}>
+                          <Col span={24}>
+                            <Form.Item style={{ marginBottom: 6 }}>
+                              <Radio.Group size="small" value={param.mode}
+                                onChange={(e) => updateParam(param.id, { mode: e.target.value })} disabled={!!view.running}>
+                                <Radio value="range">范围模式</Radio>
+                                <Radio value="custom">自定义列表</Radio>
+                              </Radio.Group>
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                        {param.mode === 'range' ? (
+                          <Row gutter={8}>
+                            <Col span={8}>
+                              <Form.Item style={{ marginBottom: 6 }} label={<span style={{ fontSize: 12 }}>起始</span>}>
+                                <InputNumber size="small" style={{ width: '100%' }} placeholder="起始" value={param.start}
+                                  onChange={(v) => updateParam(param.id, { start: v || 0 })} disabled={!!view.running} />
+                              </Form.Item>
+                            </Col>
+                            <Col span={8}>
+                              <Form.Item style={{ marginBottom: 6 }} label={<span style={{ fontSize: 12 }}>终止</span>}>
+                                <InputNumber size="small" style={{ width: '100%' }} placeholder="终止" value={param.end}
+                                  onChange={(v) => updateParam(param.id, { end: v || 0 })} disabled={!!view.running} />
+                              </Form.Item>
+                            </Col>
+                            <Col span={8}>
+                              <Form.Item style={{ marginBottom: 6 }} label={<span style={{ fontSize: 12 }}>步长</span>}>
+                                <InputNumber size="small" style={{ width: '100%' }} placeholder="步长" min={0.0001} value={param.step}
+                                  onChange={(v) => updateParam(param.id, { step: v || 1 })} disabled={!!view.running} />
+                              </Form.Item>
+                            </Col>
+                          </Row>
+                        ) : (
+                          <div>
+                            {(param.values || []).map((val, valIdx) => (
+                              <Row gutter={8} key={valIdx} style={{ marginBottom: 6 }}>
+                                <Col span={20}>
+                                  <Input size="small" placeholder={`值 ${valIdx + 1}`} value={val}
+                                    onChange={(e) => {
+                                      const newValues = [...(param.values || [])];
+                                      newValues[valIdx] = e.target.value;
+                                      updateParam(param.id, { values: newValues });
+                                    }} disabled={!!view.running} />
+                                </Col>
+                                <Col span={4}>
+                                  <Button type="link" danger size="small" icon={<MinusCircleOutlined />}
+                                    onClick={() => updateParam(param.id, { values: (param.values || []).filter((_, i) => i !== valIdx) })}
+                                    disabled={!!view.running} />
+                                </Col>
+                              </Row>
+                            ))}
+                            <Button type="dashed" size="small" block icon={<PlusOutlined />}
+                              onClick={() => updateParam(param.id, { values: [...(param.values || []), ''] })}
+                              disabled={!!view.running} style={{ marginTop: 4 }}>添加值</Button>
+                          </div>
+                        )}
+                        <Row gutter={8} style={{ marginTop: 6 }}>
+                          <Col span={12}>
+                            <Form.Item style={{ marginBottom: 0 }} label={<span style={{ fontSize: 12 }}>默认值（最优配置对比用）</span>}>
+                              <InputNumber size="small" style={{ width: '100%' }}
+                                value={defaults[param.id] ?? defaultOf(param)}
+                                onChange={(v) => setDefaults((prev) => ({ ...prev, [param.id]: Number(v ?? 0) }))}
+                                disabled={!!view.running} />
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                      </Form>
+
+                      {/* 对应的调整命令 */}
+                      {cmd && (
+                        <div style={{ marginTop: 8, padding: 10, borderRadius: 4, background: '#f6ffed', border: '1px solid #b7eb8f' }}>
+                          <div style={{ fontWeight: 'bold', fontSize: 12, color: '#52c41a', marginBottom: 8 }}>调整命令</div>
+                          <Form layout="vertical" size="small">
+                            <Row gutter={8}>
+                              <Col span={12}>
+                                <Form.Item style={{ marginBottom: 4 }}>
+                                  <Input size="small" placeholder="命令名称" value={cmd.name}
+                                    onChange={(e) => updateCmd(param.id, { name: e.target.value })} disabled={!!view.running} />
+                                </Form.Item>
+                              </Col>
+                              <Col span={12}>
+                                <Form.Item style={{ marginBottom: 4 }}>
+                                  <Select size="small" placeholder="执行目标" value={cmd.target}
+                                    onChange={(value) => updateCmd(param.id, { target: value })} disabled={!!view.running}
+                                    style={{ width: '100%' }}
+                                    options={[{ value: 'host', label: '远程主机' }, { value: 'bmc', label: 'BMC' }]} />
+                                </Form.Item>
+                              </Col>
+                            </Row>
+                            {cmd.target === 'bmc' && (
+                              <div style={{ marginBottom: 4, fontSize: 12, color: '#666' }}>
+                                {globalBmcSessionId ? (
+                                  <Tag color="green"><SafetyOutlined /> 使用统一 BMC 会话</Tag>
+                                ) : (
+                                  <Tag color="warning"><SafetyOutlined /> 未选择统一 BMC 会话</Tag>
+                                )}
+                              </div>
+                            )}
+                            <Form.Item style={{ marginBottom: 0 }}>
+                              <Input.TextArea size="small" rows={2}
+                                placeholder={`命令模板，使用 {{${param.name || '参数名'}}} 作为占位符`}
+                                value={cmd.command}
+                                onChange={(e) => updateCmd(param.id, { command: e.target.value })}
+                                disabled={!!view.running} />
+                            </Form.Item>
+                          </Form>
+                        </div>
+                      )}
                     </div>
-                  ))}
-                </Space>
+                  );
+                })}
+
+                <Button type="dashed" size="small" block icon={<PlusOutlined />} onClick={addParam} disabled={!!view.running}>
+                  添加迭代参数（含调整命令）
+                </Button>
+                <div style={{ color: '#666', fontSize: 12, marginTop: 8, textAlign: 'center' }}>
+                  参数数量: <strong>{iterationParams.length}</strong> · 最大迭代 <strong>{bayesConfig.maxIterations}</strong> 轮
+                </div>
               </Card>
             )}
           </Col>
 
           {/* 右：可视化 */}
-          <Col span={16} style={{ paddingRight: 0 }}>
+          <Col span={15} style={{ paddingRight: 0 }}>
             <Card size="small" style={{ marginBottom: 12 }}>
               <Row gutter={16} align="middle">
                 <Col span={6}>
@@ -593,6 +953,8 @@ const BayesOptimizePanel: React.FC = () => {
           </Col>
         </Row>
       </div>
+
+      <BMCConfigPanel open={isBmcPanelOpen} onClose={() => setIsBmcPanelOpen(false)} />
     </div>
   );
 };

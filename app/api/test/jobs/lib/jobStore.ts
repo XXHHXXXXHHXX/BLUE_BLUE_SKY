@@ -150,7 +150,7 @@ export interface JobConfig {
 /** 寻优任务配置：参数空间 + 约束 + 算法超参 */
 export interface OptimizationJobConfig {
   algorithm: 'bayes';
-  /** 参数空间（每个参数通过调整命令 {{name}} 下发） */
+  /** 参数空间（每个参数通过同名调整命令的 {{name}} 占位符下发） */
   params: Array<{
     key: string;
     label: string;
@@ -160,6 +160,8 @@ export interface OptimizationJobConfig {
     step: number;
     default: number;
     unit?: string;
+    /** 自定义列表模式：只允许取这些值 */
+    candidates?: number[];
   }>;
   constraints: Array<{ id: string; left: string; right: string; label: string }>;
   bayes: {

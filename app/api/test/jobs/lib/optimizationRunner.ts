@@ -198,6 +198,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       step: p.step,
       default: p.default,
       unit: p.unit,
+      candidates: p.candidates,
     }));
     const constraints: ConstraintSpec[] = opt.constraints || [];
     const optimizer = new BayesianOptimizer(opt.bayes, params, constraints);
@@ -250,11 +251,16 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
             readyTimeout: 30000,
           }), 45000, `调整命令 [${adjCmd.name}] SSH 连接`);
 
+          // 占位符支持三种写法：{{参数标识}}、{{安全化标识}}、{{参数名称}}
+          // 与用例测试页一致，每个参数用自己的调整命令，命令里用 {{参数名}} 引用
           let cmd = adjCmd.command;
           for (const p of params) {
             const ph = placeholderOf.get(p.key)!;
             const value = String(suggestion.values[p.key]);
-            cmd = cmd.replaceAll(`{{${p.key}}}`, value).replaceAll(`{{${ph}}}`, value);
+            cmd = cmd
+              .replaceAll(`{{${p.key}}}`, value)
+              .replaceAll(`{{${ph}}}`, value)
+              .replaceAll(`{{${p.label}}}`, value);
           }
           addJobLog(jobId, 'info', `[${adjCmd.name}] ${cmd.substring(0, 120)}`);
           const res = await withTimeout(adjSsh.execCommand(cmd), 120000, `调整命令 [${adjCmd.name}]`);

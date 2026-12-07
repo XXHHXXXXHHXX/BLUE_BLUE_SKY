@@ -23,6 +23,8 @@ export interface ParamSpec {
   step: number;
   default: number;
   unit?: string;
+  /** 自定义列表模式：只允许取这些值（非空时采样与建议只从候选里挑） */
+  candidates?: number[];
 }
 
 export interface ConstraintSpec {
@@ -111,13 +113,32 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
 }
 
+/** 量化到合法取值：自定义列表模式取最近的候选值，否则按步长网格取整 */
 export function quantize(spec: ParamSpec, v: number): number {
+  if (spec.candidates && spec.candidates.length > 0) {
+    let best = spec.candidates[0];
+    let bestDist = Math.abs(v - best);
+    for (const c of spec.candidates) {
+      const d = Math.abs(v - c);
+      if (d < bestDist) { best = c; bestDist = d; }
+    }
+    return best;
+  }
   const steps = Math.round((v - spec.min) / spec.step);
   return clamp(spec.min + steps * spec.step, spec.min, spec.max);
 }
 
+/** 参数的有效取值区间（自定义列表模式下为候选值的最小/最大） */
+function effectiveRange(spec: ParamSpec): { lo: number; hi: number } {
+  if (spec.candidates && spec.candidates.length > 0) {
+    return { lo: Math.min(...spec.candidates), hi: Math.max(...spec.candidates) };
+  }
+  return { lo: spec.min, hi: spec.max };
+}
+
 function normalize(spec: ParamSpec, v: number): number {
-  return spec.max === spec.min ? 0 : (v - spec.min) / (spec.max - spec.min);
+  const { lo, hi } = effectiveRange(spec);
+  return hi === lo ? 0 : (v - lo) / (hi - lo);
 }
 
 /** 约束修复：违反则先压左侧，压不下去再抬右侧，保证修复后一定满足 */
@@ -140,7 +161,7 @@ export function repairConstraints(
       const target = quantize(rightSpec, out[c.right] - rightSpec.step);
       const next = clamp(target, leftSpec.min, leftSpec.max);
       if (next < out[c.left]) {
-        out[c.left] = next;
+        out[c.left] = quantize(leftSpec, next);
         repaired.push(c.left);
         changed = true;
       }
@@ -418,7 +439,8 @@ export class BayesianOptimizer {
     const candidates: number[][] = [];
     for (let i = 0; i < 1200; i += 1) {
       candidates.push(this.params.map((p) => {
-        const v = p.min + this.rng() * (p.max - p.min);
+        const { lo, hi } = effectiveRange(p);
+        const v = lo + this.rng() * (hi - lo);
         return normalize(p, quantize(p, v));
       }));
     }
@@ -434,7 +456,8 @@ export class BayesianOptimizer {
     for (let i = 0; i < candidates.length; i += 1) {
       const values: Record<string, number> = {};
       this.params.forEach((p, d) => {
-        values[p.key] = quantize(p, p.min + candidates[i][d] * (p.max - p.min));
+        const { lo, hi } = effectiveRange(p);
+        values[p.key] = quantize(p, lo + candidates[i][d] * (hi - lo));
       });
       if (seen.has(this.params.map((p) => values[p.key]).join(','))) continue;
 
@@ -457,7 +480,8 @@ export class BayesianOptimizer {
     const chosen = candidates[bestIdx];
     const values: Record<string, number> = {};
     this.params.forEach((p, i) => {
-      values[p.key] = quantize(p, p.min + chosen[i] * (p.max - p.min));
+      const { lo, hi } = effectiveRange(p);
+      values[p.key] = quantize(p, lo + chosen[i] * (hi - lo));
     });
     return { values, mu: bestPred!.mu, sigma: bestPred!.sigma };
   }
@@ -486,7 +510,8 @@ export class BayesianOptimizer {
     const values: Record<string, number> = {};
     this.params.forEach((p, d) => {
       const u = vdc(idx, PRIMES[d % PRIMES.length]);
-      values[p.key] = quantize(p, p.min + u * (p.max - p.min));
+      const { lo, hi } = effectiveRange(p);
+      values[p.key] = quantize(p, lo + u * (hi - lo));
     });
     return values;
   }
