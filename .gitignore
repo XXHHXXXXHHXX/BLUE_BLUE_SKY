@@ -56,3 +56,6 @@ tsconfig.tsbuildinfo
 
 # CodeAgent local config
 .cac/
+
+# DSE 寻优算法源码（本地参考工程，不上传）
+perfTuning-dse-l30063495_perf/

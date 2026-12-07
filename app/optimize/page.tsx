@@ -1,5 +1,5 @@
-import OptimizationPanel from "../../src/components/reserved/OptimizationPanel";
+import HeboDemoPanel from "../../src/components/optimize/hebo/HeboDemoPanel";
 
 export default function OptimizePage() {
-  return <OptimizationPanel />;
+  return <HeboDemoPanel />;
 }
