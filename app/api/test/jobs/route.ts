@@ -56,8 +56,22 @@ export async function POST(request: NextRequest) {
       scheduledStartAt?: string;
     };
 
-    // 火眼模式不需要本地迭代参数，但需要队列与用例定义
-    if (config?.huoyan) {
+    // 寻优任务：需要参数空间与算法配置，不需要预枚举迭代参数
+    if (config?.kind === 'optimization') {
+      const opt = config.optimization;
+      if (!config.host) {
+        return NextResponse.json({ success: false, message: '缺少目标主机' }, { status: 400 });
+      }
+      if (!opt || !Array.isArray(opt.params) || opt.params.length === 0) {
+        return NextResponse.json({ success: false, message: '缺少寻优参数空间' }, { status: 400 });
+      }
+      if (!opt.bayes || !(opt.bayes.maxIterations > 0)) {
+        return NextResponse.json({ success: false, message: '缺少寻优算法配置' }, { status: 400 });
+      }
+      if (!config.packageLibraryId && !config.packageArchivePath) {
+        return NextResponse.json({ success: false, message: '请选择用例包' }, { status: 400 });
+      }
+    } else if (config?.huoyan) {
       if (!config.huoyan.queueId || !config.huoyan.definitionId) {
         return NextResponse.json(
           { success: false, message: '火眼模式缺少队列或用例定义' },

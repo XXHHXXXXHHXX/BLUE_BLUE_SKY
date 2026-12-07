@@ -141,6 +141,39 @@ export interface JobConfig {
   currentStageIndex?: number;
   // 火眼自动化平台执行模式（设置后不再本地部署/执行 run.sh）
   huoyan?: HuoyanJobConfig;
+  /** 任务类型：默认 test（遍历迭代），optimization（贝叶斯寻优） */
+  kind?: 'test' | 'optimization';
+  /** 寻优配置（kind === 'optimization' 时使用） */
+  optimization?: OptimizationJobConfig;
+}
+
+/** 寻优任务配置：参数空间 + 约束 + 算法超参 */
+export interface OptimizationJobConfig {
+  algorithm: 'bayes';
+  /** 参数空间（每个参数通过调整命令 {{name}} 下发） */
+  params: Array<{
+    key: string;
+    label: string;
+    group: 'hardware' | 'software';
+    min: number;
+    max: number;
+    step: number;
+    default: number;
+    unit?: string;
+  }>;
+  constraints: Array<{ id: string; left: string; right: string; label: string }>;
+  bayes: {
+    maxIterations: number;
+    initSamples: number;
+    kappa: number;
+    acquisition: 'ei' | 'pi' | 'ucb';
+    noise: number;
+    seed: number;
+  };
+  /** 目标分数名（多分数时选一个最大化；为空取主分数） */
+  scoreName?: string;
+  /** 评估失败（脚本退出码非 0 或分数 <= 0）时的处理：skip=跳过该点，abort=中止任务 */
+  onInvalid?: 'skip' | 'abort';
 }
 
 /** 流水线阶段配置（复用 JobConfig 的大部分字段，去掉主机连接信息） */

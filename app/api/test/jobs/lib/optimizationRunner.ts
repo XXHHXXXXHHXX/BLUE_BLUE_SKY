@@ -1,0 +1,389 @@
+/** 贝叶斯寻优任务执行器
+ *
+ * 与 jobRunner 的关系：
+ * - 复用同一套任务生命周期（jobStore）、主机排队（hostQueue）、用例包部署（deployTestPackage）
+ * - 差异只在控制层：用例测试是「预枚举所有组合」；寻优是「每轮根据历史决定下一个点」
+ *
+ * 每轮流程：建议 → 约束修复 → 下发调整命令 → 跑 run.sh → 解析分数 → 回填
+ */
+import { NodeSSH } from 'node-ssh';
+import fs from 'fs';
+import {
+  getJob,
+  updateJob,
+  addJobLog,
+  appendJobResult,
+  registerJobRunner,
+  unregisterJobRunner,
+  isJobRunnerActive,
+  forceSaveJobs,
+  type JobConfig,
+  type JobResult,
+  type OptimizationJobConfig,
+} from './jobStore';
+import { parseScoreFromOutput } from '../../../../../src/utils/scoreParsing';
+import { resolvePackage } from '../../lib/packageStore';
+import { deployTestPackage } from '../../lib/deployPackage';
+import {
+  BayesianOptimizer,
+  type ConstraintSpec,
+  type ParamSpec,
+  type SamplePoint,
+} from '../../../../../src/utils/bayesCore';
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} 超时（${timeoutMs}ms）`)), timeoutMs);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+function shellQuote(value: string): string {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+function notifyHostQueue(jobId: string): void {
+  const hook = (globalThis as Record<string, unknown>)['__blue_sky_job_finished_hook__'] as
+    | ((id: string) => void)
+    | undefined;
+  hook?.(jobId);
+}
+
+/** 参数空间 → 调整命令可用的占位符名（统一转成安全标识符） */
+export function paramPlaceholder(key: string): string {
+  return key.replace(/[^A-Za-z0-9_]/g, '_');
+}
+
+/** 从已有结果恢复优化器状态（断点续跑） */
+function restoreSamples(job: { results: JobResult[] }, opt: OptimizationJobConfig): SamplePoint[] {
+  const samples: SamplePoint[] = [];
+  for (const r of job.results) {
+    if (r.status !== 'success') continue;
+    const values: Record<string, number> = {};
+    for (const p of opt.params) {
+      const raw = r.iterationValues?.[p.key];
+      const num = raw === undefined ? NaN : Number(raw);
+      if (!Number.isFinite(num)) continue;
+      values[p.key] = num;
+    }
+    if (Object.keys(values).length !== opt.params.length) continue;
+    samples.push({
+      iteration: r.iteration,
+      values,
+      repaired: [],
+      source: 'model',
+      score: r.score,
+    });
+  }
+  return samples;
+}
+
+export async function runOptimizationJob(jobId: string): Promise<void> {
+  const job = getJob(jobId);
+  if (!job) return;
+  if (isJobRunnerActive(jobId)) {
+    console.warn(`[OptimizationRunner] Job ${jobId} 已有运行器，忽略重复启动`);
+    return;
+  }
+
+  const config = job.config;
+  const opt = config.optimization;
+  if (!opt) {
+    addJobLog(jobId, 'error', '缺少寻优配置');
+    updateJob(jobId, { status: 'error', errorMessage: '缺少寻优配置' });
+    return;
+  }
+
+  const { host, port, username, password } = config;
+  if (!host || !username || !password) {
+    addJobLog(jobId, 'error', '缺少主机连接信息');
+    updateJob(jobId, { status: 'error', errorMessage: '缺少主机连接信息' });
+    return;
+  }
+
+  updateJob(jobId, { status: 'running' });
+  addJobLog(jobId, 'info', `贝叶斯寻优开始，最大迭代 ${opt.bayes.maxIterations} 轮`);
+
+  const ssh = new NodeSSH();
+  let aborted = false;
+  let abortReject: (() => void) | null = null;
+  const abortPromise = new Promise<never>((_, reject) => {
+    abortReject = () => reject(new Error('ABORTED_BY_USER'));
+  });
+  abortPromise.catch(() => { /* 避免未处理拒绝 */ });
+  const isAborted = () => aborted || !!getJob(jobId)?.abortRequested;
+
+  const abortHandler = () => {
+    aborted = true;
+    try { ssh.dispose(); } catch { /* ignore */ }
+    abortReject?.();
+  };
+
+  let scriptDir = '';
+
+  try {
+    registerJobRunner(jobId, abortHandler);
+
+    // ========== 部署用例包 ==========
+    let remotePath = config.remotePath || '';
+    if (remotePath) {
+      await withTimeout(
+        ssh.connect({ host, port: port || 22, username, password, readyTimeout: 30000 }),
+        45000,
+        'SSH 连接',
+      );
+      const exists = await withTimeout(
+        ssh.execCommand(`test -d ${shellQuote(remotePath)} && echo exists || echo missing`),
+        30000,
+        '检查用例包目录',
+      );
+      if (exists.stdout.trim() !== 'exists') remotePath = '';
+    }
+
+    if (!remotePath) {
+      let buffer: Buffer | null = null;
+      let fileName = config.packageFileName || '';
+      if (config.packageLibraryId) {
+        addJobLog(jobId, 'info', `部署用例包（用例包库 ${config.packageLibraryId}）...`);
+        const resolved = await resolvePackage(config.packageLibraryId);
+        if (resolved) { buffer = resolved.buffer; fileName = resolved.filename; }
+      } else if (config.packageArchivePath) {
+        addJobLog(jobId, 'info', '部署用例包（服务端归档）...');
+        if (fs.existsSync(config.packageArchivePath)) buffer = fs.readFileSync(config.packageArchivePath);
+      }
+      if (!buffer || !fileName) {
+        addJobLog(jobId, 'error', '没有可用的用例包来源，请选择用例包');
+        updateJob(jobId, { status: 'error', errorMessage: '缺少用例包' });
+        return;
+      }
+      const deployed = await deployTestPackage({ host, port: port || 22, username, password }, buffer, fileName);
+      if (!deployed.success || !deployed.remotePath) {
+        addJobLog(jobId, 'error', `用例包部署失败: ${deployed.message}`);
+        updateJob(jobId, { status: 'error', errorMessage: deployed.message });
+        return;
+      }
+      remotePath = deployed.remotePath;
+      updateJob(jobId, { config: { ...(getJob(jobId)?.config || config), remotePath } });
+      addJobLog(jobId, 'info', `用例包已部署: ${remotePath}`);
+    }
+
+    // ========== 建立 SSH 连接 ==========
+    if (!ssh.isConnected()) {
+      // 部署或检查阶段可能已建立连接，这里只在未连接时重连
+      addJobLog(jobId, 'info', `正在连接 ${host}:${port || 22}...`);
+      await withTimeout(ssh.connect({ host, port: port || 22, username, password, readyTimeout: 30000 }), 45000, 'SSH 连接');
+      addJobLog(jobId, 'info', 'SSH 连接成功');
+    }
+
+    const findResult = await withTimeout(ssh.execCommand(`find ${shellQuote(remotePath)} -name "run.sh" -type f | head -1`), 30000, '查找 run.sh');
+    const runShPath = findResult.stdout.trim();
+    if (!runShPath) {
+      addJobLog(jobId, 'error', '未找到 run.sh');
+      updateJob(jobId, { status: 'error', errorMessage: '未找到 run.sh' });
+      return;
+    }
+    scriptDir = runShPath.substring(0, runShPath.lastIndexOf('/'));
+    updateJob(jobId, { config: { ...(getJob(jobId)?.config || config), activeScriptDir: scriptDir } });
+
+    // ========== 初始化优化器 ==========
+    const params: ParamSpec[] = opt.params.map((p) => ({
+      key: p.key,
+      label: p.label,
+      group: p.group,
+      min: p.min,
+      max: p.max,
+      step: p.step,
+      default: p.default,
+      unit: p.unit,
+    }));
+    const constraints: ConstraintSpec[] = opt.constraints || [];
+    const optimizer = new BayesianOptimizer(opt.bayes, params, constraints);
+
+    const existing = restoreSamples(getJob(jobId) || job, opt);
+    if (existing.length > 0) {
+      optimizer.restore(existing);
+      addJobLog(jobId, 'info', `从已有 ${existing.length} 轮结果恢复寻优`);
+    }
+
+    const placeholderOf = new Map(params.map((p) => [p.key, paramPlaceholder(p.key)]));
+    const totalIterations = opt.bayes.maxIterations;
+
+    while (!optimizer.finished) {
+      if (isAborted()) {
+        addJobLog(jobId, 'info', '寻优已中止');
+        updateJob(jobId, { status: 'aborted' });
+        return;
+      }
+
+      const suggestion = optimizer.suggest();
+      if (!suggestion) break;
+
+      const iteration = optimizer.currentIteration;
+      const iterationLabel = params.map((p) => `${p.label}=${suggestion.values[p.key]}`).join(', ');
+      updateJob(jobId, {
+        progress: { currentIteration: iteration, totalIterations, currentLabel: iterationLabel },
+      });
+      addJobLog(
+        jobId,
+        'iteration_start',
+        `第 ${iteration}/${totalIterations} 轮（${suggestion.source === 'random' ? '随机探索' : '模型建议'}） - ${iterationLabel}`,
+      );
+      if (suggestion.repaired.length > 0) {
+        addJobLog(jobId, 'info', `约束修复: ${suggestion.repaired.join(', ')}`);
+      }
+
+      // ========== 执行调整命令（下发参数） ==========
+      let adjustFailed: string | null = null;
+      for (const adjCmd of config.adjustmentCommands || []) {
+        if (isAborted()) break;
+        const adjSsh = new NodeSSH();
+        try {
+          const target = adjCmd.target === 'bmc' && adjCmd.bmcConfig ? adjCmd.bmcConfig : null;
+          await withTimeout(adjSsh.connect({
+            host: target ? target.host : host,
+            port: (target ? target.port : port) || 22,
+            username: target ? target.username : username,
+            password: target ? target.password : password,
+            readyTimeout: 30000,
+          }), 45000, `调整命令 [${adjCmd.name}] SSH 连接`);
+
+          let cmd = adjCmd.command;
+          for (const p of params) {
+            const ph = placeholderOf.get(p.key)!;
+            const value = String(suggestion.values[p.key]);
+            cmd = cmd.replaceAll(`{{${p.key}}}`, value).replaceAll(`{{${ph}}}`, value);
+          }
+          addJobLog(jobId, 'info', `[${adjCmd.name}] ${cmd.substring(0, 120)}`);
+          const res = await withTimeout(adjSsh.execCommand(cmd), 120000, `调整命令 [${adjCmd.name}]`);
+          if (res.stdout?.trim()) addJobLog(jobId, 'stdout', `[${adjCmd.name}] ${res.stdout.trim()}`);
+          if (res.stderr?.trim()) addJobLog(jobId, 'stderr', `[${adjCmd.name}] ${res.stderr.trim()}`);
+          if (res.code !== 0) throw new Error(`退出码 ${res.code}`);
+        } catch (err) {
+          adjustFailed = err instanceof Error ? err.message : String(err);
+          addJobLog(jobId, 'error', `调整命令 [${adjCmd.name}] 失败: ${adjustFailed}`);
+        } finally {
+          try { adjSsh.dispose(); } catch { /* ignore */ }
+        }
+        if (adjustFailed) break;
+      }
+
+      if (isAborted()) {
+        addJobLog(jobId, 'info', '寻优已中止');
+        updateJob(jobId, { status: 'aborted' });
+        return;
+      }
+
+      // ========== 执行 run.sh ==========
+      let roundOutput = '';
+      let exitCode = 0;
+      if (!adjustFailed) {
+        const positionalArgs = params.map((p) => String(suggestion.values[p.key])).join(' ');
+        const envExports = [
+          `BLUE_SKY_ITERATION=${shellQuote(String(iteration))}`,
+          `BLUE_SKY_HOST=${shellQuote(host)}`,
+          `BLUE_SKY_PORT=${shellQuote(String(port ?? 22))}`,
+          ...params.map((p) => `${placeholderOf.get(p.key)}=${shellQuote(String(suggestion.values[p.key]))}`),
+          ...(config.envVars || []).map((e) => `${e.key}=${shellQuote(e.value)}`),
+        ].map((e) => `export ${e}`).join(' && ');
+
+        try {
+          const result = await Promise.race([
+            ssh.exec(`${envExports} && cd ${shellQuote(scriptDir)} && ./run.sh ${positionalArgs}`, [], {
+              stream: 'both',
+              cwd: scriptDir,
+              onStdout: (chunk) => {
+                roundOutput += chunk.toString();
+                chunk.toString().split('\n').filter((l: string) => l.trim())
+                  .forEach((l: string) => addJobLog(jobId, 'stdout', l));
+              },
+              onStderr: (chunk) => {
+                roundOutput += chunk.toString();
+                chunk.toString().split('\n').filter((l: string) => l.trim())
+                  .forEach((l: string) => addJobLog(jobId, 'stderr', l));
+              },
+            }),
+            abortPromise,
+          ]) as unknown as { code: number | null };
+          exitCode = result.code ?? 0;
+        } catch (err) {
+          if (isAborted()) {
+            addJobLog(jobId, 'info', '寻优已中止');
+            updateJob(jobId, { status: 'aborted' });
+            return;
+          }
+          adjustFailed = err instanceof Error ? err.message : String(err);
+          exitCode = -1;
+        }
+      }
+
+      // ========== 解析分数 ==========
+      let score = 0;
+      let scores: Record<string, number> | undefined;
+      if (!adjustFailed && exitCode === 0) {
+        const parsed = parseScoreFromOutput(roundOutput);
+        score = opt.scoreName ? (parsed.scores[opt.scoreName] ?? 0) : parsed.score;
+        if (Object.keys(parsed.scores).length > 0) scores = parsed.scores;
+      }
+
+      const invalid = !!adjustFailed || exitCode !== 0 || !(score > 0);
+
+      const resultItem: JobResult = {
+        iteration,
+        power: Number(suggestion.values[params[0]?.key] ?? 0) || 0,
+        score: invalid ? 0 : score,
+        ...(scores ? { scores } : {}),
+        status: invalid ? 'error' : 'success',
+        iterationValues: Object.fromEntries(params.map((p) => [p.key, String(suggestion.values[p.key])])),
+        iterationLabel,
+        message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 分数无效`) : undefined,
+        timestamp: new Date().toISOString(),
+        stageId: 'optimization',
+        stageName: '贝叶斯寻优',
+      };
+      appendJobResult(jobId, resultItem);
+      forceSaveJobs();
+
+      if (invalid) {
+        addJobLog(jobId, 'iteration_error', `第 ${iteration} 轮评估失败: ${resultItem.message}`);
+        if ((opt.onInvalid || 'skip') === 'abort') {
+          updateJob(jobId, { status: 'error', errorMessage: resultItem.message });
+          return;
+        }
+        // 跳过该点：用当前最优分数回填，避免模型学习到错误的低分
+        const fallback = optimizer.best()?.score ?? 0;
+        optimizer.observe(suggestion, fallback);
+        addJobLog(jobId, 'warning', `已跳过该点（以当前最优 ${fallback.toFixed(1)} 回填，避免污染模型）`);
+        continue;
+      }
+
+      optimizer.observe(suggestion, score);
+      addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - Score: ${score}`);
+    }
+
+    const best = optimizer.best();
+    addJobLog(
+      jobId,
+      'complete',
+      best
+        ? `寻优完成，最优分数 ${best.score}（第 ${best.iteration} 轮）`
+        : '寻优完成',
+    );
+    updateJob(jobId, { status: 'completed' });
+  } catch (error) {
+    if (isAborted() || (error instanceof Error && error.message === 'ABORTED_BY_USER')) {
+      addJobLog(jobId, 'info', '寻优已中止');
+      updateJob(jobId, { status: 'aborted' });
+      return;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    addJobLog(jobId, 'error', msg);
+    updateJob(jobId, { status: 'error', errorMessage: msg });
+  } finally {
+    unregisterJobRunner(jobId);
+    try { ssh.dispose(); } catch { /* ignore */ }
+    notifyHostQueue(jobId);
+  }
+}

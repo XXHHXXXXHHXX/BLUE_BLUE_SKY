@@ -18,6 +18,7 @@ const PAGE_ROUTES = [
   { path: '/test', label: '用例测试' },
   { path: '/test/jobs', label: '任务中心' },
   { path: '/optimize', label: '自动寻优' },
+  { path: '/optimize/bayesian', label: '贝叶斯优化' },
   { path: '/analysis', label: '数据分析' },
 ] as const;
 

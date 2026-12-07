@@ -6,6 +6,16 @@
  */
 import { getAllJobs, getJob, updateJob, addJobLog } from './jobStore';
 import { runJob } from './jobRunner';
+import { runOptimizationJob } from './optimizationRunner';
+
+/** 按任务类型选择执行器 */
+function launch(jobId: string, options?: RunOptions): void {
+  const job = getJob(jobId);
+  const runner = job?.config.kind === 'optimization' ? runOptimizationJob : runJob;
+  runner(jobId, options).catch((err) => {
+    console.error(`[HostQueue] Job ${jobId} crashed:`, err);
+  });
+}
 
 /** 任务结束回调挂在 globalThis 上，供 jobRunner 调用（避免与 jobRunner 循环依赖） */
 const FINISHED_HOOK_KEY = '__blue_sky_job_finished_hook__';
@@ -63,9 +73,7 @@ export function enqueueOrRun(jobId: string, options?: RunOptions): void {
 
   // 从排队转为执行前清掉排队标记
   updateJob(jobId, { queuedAt: undefined });
-  runJob(jobId, options).catch((err) => {
-    console.error(`[HostQueue] Job ${jobId} crashed:`, err);
-  });
+  launch(jobId, options);
 }
 
 /** 某个任务结束后，启动该主机队列中的下一个任务 */
@@ -76,9 +84,7 @@ export function dispatchNextForHost(host: string): void {
 
   updateJob(next.id, { status: 'pending', queuedAt: undefined });
   addJobLog(next.id, 'info', '前面的任务已完成，开始执行排队任务');
-  runJob(next.id).catch((err) => {
-    console.error(`[HostQueue] Queued job ${next.id} crashed:`, err);
-  });
+  launch(next.id);
 }
 
 /** 任务结束回调：异步派发同主机下一个排队任务，避免在运行器 finally 中重入 */

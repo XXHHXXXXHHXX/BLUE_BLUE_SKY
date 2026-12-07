@@ -74,7 +74,13 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           <Menu
             theme="dark"
             mode="inline"
-            selectedKeys={[pathname.startsWith('/test/') ? '/test' : pathname]}
+            selectedKeys={[
+              pathname.startsWith('/test/')
+                ? '/test'
+                : pathname.startsWith('/optimize')
+                  ? '/optimize'
+                  : pathname,
+            ]}
             items={menuItems}
             onClick={({ key }) => router.push(key)}
           />
