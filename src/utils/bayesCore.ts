@@ -113,7 +113,8 @@ export interface Suggestion {
   values: Record<string, number>;
   /** 被约束修复的参数名 */
   repaired: string[];
-  source: 'random' | 'model';
+  /** default=默认值基准点；random=冷启动采样；model=模型建议 */
+  source: 'default' | 'random' | 'model';
   predictedMean?: number;
   predictedStd?: number;
 }
@@ -857,17 +858,25 @@ export class BayesianOptimizer {
     return this.iteration >= this.config.maxIterations;
   }
 
-  /** 产出下一个建议；已完成返回 null */
+  /** 产出下一个建议；已完成返回 null
+   *
+   * 第 1 轮固定评估各参数默认值组合，作为「最优配置对比默认值」的基准；
+   * 之后按 initSamples 冷启动，再进入模型阶段。
+   */
   suggest(): Suggestion | null {
     if (this.finished) return null;
     this.iteration += 1;
 
     let values: Record<string, number>;
-    let source: 'random' | 'model' = 'random';
+    let source: 'default' | 'random' | 'model' = 'random';
     let predictedMean: number | undefined;
     let predictedStd: number | undefined;
 
-    if (this.sampleList.length < this.config.initSamples) {
+    if (this.iteration === 1 && this.sampleList.length === 0) {
+      // 默认值基准点：量化到合法取值并做约束修复
+      source = 'default';
+      values = Object.fromEntries(this.params.map((p) => [p.key, quantize(p, p.default)]));
+    } else if (this.sampleList.length < this.config.initSamples) {
       values = this.initSample();
     } else {
       source = 'model';

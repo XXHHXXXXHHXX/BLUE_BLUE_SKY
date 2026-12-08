@@ -40,6 +40,7 @@ import useMaximizableModal from '../../../../src/hooks/useMaximizableModal';
 import ShellTerminal from '../../../../src/components/test/ShellTerminal';
 import JobResultDisplay from '../../../../src/components/test/JobResultDisplay';
 import PipelineStageEditor from '../../../../src/components/test/PipelineStageEditor';
+import OptimizationResultView from '../../../../src/components/optimize/OptimizationResultView';
 
 const { Title, Text } = Typography;
 
@@ -415,6 +416,9 @@ export default function JobDetailPage() {
     };
   }, [job]);
 
+  // 寻优任务：结果展示走专用视图（收敛曲线/最优配置/参数重要性/采样记录）
+  const isOptimizationJob = job?.config.kind === 'optimization';
+
   // 流水线阶段：按 order 排序，详情页按阶段分页展示结果
   const pipelineStages = useMemo(() => {
     const stages = job?.config.stages;
@@ -481,8 +485,11 @@ export default function JobDetailPage() {
         justifyContent: 'space-between',
       }}>
         <Space>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/test')}>
-            返回测试页面
+          <Button
+            icon={<ArrowLeftOutlined />}
+            onClick={() => router.push(isOptimizationJob ? '/optimize/bayesian' : '/test')}
+          >
+            {isOptimizationJob ? '返回自动寻优' : '返回测试页面'}
           </Button>
           <ExperimentOutlined />
           <Title level={5} style={{ margin: 0 }}>{job.name}</Title>
@@ -501,7 +508,7 @@ export default function JobDetailPage() {
           <Text type="secondary" style={{ fontSize: 12 }}>
             进度: {job.progress.currentIteration} / {job.progress.totalIterations}
           </Text>
-          {job.results.length > 0 && job.status !== 'running' && job.status !== 'pending' && (
+          {!isOptimizationJob && job.results.length > 0 && job.status !== 'running' && job.status !== 'pending' && (
             <Button size="small" icon={<SaveOutlined />} onClick={handleSaveReport}>
               保存到报告
             </Button>
@@ -592,7 +599,41 @@ export default function JobDetailPage() {
               </Col>
             )}
 
-            {!job.config.huoyan && (
+            {isOptimizationJob && job.config.optimization && (
+              <Col span={24}>
+                <Card title={<Space><ExperimentOutlined />寻优参数空间</Space>} size="small">
+                  <Descriptions size="small" column={3} bordered style={{ marginBottom: 12 }}>
+                    <Descriptions.Item label="算法">贝叶斯优化</Descriptions.Item>
+                    <Descriptions.Item label="代理模型">{job.config.optimization.bayes.surrogate || 'gp'}</Descriptions.Item>
+                    <Descriptions.Item label="初始化采样">{job.config.optimization.bayes.initSampler || 'halton'}</Descriptions.Item>
+                    <Descriptions.Item label="采集函数">{job.config.optimization.bayes.acquisition}</Descriptions.Item>
+                    <Descriptions.Item label="最大迭代">{job.config.optimization.bayes.maxIterations}</Descriptions.Item>
+                    <Descriptions.Item label="冷启动采样数">{job.config.optimization.bayes.initSamples}</Descriptions.Item>
+                  </Descriptions>
+                  <Table
+                    dataSource={job.config.optimization.params}
+                    rowKey="key"
+                    size="small"
+                    pagination={false}
+                    columns={[
+                      { title: '参数', dataIndex: 'label', key: 'label' },
+                      {
+                        title: '范围/候选',
+                        key: 'range',
+                        render: (_: unknown, record: NonNullable<Job['config']['optimization']>['params'][number]) => (
+                          record.candidates && record.candidates.length > 0
+                            ? <span>{record.candidates.join(', ')}</span>
+                            : <span>{record.min} ~ {record.max}，步长 {record.step}</span>
+                        ),
+                      },
+                      { title: '默认值', dataIndex: 'default', key: 'default', width: 100, align: 'right' as const },
+                    ]}
+                  />
+                </Card>
+              </Col>
+            )}
+
+            {!job.config.huoyan && !isOptimizationJob && (
             <Col span={24}>
               <Card title={<Space><CodeOutlined />迭代参数</Space>} size="small">
                 <Table
@@ -679,7 +720,15 @@ export default function JobDetailPage() {
               </Col>
             )}
 
-            {pipelineStages.length > 0 ? (
+            {isOptimizationJob ? (
+              <Col span={24}>
+                <Card title={<Space><LineChartOutlined />寻优结果</Space>} size="small">
+                  {job.results.length > 0
+                    ? <OptimizationResultView job={job} />
+                    : <Empty description="暂无寻优结果" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+                </Card>
+              </Col>
+            ) : pipelineStages.length > 0 ? (
               <Col span={24}>
                 <Card
                   title={<Space><LineChartOutlined />测试结果（按流水线阶段）</Space>}

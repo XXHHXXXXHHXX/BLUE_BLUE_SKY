@@ -473,7 +473,7 @@ const BayesOptimizePanel: React.FC = () => {
       values: Object.fromEntries(Object.entries(r.iterationValues || {}).map(([k, v]) => [k, Number(v)])),
       score: r.score,
       power: r.power,
-      source: 'model' as const,
+      source: r.source ?? ('model' as const),
       repaired: [] as string[],
     })),
     [realResults],
@@ -565,7 +565,7 @@ const BayesOptimizePanel: React.FC = () => {
 
   const sampleColumns: ColumnsType<{ iteration: number; score: number; power: number; source: string }> = [
     { title: '#', dataIndex: 'iteration', width: 52, align: 'right' },
-    { title: '来源', dataIndex: 'source', width: 82, render: (v: string) => (v === 'random' ? <Tag>随机</Tag> : <Tag color="blue">模型</Tag>) },
+    { title: '来源', dataIndex: 'source', width: 92, render: (v: string) => (v === 'default' ? <Tag color="gold">默认值</Tag> : v === 'random' ? <Tag>随机</Tag> : <Tag color="blue">模型</Tag>) },
     { title: '分数', dataIndex: 'score', width: 100, align: 'right', render: (v: number) => v.toFixed(1) },
     { title: '功耗(W)', dataIndex: 'power', width: 90, align: 'right', render: (v: number) => (Number.isFinite(v) ? v.toFixed(1) : '—') },
   ];

@@ -30,6 +30,8 @@ export interface JobResult {
   timestamp: string;
   iterationValues?: Record<string, string>;
   iterationLabel?: string;
+  /** 寻优轮次来源：default=默认值基准，random=冷启动采样，model=模型建议 */
+  source?: 'default' | 'random' | 'model';
   monitorResults?: Record<string, {
     commandId: string;
     commandName: string;

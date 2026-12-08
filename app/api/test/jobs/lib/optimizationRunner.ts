@@ -228,10 +228,13 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       updateJob(jobId, {
         progress: { currentIteration: iteration, totalIterations, currentLabel: iterationLabel },
       });
+      const sourceLabel = suggestion.source === 'default'
+        ? '默认值基准'
+        : suggestion.source === 'random' ? '随机探索' : '模型建议';
       addJobLog(
         jobId,
         'iteration_start',
-        `第 ${iteration}/${totalIterations} 轮（${suggestion.source === 'random' ? '随机探索' : '模型建议'}） - ${iterationLabel}`,
+        `第 ${iteration}/${totalIterations} 轮（${sourceLabel}） - ${iterationLabel}`,
       );
       if (suggestion.repaired.length > 0) {
         addJobLog(jobId, 'info', `约束修复: ${suggestion.repaired.join(', ')}`);
@@ -345,6 +348,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         status: invalid ? 'error' : 'success',
         iterationValues: Object.fromEntries(params.map((p) => [p.key, String(suggestion.values[p.key])])),
         iterationLabel,
+        source: suggestion.source,
         message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 分数无效`) : undefined,
         timestamp: new Date().toISOString(),
         stageId: 'optimization',
