@@ -412,6 +412,7 @@ export default function JobListPage() {
             </Tooltip>
           )}
           {(record.status === 'completed' || record.status === 'aborted' || record.status === 'error') &&
+            record.config.kind !== 'optimization' && record.config.kind !== 'factor-mining' &&
             (record.resultSummary ? record.resultSummary.totalCount > 0 : record.results.length > 0) && (
             <Tooltip title="保存已跑完的结果为报告">
               <Button

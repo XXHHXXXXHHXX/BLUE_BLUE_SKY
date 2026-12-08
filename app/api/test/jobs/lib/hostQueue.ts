@@ -7,11 +7,17 @@
 import { getAllJobs, getJob, updateJob, addJobLog } from './jobStore';
 import { runJob } from './jobRunner';
 import { runOptimizationJob } from './optimizationRunner';
+import { runFactorMiningJob } from './factorMiningRunner';
 
 /** 按任务类型选择执行器 */
 function launch(jobId: string, options?: RunOptions): void {
   const job = getJob(jobId);
-  const runner = job?.config.kind === 'optimization' ? runOptimizationJob : runJob;
+  const kind = job?.config.kind;
+  const runner = kind === 'optimization'
+    ? runOptimizationJob
+    : kind === 'factor-mining'
+      ? runFactorMiningJob
+      : runJob;
   runner(jobId, options).catch((err) => {
     console.error(`[HostQueue] Job ${jobId} crashed:`, err);
   });

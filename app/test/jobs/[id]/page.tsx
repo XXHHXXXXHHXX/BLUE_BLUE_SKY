@@ -41,6 +41,7 @@ import ShellTerminal from '../../../../src/components/test/ShellTerminal';
 import JobResultDisplay from '../../../../src/components/test/JobResultDisplay';
 import PipelineStageEditor from '../../../../src/components/test/PipelineStageEditor';
 import OptimizationResultView from '../../../../src/components/optimize/OptimizationResultView';
+import FactorMiningResultView from '../../../../src/components/optimize/FactorMiningResultView';
 
 const { Title, Text } = Typography;
 
@@ -418,6 +419,9 @@ export default function JobDetailPage() {
 
   // 寻优任务：结果展示走专用视图（收敛曲线/最优配置/参数重要性/采样记录）
   const isOptimizationJob = job?.config.kind === 'optimization';
+  // 因子挖掘任务：结果展示走三阶段专用视图（主效应/交互/采样记录）
+  const isFactorMiningJob = job?.config.kind === 'factor-mining';
+  const isSpecialOptimizeJob = isOptimizationJob || isFactorMiningJob;
 
   // 流水线阶段：按 order 排序，详情页按阶段分页展示结果
   const pipelineStages = useMemo(() => {
@@ -487,9 +491,11 @@ export default function JobDetailPage() {
         <Space>
           <Button
             icon={<ArrowLeftOutlined />}
-            onClick={() => router.push(isOptimizationJob ? '/optimize/bayesian' : '/test')}
+            onClick={() => router.push(
+              isFactorMiningJob ? '/optimize/factor-mining' : isOptimizationJob ? '/optimize/bayesian' : '/test',
+            )}
           >
-            {isOptimizationJob ? '返回自动寻优' : '返回测试页面'}
+            {isSpecialOptimizeJob ? '返回自动寻优' : '返回测试页面'}
           </Button>
           <ExperimentOutlined />
           <Title level={5} style={{ margin: 0 }}>{job.name}</Title>
@@ -508,7 +514,7 @@ export default function JobDetailPage() {
           <Text type="secondary" style={{ fontSize: 12 }}>
             进度: {job.progress.currentIteration} / {job.progress.totalIterations}
           </Text>
-          {!isOptimizationJob && job.results.length > 0 && job.status !== 'running' && job.status !== 'pending' && (
+          {!isSpecialOptimizeJob && job.results.length > 0 && job.status !== 'running' && job.status !== 'pending' && (
             <Button size="small" icon={<SaveOutlined />} onClick={handleSaveReport}>
               保存到报告
             </Button>
@@ -633,7 +639,41 @@ export default function JobDetailPage() {
               </Col>
             )}
 
-            {!job.config.huoyan && !isOptimizationJob && (
+            {isFactorMiningJob && job.config.factorMining && (
+              <Col span={24}>
+                <Card title={<Space><ExperimentOutlined />因子挖掘配置</Space>} size="small">
+                  <Descriptions size="small" column={3} bordered style={{ marginBottom: 12 }}>
+                    <Descriptions.Item label="采样设计">{job.config.factorMining.design}</Descriptions.Item>
+                    <Descriptions.Item label="实验点数量">{job.config.factorMining.samples}</Descriptions.Item>
+                    <Descriptions.Item label="代理模型">{job.config.factorMining.surrogate}</Descriptions.Item>
+                    <Descriptions.Item label="主效应保留数">{job.config.factorMining.shortlistSize}</Descriptions.Item>
+                    <Descriptions.Item label="交互保留对数">{job.config.factorMining.interactionPairs}</Descriptions.Item>
+                    <Descriptions.Item label="随机种子">{job.config.factorMining.seed}</Descriptions.Item>
+                  </Descriptions>
+                  <Table
+                    dataSource={job.config.factorMining.params}
+                    rowKey="key"
+                    size="small"
+                    pagination={false}
+                    columns={[
+                      { title: '参数', dataIndex: 'label', key: 'label' },
+                      {
+                        title: '范围/候选',
+                        key: 'range',
+                        render: (_: unknown, record: NonNullable<Job['config']['factorMining']>['params'][number]) => (
+                          record.candidates && record.candidates.length > 0
+                            ? <span>{record.candidates.join(', ')}</span>
+                            : <span>{record.min} ~ {record.max}，步长 {record.step}</span>
+                        ),
+                      },
+                      { title: '默认值', dataIndex: 'default', key: 'default', width: 100, align: 'right' as const },
+                    ]}
+                  />
+                </Card>
+              </Col>
+            )}
+
+            {!job.config.huoyan && !isSpecialOptimizeJob && (
             <Col span={24}>
               <Card title={<Space><CodeOutlined />迭代参数</Space>} size="small">
                 <Table
@@ -726,6 +766,14 @@ export default function JobDetailPage() {
                   {job.results.length > 0
                     ? <OptimizationResultView job={job} />
                     : <Empty description="暂无寻优结果" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
+                </Card>
+              </Col>
+            ) : isFactorMiningJob ? (
+              <Col span={24}>
+                <Card title={<Space><LineChartOutlined />因子挖掘结果</Space>} size="small">
+                  {job.results.length > 0
+                    ? <FactorMiningResultView job={job} />
+                    : <Empty description="暂无挖掘结果" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
                 </Card>
               </Col>
             ) : pipelineStages.length > 0 ? (

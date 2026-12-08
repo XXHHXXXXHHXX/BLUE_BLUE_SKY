@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import type { SerialMonitorConfig } from '../../../../../src/types/serial';
 import { normalizeSerialMonitorCommands } from '../../../../../src/server/storage/serialTemplateStore';
 import type { HuoyanJobConfig, HuoyanRunState } from '../../../../../src/types/huoyan';
+import type { FactorMiningResult } from '../../../../../src/utils/factorMining';
 import { yieldToEventLoop } from '../../../../../src/server/storage/asyncIo';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -144,10 +145,49 @@ export interface JobConfig {
   currentStageIndex?: number;
   // 火眼自动化平台执行模式（设置后不再本地部署/执行 run.sh）
   huoyan?: HuoyanJobConfig;
-  /** 任务类型：默认 test（遍历迭代），optimization（贝叶斯寻优） */
-  kind?: 'test' | 'optimization';
+  /** 任务类型：默认 test（遍历迭代），optimization（贝叶斯寻优），factor-mining（因子挖掘） */
+  kind?: 'test' | 'optimization' | 'factor-mining';
   /** 寻优配置（kind === 'optimization' 时使用） */
   optimization?: OptimizationJobConfig;
+  /** 因子挖掘配置（kind === 'factor-mining' 时使用） */
+  factorMining?: FactorMiningJobConfig;
+}
+
+/** 因子挖掘参数定义：即一个可调的迭代参数（范围或自定义列表） */
+export interface FactorMiningParam {
+  key: string;
+  label: string;
+  group: 'hardware' | 'software';
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  unit?: string;
+  /** 自定义列表模式：只允许取这些值 */
+  candidates?: number[];
+  /** 联动约束：本参数仅在 deps 中所有参数满足条件时生效 */
+  deps?: Array<{ key: string; equals: number }>;
+}
+
+/** 因子挖掘任务配置：DoE 设计 + 三阶段分析参数 */
+export interface FactorMiningJobConfig {
+  design: 'sobol' | 'lhs' | 'plackett-burman';
+  /** 第一阶段实验次数 */
+  samples: number;
+  /** 主效应筛选保留数量 */
+  shortlistSize: number;
+  /** 交互筛选保留对数 */
+  interactionPairs: number;
+  /** 交互搜索候选池上限 */
+  interactionPoolSize: number;
+  seed: number;
+  surrogate: 'rf' | 'et' | 'gbdt' | 'tree';
+  /** 参数空间（每个参数通过同名调整命令的 {{name}} 占位符下发） */
+  params: FactorMiningParam[];
+  /** 目标分数名（多分数时选一个最大化；为空取主分数） */
+  scoreName?: string;
+  /** 评估失败时的处理：skip=跳过该点，abort=中止任务 */
+  onInvalid?: 'skip' | 'abort';
 }
 
 /** 寻优任务配置：参数空间 + 约束 + 算法超参 */
@@ -251,6 +291,8 @@ export interface Job {
   resumeFromIteration?: number;
   /** 火眼任务运行态（item_id / run_id / 队列状态） */
   huoyanState?: HuoyanRunState;
+  /** 因子挖掘三阶段分析结果（任务完成后写入） */
+  factorMiningResult?: FactorMiningResult;
   /** 列表摘要（仅 summary 视图返回，不落盘） */
   resultSummary?: {
     totalCount: number;

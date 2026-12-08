@@ -71,6 +71,20 @@ export async function POST(request: NextRequest) {
       if (!config.packageLibraryId && !config.packageArchivePath) {
         return NextResponse.json({ success: false, message: '请选择用例包' }, { status: 400 });
       }
+    } else if (config?.kind === 'factor-mining') {
+      const fm = config.factorMining;
+      if (!config.host) {
+        return NextResponse.json({ success: false, message: '缺少目标主机' }, { status: 400 });
+      }
+      if (!fm || !Array.isArray(fm.params) || fm.params.length === 0) {
+        return NextResponse.json({ success: false, message: '缺少参数空间' }, { status: 400 });
+      }
+      if (!(fm.samples > 0)) {
+        return NextResponse.json({ success: false, message: '缺少实验设计配置' }, { status: 400 });
+      }
+      if (!config.packageLibraryId && !config.packageArchivePath) {
+        return NextResponse.json({ success: false, message: '请选择用例包' }, { status: 400 });
+      }
     } else if (config?.huoyan) {
       if (!config.huoyan.queueId || !config.huoyan.definitionId) {
         return NextResponse.json(

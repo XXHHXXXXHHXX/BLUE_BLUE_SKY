@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import type { SerialMonitorConfig } from '../types/serial';
 import type { HuoyanJobConfig, HuoyanRunState } from '../types/huoyan';
+import type { FactorMiningResult } from '../utils/factorMining';
 
 export interface JobLog {
   type: string;
@@ -137,10 +138,40 @@ export interface JobConfig {
   currentStageIndex?: number;
   // 火眼自动化平台执行模式
   huoyan?: HuoyanJobConfig;
-  /** 任务类型：默认 test（遍历迭代），optimization（贝叶斯寻优） */
-  kind?: 'test' | 'optimization';
+  /** 任务类型：默认 test（遍历迭代），optimization（贝叶斯寻优），factor-mining（因子挖掘） */
+  kind?: 'test' | 'optimization' | 'factor-mining';
   /** 寻优配置（kind === 'optimization' 时使用） */
   optimization?: OptimizationJobConfig;
+  /** 因子挖掘配置（kind === 'factor-mining' 时使用） */
+  factorMining?: FactorMiningJobConfig;
+}
+
+/** 因子挖掘参数定义：即一个可调的迭代参数（范围或自定义列表） */
+export interface FactorMiningParam {
+  key: string;
+  label: string;
+  group: 'hardware' | 'software';
+  min: number;
+  max: number;
+  step: number;
+  default: number;
+  unit?: string;
+  candidates?: number[];
+  deps?: Array<{ key: string; equals: number }>;
+}
+
+/** 因子挖掘任务配置 */
+export interface FactorMiningJobConfig {
+  design: 'sobol' | 'lhs' | 'plackett-burman';
+  samples: number;
+  shortlistSize: number;
+  interactionPairs: number;
+  interactionPoolSize: number;
+  seed: number;
+  surrogate: 'rf' | 'et' | 'gbdt' | 'tree';
+  params: FactorMiningParam[];
+  scoreName?: string;
+  onInvalid?: 'skip' | 'abort';
 }
 
 /** 寻优任务配置：参数空间 + 约束 + 算法超参 */
@@ -239,6 +270,8 @@ export interface Job {
   customAvgRanges?: Record<string, { avgStart?: number; avgEnd?: number }>;
   /** 火眼任务运行态 */
   huoyanState?: HuoyanRunState;
+  /** 因子挖掘三阶段分析结果 */
+  factorMiningResult?: FactorMiningResult;
   /** 列表摘要（summary 模式返回，不含 results 明细） */
   resultSummary?: JobResultSummary;
 }
