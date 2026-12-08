@@ -6,8 +6,8 @@
  * 参数重要性、采样记录。数据全部来自任务本身（job.config.optimization + job.results），
  * 因此从任务中心点进来也能看到完整寻优过程。
  */
-import React, { useMemo, useState } from 'react';
-import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography, Select } from 'antd';
+import React, { useMemo } from 'react';
+import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography } from 'antd';
 import {
   RiseOutlined,
   AimOutlined,
@@ -36,10 +36,11 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
       values: Object.fromEntries(
         Object.entries(r.iterationValues || {}).map(([k, v]) => [k, Number(v)]),
       ),
+      label: r.iterationLabel || params.map((p) => `${p.label}=${r.iterationValues?.[p.key] ?? '?'}`).join(', '),
       score: r.score,
       source: r.source ?? 'model',
     })),
-    [job.results],
+    [job.results, params],
   );
 
   const convergence = useMemo(() => {
@@ -61,30 +62,41 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     [samples],
   );
 
-  // 参数-分数散点图：横坐标参数值、纵坐标分数；默认展示第一个参数
-  const [scatterParamKey, setScatterParamKey] = useState<string | undefined>(undefined);
-  const activeScatterKey = scatterParamKey ?? params[0]?.key;
-
-  const scatterOption = useMemo(() => {
-    const param = params.find((p) => p.key === activeScatterKey);
-    if (!param) return null;
-    const points = samples
-      .filter((s) => Number.isFinite(s.values[param.key]))
-      .map((s) => [s.values[param.key], s.score]);
+  // 分数趋势曲线（与普通任务的性能分数趋势一致）：横坐标=参数组合，纵坐标=分数，逐点连线
+  const scoreTrendOption = useMemo(() => {
+    const labels = samples.map((s) => s.label);
     return {
-      grid: { top: 30, right: 30, bottom: 40, left: 58 },
+      title: { text: '分数趋势', left: 'center', textStyle: { fontSize: 14 } },
       tooltip: {
-        trigger: 'item',
-        formatter: (p: { value: [number, number] }) =>
-          `${param.label}=${p.value[0]}<br/>分数=${p.value[1].toFixed(2)}`,
+        trigger: 'axis',
+        formatter: (list: Array<{ dataIndex: number; value: number }>) => {
+          const idx = list[0]?.dataIndex ?? 0;
+          const s = samples[idx];
+          return `迭代: ${s?.iteration ?? idx + 1}<br/>参数: ${labels[idx]}<br/>分数: ${s?.score ?? '--'}`;
+        },
       },
-      xAxis: { type: 'value', name: param.label, nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
-      yAxis: { type: 'value', name: '分数', nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+      xAxis: { type: 'category', name: '参数组合', data: labels, boundaryGap: false, axisLabel: { fontSize: 10 } },
+      yAxis: { type: 'value', name: '分数', scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
       series: [{
-        type: 'scatter',
-        symbolSize: 9,
-        data: points,
-        itemStyle: { color: '#1677ff', opacity: 0.8 },
+        name: '分数',
+        type: 'line',
+        data: samples.map((s) => s.score),
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 8,
+        lineStyle: { width: 2, color: '#1890ff' },
+        itemStyle: { color: '#1890ff' },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(24,144,255,0.3)' },
+              { offset: 1, color: 'rgba(24,144,255,0.05)' },
+            ],
+          },
+        },
         markLine: bestSample ? {
           silent: true,
           symbol: 'none',
@@ -94,7 +106,7 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
         } : undefined,
       }],
     };
-  }, [params, activeScatterKey, samples, bestSample]);
+  }, [samples, bestSample]);
 
   const importance = useMemo(() => {
     if (samples.length < 3) return [] as Array<{ key: string; label: string; importance: number }>;
@@ -207,22 +219,12 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
 
       <Card
         size="small"
-        title={<><LineChartOutlined /> 参数-分数分布</>}
+        title={<><LineChartOutlined /> 分数趋势（按参数组合）</>}
         style={{ marginBottom: 12 }}
-        extra={
-          params.length > 1 ? (
-            <Select
-              size="small"
-              style={{ width: 200 }}
-              value={activeScatterKey}
-              onChange={setScatterParamKey}
-              options={params.map((p) => ({ value: p.key, label: p.label }))}
-            />
-          ) : <Text type="secondary" style={{ fontSize: 12 }}>{params[0]?.label}</Text>
-        }
+        extra={<Text type="secondary" style={{ fontSize: 12 }}>横轴=每轮参数组合 · 纵轴=分数</Text>}
       >
-        {scatterOption && samples.length > 0
-          ? <ReactECharts option={scatterOption} style={{ height: 280 }} notMerge />
+        {samples.length > 0
+          ? <ReactECharts option={scoreTrendOption} style={{ height: 300 }} notMerge />
           : <Empty description="暂无采样数据" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
       </Card>
 

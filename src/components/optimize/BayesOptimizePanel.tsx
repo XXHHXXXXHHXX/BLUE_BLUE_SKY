@@ -550,29 +550,43 @@ const BayesOptimizePanel: React.FC = () => {
     return ((best.score - defaultSample.score) / defaultSample.score) * 100;
   }, [best, defaultSample]);
 
-  // 参数-分数散点图
-  const [scatterParamKey, setScatterParamKey] = useState<string | undefined>(undefined);
-  const activeScatterKey = scatterParamKey ?? view.params[0]?.key;
-  const scatterOption = useMemo(() => {
-    const param = view.params.find((p) => p.key === activeScatterKey);
-    if (!param) return null;
-    const points = view.samples
-      .filter((s) => Number.isFinite(s.values[param.key]))
-      .map((s) => [s.values[param.key], s.score]);
+  // 分数趋势曲线：横坐标=每轮参数组合，纵坐标=分数，逐点连线（与普通任务性能趋势一致）
+  const scoreTrendOption = useMemo(() => {
+    const labels = view.samples.map((s) =>
+      view.params.map((p) => `${p.label}=${s.values[p.key] ?? '?'}`).join(', '),
+    );
     return {
-      grid: { top: 30, right: 30, bottom: 40, left: 58 },
+      title: { text: '分数趋势', left: 'center', textStyle: { fontSize: 14 } },
       tooltip: {
-        trigger: 'item',
-        formatter: (p: { value: [number, number] }) =>
-          `${param.label}=${p.value[0]}<br/>分数=${p.value[1].toFixed(2)}`,
+        trigger: 'axis',
+        formatter: (list: Array<{ dataIndex: number }>) => {
+          const idx = list[0]?.dataIndex ?? 0;
+          const s = view.samples[idx];
+          return `迭代: ${s?.iteration ?? idx + 1}<br/>参数: ${labels[idx]}<br/>分数: ${s?.score ?? '--'}`;
+        },
       },
-      xAxis: { type: 'value', name: param.label, nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
-      yAxis: { type: 'value', name: '分数', nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
+      xAxis: { type: 'category', name: '参数组合', data: labels, boundaryGap: false, axisLabel: { fontSize: 10 } },
+      yAxis: { type: 'value', name: '分数', scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
       series: [{
-        type: 'scatter',
-        symbolSize: 9,
-        data: points,
-        itemStyle: { color: '#1677ff', opacity: 0.8 },
+        name: '分数',
+        type: 'line',
+        data: view.samples.map((s) => s.score),
+        smooth: true,
+        symbol: 'circle',
+        symbolSize: 8,
+        lineStyle: { width: 2, color: '#1890ff' },
+        itemStyle: { color: '#1890ff' },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0, y: 0, x2: 0, y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(24,144,255,0.3)' },
+              { offset: 1, color: 'rgba(24,144,255,0.05)' },
+            ],
+          },
+        },
         markLine: best ? {
           silent: true,
           symbol: 'none',
@@ -582,7 +596,7 @@ const BayesOptimizePanel: React.FC = () => {
         } : undefined,
       }],
     };
-  }, [view.params, activeScatterKey, view.samples, best]);
+  }, [view.params, view.samples, best]);
 
   const convergenceOption = useMemo(() => ({
     grid: { top: 42, right: 56, bottom: 34, left: 58 },
@@ -1032,23 +1046,13 @@ const BayesOptimizePanel: React.FC = () => {
 
             <Card
               size="small"
-              title={<><LineChartOutlined /> 参数-分数分布</>}
+              title={<><LineChartOutlined /> 分数趋势（按参数组合）</>}
               style={{ marginBottom: 12 }}
-              extra={
-                view.params.length > 1 ? (
-                  <Select
-                    size="small"
-                    style={{ width: 200 }}
-                    value={activeScatterKey}
-                    onChange={setScatterParamKey}
-                    options={view.params.map((p) => ({ value: p.key, label: p.label }))}
-                  />
-                ) : <Text type="secondary" style={{ fontSize: 12 }}>{view.params[0]?.label}</Text>
-              }
+              extra={<Text type="secondary" style={{ fontSize: 12 }}>横轴=每轮参数组合 · 纵轴=分数</Text>}
             >
-              {scatterOption && view.samples.length > 0
-                ? <ReactECharts option={scatterOption} style={{ height: 280 }} notMerge />
-                : <Empty description="启动后展示参数-分数分布" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
+              {view.samples.length > 0
+                ? <ReactECharts option={scoreTrendOption} style={{ height: 300 }} notMerge />
+                : <Empty description="启动后展示分数趋势" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
             </Card>
 
             <Row gutter={12}>
