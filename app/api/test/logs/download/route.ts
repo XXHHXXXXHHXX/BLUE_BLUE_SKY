@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
 
 /** GET /api/test/logs/download?jobId=xxx&iteration=yyy */
 export async function GET(request: NextRequest) {
@@ -86,13 +87,14 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const stat = fs.statSync(resolvedPath);
-    const fileBuffer = fs.readFileSync(resolvedPath);
+    // 流式返回，避免大日志包一次性读入内存并阻塞事件循环
+    const stat = await fs.promises.stat(resolvedPath);
+    const fileStream = fs.createReadStream(resolvedPath);
 
     const contentType = ext === '.tar.gz' ? 'application/gzip' : 'application/zip';
     const downloadName = `iteration-${iteration}-logs${ext}`;
 
-    return new NextResponse(fileBuffer, {
+    return new NextResponse(Readable.toWeb(fileStream) as ReadableStream, {
       status: 200,
       headers: {
         'Content-Type': contentType,

@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { buildScoreSeries } from '../../../../../src/utils/scoreParsing';
 import { stripMonitorSeriesSuffix } from '../../../../../src/utils/monitorKeys';
+import { yieldToEventLoop } from '../../../../../src/server/storage/asyncIo';
 
 import {
   DEFAULT_FOLDER_ID,
@@ -139,7 +140,7 @@ function inferCommandName(commandId: string): string {
   return stripMonitorSeriesSuffix(commandId);
 }
 
-function scanDataPointsFolder(sourcePath: string): ScanInfo {
+async function scanDataPointsFolder(sourcePath: string): Promise<ScanInfo> {
   const dataPointsDir = getDataPointsDir(sourcePath);
   if (!fs.existsSync(dataPointsDir)) {
     throw new Error(`未找到 dataPoints 文件夹: ${dataPointsDir}`);
@@ -148,7 +149,6 @@ function scanDataPointsFolder(sourcePath: string): ScanInfo {
   const files = fs.readdirSync(dataPointsDir).filter((f) => f.endsWith('.json'));
   const iterationCommands = new Map<number, Set<string>>();
   const commandNames = new Map<string, string>();
-  let totalCount = 0;
 
   for (const file of files) {
     const match = file.match(/^iteration-(\d+)-(.+)\.json$/);
@@ -167,16 +167,22 @@ function scanDataPointsFolder(sourcePath: string): ScanInfo {
   }
 
   const iterations = Array.from(iterationCommands.keys()).sort((a, b) => a - b);
+  let totalCount = 0;
+  let scanned = 0;
 
+  // 异步逐文件统计采样点数，并在长循环中让出事件循环
   for (const iteration of iterations) {
     for (const commandId of iterationCommands.get(iteration)!) {
       const filePath = path.join(dataPointsDir, `iteration-${iteration}-${commandId}.json`);
       try {
-        const points: DataPoint[] = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+        const raw = await fs.promises.readFile(filePath, 'utf-8');
+        const points: DataPoint[] = JSON.parse(raw);
         totalCount += points.length;
       } catch {
         // 无法读取的点数会在导入时处理，扫描时跳过
       }
+      scanned += 1;
+      if (scanned % 20 === 19) await yieldToEventLoop();
     }
   }
 
@@ -187,13 +193,12 @@ function scanDataPointsFolder(sourcePath: string): ScanInfo {
   const metadataPath = path.join(parentDir, 'report.json');
   let hasMetadata = false;
   let metadata: Record<string, unknown> | undefined;
-  if (fs.existsSync(metadataPath)) {
-    try {
-      metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf-8')) as Record<string, unknown>;
-      hasMetadata = true;
-    } catch {
-      // ignore
-    }
+  try {
+    const raw = await fs.promises.readFile(metadataPath, 'utf-8');
+    metadata = JSON.parse(raw) as Record<string, unknown>;
+    hasMetadata = true;
+  } catch {
+    // ignore
   }
 
   return { iterations, commands, dataPointsCount: totalCount, hasMetadata, metadata };
@@ -205,18 +210,17 @@ function computeAverage(points: DataPoint[]): number {
   return valid.reduce((sum, p) => sum + p.value, 0) / valid.length;
 }
 
-function copyDirectory(src: string, dest: string) {
-  if (!fs.existsSync(dest)) {
-    fs.mkdirSync(dest, { recursive: true });
-  }
-  const entries = fs.readdirSync(src, { withFileTypes: true });
+async function copyDirectoryAsync(src: string, dest: string) {
+  await fs.promises.mkdir(dest, { recursive: true });
+  const entries = await fs.promises.readdir(src, { withFileTypes: true });
   for (const entry of entries) {
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      copyDirectory(srcPath, destPath);
+      await copyDirectoryAsync(srcPath, destPath);
     } else {
-      fs.copyFileSync(srcPath, destPath);
+      await fs.promises.copyFile(srcPath, destPath);
+      await yieldToEventLoop();
     }
   }
 }
@@ -235,7 +239,7 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ success: false, message: '缺少源路径' }, { status: 400 });
       }
       const resolved = resolveSourcePath(sourcePath);
-      const scan = scanDataPointsFolder(resolved);
+      const scan = await scanDataPointsFolder(resolved);
       return NextResponse.json({ success: true, ...scan });
     }
 
@@ -270,11 +274,13 @@ export async function POST(request: NextRequest) {
       const reportId = `report-${Date.now()}`;
       const targetDataPointsDir = path.join(REPORTS_DATA_DIR, reportId, 'dataPoints');
 
-      // 复制 dataPoints 原始文件到报告专属目录
-      copyDirectory(dataPointsDir, targetDataPointsDir);
+      // 复制 dataPoints 原始文件到报告专属目录（异步递归复制）
+      await copyDirectoryAsync(dataPointsDir, targetDataPointsDir);
 
       // 为每个结果补齐 monitorResults：优先使用前端传入，缺省时从 dataPoints 文件推断
-      const trimmedResults = reportData.results.map((r: ReportResultInput) => {
+      const trimmedResults: any[] = [];
+      for (let ri = 0; ri < reportData.results.length; ri += 1) {
+        const r: ReportResultInput = reportData.results[ri];
         const monitorResults: Record<string, {
           commandId: string;
           commandName: string;
@@ -300,12 +306,11 @@ export async function POST(request: NextRequest) {
         for (const commandId of commands) {
           const dataPointsPath = path.join(targetDataPointsDir, `iteration-${r.iteration}-${commandId}.json`);
           let allPoints: DataPoint[] = [];
-          if (fs.existsSync(dataPointsPath)) {
-            try {
-              allPoints = JSON.parse(fs.readFileSync(dataPointsPath, 'utf-8'));
-            } catch {
-              allPoints = [];
-            }
+          try {
+            const raw = await fs.promises.readFile(dataPointsPath, 'utf-8');
+            allPoints = JSON.parse(raw);
+          } catch {
+            allPoints = [];
           }
           const existing = monitorResults[commandId];
           monitorResults[commandId] = {
@@ -315,10 +320,12 @@ export async function POST(request: NextRequest) {
             dataPoints: [],
             dataPointsCount: allPoints.length,
           };
+          await yieldToEventLoop();
         }
 
-        return { ...r, monitorResults };
-      });
+        trimmedResults.push({ ...r, monitorResults });
+        if (ri % 20 === 19) await yieldToEventLoop();
+      }
 
       const importedScoreSeries = buildScoreSeries(trimmedResults);
       const newReport = {

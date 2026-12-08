@@ -342,7 +342,8 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
 
       const resultItem: JobResult = {
         iteration,
-        power: Number(suggestion.values[params[0]?.key] ?? 0) || 0,
+        // 寻优只有 score 语义，power 是兼容字段，不再用首个参数值伪造
+        power: 0,
         score: invalid ? 0 : score,
         ...(scores ? { scores } : {}),
         status: invalid ? 'error' : 'success',
@@ -354,7 +355,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         stageId: 'optimization',
         stageName: '贝叶斯寻优',
       };
-      appendJobResult(jobId, resultItem);
+      await appendJobResult(jobId, resultItem);
       forceSaveJobs();
 
       if (invalid) {

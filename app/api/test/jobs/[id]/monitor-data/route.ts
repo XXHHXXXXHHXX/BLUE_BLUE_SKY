@@ -35,7 +35,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   const offset = Math.max(0, parseInt(offsetParam || '0', 10));
   const limit = Math.max(1, Math.min(5000, parseInt(limitParam || '100', 10)));
 
-  const data = getMonitorDataPoints(id, iteration, commandId, offset, limit, stageId);
+  const data = await getMonitorDataPoints(id, iteration, commandId, offset, limit, stageId);
 
   if (!data) {
     return NextResponse.json(

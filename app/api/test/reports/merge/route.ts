@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { buildScoreSeries } from '../../../../../src/utils/scoreParsing';
+import { yieldToEventLoop } from '../../../../../src/server/storage/asyncIo';
 
 import {
   DEFAULT_FOLDER_ID,
@@ -71,16 +72,14 @@ function getCommandIds(report: TestReportData): string[] {
   return Array.from(ids).sort();
 }
 
-function copyDataPointsWithRename(
+async function copyDataPointsWithRename(
   sourceDataDir: string,
   destDataDir: string,
   iterationOffset: number
 ) {
   if (!fs.existsSync(sourceDataDir)) return;
 
-  if (!fs.existsSync(destDataDir)) {
-    fs.mkdirSync(destDataDir, { recursive: true });
-  }
+  await fs.promises.mkdir(destDataDir, { recursive: true });
 
   const files = fs.readdirSync(sourceDataDir);
   for (const file of files) {
@@ -91,7 +90,9 @@ function copyDataPointsWithRename(
       const newIteration = oldIteration + iterationOffset;
       const srcPath = path.join(sourceDataDir, file);
       const destPath = path.join(destDataDir, `iteration-${newIteration}-${commandId}.json`);
-      fs.copyFileSync(srcPath, destPath);
+      // 异步复制，避免大量采样文件同步拷贝阻塞事件循环
+      await fs.promises.copyFile(srcPath, destPath);
+      await yieldToEventLoop();
     }
   }
 }
@@ -151,8 +152,8 @@ export async function POST(request: NextRequest) {
     const source1DataDir = path.join(REPORTS_DATA_DIR, report1Id, 'dataPoints');
     const source2DataDir = path.join(REPORTS_DATA_DIR, report2Id, 'dataPoints');
 
-    copyDataPointsWithRename(source1DataDir, newReportDataDir, 0);
-    copyDataPointsWithRename(source2DataDir, newReportDataDir, maxIteration1);
+    await copyDataPointsWithRename(source1DataDir, newReportDataDir, 0);
+    await copyDataPointsWithRename(source2DataDir, newReportDataDir, maxIteration1);
 
     const mergedScoreSeries = buildScoreSeries(newResults);
     const mergedReport: TestReportData = {

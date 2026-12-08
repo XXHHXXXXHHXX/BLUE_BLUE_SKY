@@ -45,6 +45,7 @@ import {
   ThunderboltOutlined,
   RiseOutlined,
   AimOutlined,
+  LineChartOutlined,
   InfoCircleOutlined,
   PlusOutlined,
   DeleteOutlined,
@@ -472,7 +473,6 @@ const BayesOptimizePanel: React.FC = () => {
       iteration: r.iteration,
       values: Object.fromEntries(Object.entries(r.iterationValues || {}).map(([k, v]) => [k, Number(v)])),
       score: r.score,
-      power: r.power,
       source: r.source ?? ('model' as const),
       repaired: [] as string[],
     })),
@@ -540,6 +540,50 @@ const BayesOptimizePanel: React.FC = () => {
   const best = view.best;
   const progress = view.maxIterations > 0 ? Math.round((view.iteration / view.maxIterations) * 100) : 0;
 
+  // 默认配置基准与提升百分比
+  const defaultSample = useMemo(
+    () => view.samples.find((s) => s.source === 'default') ?? view.samples[0],
+    [view.samples],
+  );
+  const improvement = useMemo(() => {
+    if (!best || !defaultSample || !(defaultSample.score > 0)) return null;
+    return ((best.score - defaultSample.score) / defaultSample.score) * 100;
+  }, [best, defaultSample]);
+
+  // 参数-分数散点图
+  const [scatterParamKey, setScatterParamKey] = useState<string | undefined>(undefined);
+  const activeScatterKey = scatterParamKey ?? view.params[0]?.key;
+  const scatterOption = useMemo(() => {
+    const param = view.params.find((p) => p.key === activeScatterKey);
+    if (!param) return null;
+    const points = view.samples
+      .filter((s) => Number.isFinite(s.values[param.key]))
+      .map((s) => [s.values[param.key], s.score]);
+    return {
+      grid: { top: 30, right: 30, bottom: 40, left: 58 },
+      tooltip: {
+        trigger: 'item',
+        formatter: (p: { value: [number, number] }) =>
+          `${param.label}=${p.value[0]}<br/>分数=${p.value[1].toFixed(2)}`,
+      },
+      xAxis: { type: 'value', name: param.label, nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      yAxis: { type: 'value', name: '分数', nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      series: [{
+        type: 'scatter',
+        symbolSize: 9,
+        data: points,
+        itemStyle: { color: '#1677ff', opacity: 0.8 },
+        markLine: best ? {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: '#52c41a', type: 'dashed' },
+          label: { formatter: '最优', fontSize: 10, color: '#52c41a' },
+          data: [{ yAxis: best.score }],
+        } : undefined,
+      }],
+    };
+  }, [view.params, activeScatterKey, view.samples, best]);
+
   const convergenceOption = useMemo(() => ({
     grid: { top: 42, right: 56, bottom: 34, left: 58 },
     tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
@@ -563,11 +607,10 @@ const BayesOptimizePanel: React.FC = () => {
     };
   }, [view.importance]);
 
-  const sampleColumns: ColumnsType<{ iteration: number; score: number; power: number; source: string }> = [
+  const sampleColumns: ColumnsType<{ iteration: number; score: number; source: string }> = [
     { title: '#', dataIndex: 'iteration', width: 52, align: 'right' },
     { title: '来源', dataIndex: 'source', width: 92, render: (v: string) => (v === 'default' ? <Tag color="gold">默认值</Tag> : v === 'random' ? <Tag>随机</Tag> : <Tag color="blue">模型</Tag>) },
     { title: '分数', dataIndex: 'score', width: 100, align: 'right', render: (v: number) => v.toFixed(1) },
-    { title: '功耗(W)', dataIndex: 'power', width: 90, align: 'right', render: (v: number) => (Number.isFinite(v) ? v.toFixed(1) : '—') },
   ];
 
   const bestColumns: ColumnsType<{ key: string; label: string; def: number; best: number }> = [
@@ -987,9 +1030,47 @@ const BayesOptimizePanel: React.FC = () => {
                 : <Empty description="启动后展示收敛过程" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
             </Card>
 
+            <Card
+              size="small"
+              title={<><LineChartOutlined /> 参数-分数分布</>}
+              style={{ marginBottom: 12 }}
+              extra={
+                view.params.length > 1 ? (
+                  <Select
+                    size="small"
+                    style={{ width: 200 }}
+                    value={activeScatterKey}
+                    onChange={setScatterParamKey}
+                    options={view.params.map((p) => ({ value: p.key, label: p.label }))}
+                  />
+                ) : <Text type="secondary" style={{ fontSize: 12 }}>{view.params[0]?.label}</Text>
+              }
+            >
+              {scatterOption && view.samples.length > 0
+                ? <ReactECharts option={scatterOption} style={{ height: 280 }} notMerge />
+                : <Empty description="启动后展示参数-分数分布" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
+            </Card>
+
             <Row gutter={12}>
               <Col span={14}>
                 <Card size="small" title={<><ThunderboltOutlined /> 最优配置（对比默认值）</>} style={{ marginBottom: 12 }}>
+                  <Row gutter={12} style={{ marginBottom: 12 }}>
+                    <Col span={8}>
+                      <Statistic title="默认配置分数" value={defaultSample ? Number(defaultSample.score.toFixed(2)) : 0} />
+                    </Col>
+                    <Col span={8}>
+                      <Statistic title="当前最优分数" value={best ? Number(best.score.toFixed(2)) : 0} valueStyle={{ color: '#1677ff' }} />
+                    </Col>
+                    <Col span={8}>
+                      <Statistic
+                        title="提升"
+                        value={improvement === null ? '—' : Number(improvement.toFixed(2))}
+                        suffix={improvement === null ? undefined : '%'}
+                        prefix={improvement !== null && improvement > 0 ? <RiseOutlined /> : undefined}
+                        valueStyle={{ color: improvement !== null && improvement > 0 ? '#3f8600' : improvement !== null && improvement < 0 ? '#cf1322' : undefined }}
+                      />
+                    </Col>
+                  </Row>
                   <Table size="small" columns={bestColumns} dataSource={bestRows} pagination={false} scroll={{ y: 240 }}
                     locale={{ emptyText: '启动寻优后展示最优配置' }} />
                 </Card>

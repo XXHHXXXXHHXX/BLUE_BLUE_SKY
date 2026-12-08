@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import JSZip from 'jszip';
+import { yieldToEventLoop } from '../../../../../../src/server/storage/asyncIo';
 
 /** GET /api/test/reports/logs/download-all?reportId=xxx */
 export async function GET(request: NextRequest) {
@@ -51,19 +52,27 @@ export async function GET(request: NextRequest) {
 
     // 用 JSZip 把各轮次日志整合为一个压缩包，保留每轮文件名为 iteration-N.logs.zip
     const zip = new JSZip();
+    const resolvedLogsDir = path.resolve(logsDir);
     for (const file of files) {
       const filePath = path.join(logsDir, file);
       const rp = path.resolve(filePath);
-      const resolvedLogsDir = path.resolve(logsDir);
       if (!rp.startsWith(resolvedLogsDir + path.sep)) continue;
-      if (fs.statSync(rp).isFile()) {
-        // 统一命名为 iteration-N.logs.zip（.tar.gz 也保留原扩展名便于区分格式）
-        const match = file.match(/^iteration-(\d+)(\.tar\.gz|\.zip)$/);
-        const iterationNum = match?.[1] ?? file;
-        const srcExt = match?.[2] ?? '.zip';
-        const entryName = `iteration-${iterationNum}.logs${srcExt}`;
-        zip.file(entryName, fs.readFileSync(rp));
+      // 异步读取每个日志包，避免大量/大体积日志同步读取卡住事件循环
+      let buffer: Buffer;
+      try {
+        const stat = await fs.promises.stat(rp);
+        if (!stat.isFile()) continue;
+        buffer = await fs.promises.readFile(rp);
+      } catch {
+        continue;
       }
+      // 统一命名为 iteration-N.logs.zip（.tar.gz 也保留原扩展名便于区分格式）
+      const match = file.match(/^iteration-(\d+)(\.tar\.gz|\.zip)$/);
+      const iterationNum = match?.[1] ?? file;
+      const srcExt = match?.[2] ?? '.zip';
+      const entryName = `iteration-${iterationNum}.logs${srcExt}`;
+      zip.file(entryName, buffer);
+      await yieldToEventLoop();
     }
 
     const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });

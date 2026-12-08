@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { getJob } from '../jobs/lib/jobStore';
 import { buildScoreSeries } from '../../../../src/utils/scoreParsing';
+import { yieldToEventLoop } from '../../../../src/server/storage/asyncIo';
 import {
   DEFAULT_FOLDER_ID,
   REPORTS_DATA_DIR,
@@ -48,21 +49,19 @@ function getJobDataPointsFile(jobId: string, iteration: number, commandId: strin
   return path.join(JOB_DATA_POINTS_DIR, jobId, `iteration-${iteration}-${commandId}.json`);
 }
 
-function readJsonArraySync<T>(filePath: string): T[] {
+async function readJsonArray<T>(filePath: string): Promise<T[]> {
   try {
-    if (fs.existsSync(filePath)) {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T[];
-    }
+    const raw = await fs.promises.readFile(filePath, 'utf-8');
+    return JSON.parse(raw) as T[];
   } catch {
-    // ignore
+    return [];
   }
-  return [];
 }
 
-function updateReportCustomAvgRanges(
+async function updateReportCustomAvgRanges(
   reportId: string,
   ranges: Record<string, { avgStart?: number; avgEnd?: number }>
-): { success: boolean; message: string } {
+): Promise<{ success: boolean; message: string }> {
   const report = getReportById(reportId);
   if (!report) {
     return { success: false, message: '报告不存在' };
@@ -78,13 +77,14 @@ function updateReportCustomAvgRanges(
 
       let points = mr.dataPoints;
       if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-        points = readJsonArraySync(getReportDataPointsFile(reportId, result.iteration, commandId));
+        points = await readJsonArray(getReportDataPointsFile(reportId, result.iteration, commandId));
       }
 
       if (points && points.length > 0) {
         mr.averageValue = calculateAverageFromPoints(points, range.avgStart, range.avgEnd);
       }
     }
+    await yieldToEventLoop();
   }
 
   putReport(report);
@@ -219,18 +219,24 @@ function safeStringify(value: any, fallback = '[too large to stringify]'): strin
   }
 }
 
-/** 流式写入 JSON 数组，避免单次 JSON.stringify 超过字符串上限 */
-function writeJsonArraySync(filePath: string, items: any[]) {
-  const fd = fs.openSync(filePath, 'w');
+/** 流式写入 JSON 数组（异步），避免单次 JSON.stringify 超长并让出事件循环 */
+async function writeJsonArray(filePath: string, items: unknown[]) {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  const stream = fs.createWriteStream(filePath);
+  const write = (chunk: string) =>
+    new Promise<void>((resolve, reject) => {
+      stream.write(chunk, (err) => (err ? reject(err) : resolve()));
+    });
   try {
-    fs.writeSync(fd, '[');
-    for (let i = 0; i < items.length; i++) {
-      if (i > 0) fs.writeSync(fd, ',');
-      fs.writeSync(fd, JSON.stringify(items[i]));
+    await write('[');
+    for (let i = 0; i < items.length; i += 1) {
+      if (i > 0) await write(',');
+      await write(JSON.stringify(items[i]));
+      if (i % 200 === 199) await yieldToEventLoop();
     }
-    fs.writeSync(fd, ']');
+    await write(']');
   } finally {
-    fs.closeSync(fd);
+    await new Promise<void>((resolve) => stream.end(resolve));
   }
 }
 
@@ -267,13 +273,19 @@ export async function POST(request: NextRequest) {
 
     // 保存报告时剔除原始采样点，避免大任务（尤其 list 模式长参数）导致 JSON.stringify 超限
     // 详细采样点写入报告专属文件，后续可按需读取
-    const trimmedResults = results.map((r: any, index: number) => {
+    const trimmedResults: any[] = [];
+    for (let index = 0; index < results.length; index += 1) {
+      const r: any = results[index];
       try {
         if (!r || typeof r !== 'object') {
           console.warn(`[Reports API] Invalid result at index ${index}:`, r);
-          return r;
+          trimmedResults.push(r);
+          continue;
         }
-        if (!r.monitorResults) return r;
+        if (!r.monitorResults) {
+          trimmedResults.push(r);
+          continue;
+        }
 
         const sourceResult = sourceJob?.results.find((sr) => {
           if (sr.iteration !== r.iteration) return false;
@@ -307,14 +319,14 @@ export async function POST(request: NextRequest) {
           if (jobId) {
             if (r.stageId) {
               const newFilePath = getJobDataPointsFile(jobId, r.iteration, key, r.stageId);
-              allPoints = readJsonArraySync(newFilePath);
+              allPoints = await readJsonArray(newFilePath);
               if (allPoints.length === 0) {
                 const oldFilePath = getJobDataPointsFile(jobId, r.iteration, key);
-                allPoints = readJsonArraySync(oldFilePath);
+                allPoints = await readJsonArray(oldFilePath);
               }
             } else {
               const jobDataPointsFile = getJobDataPointsFile(jobId, r.iteration, key);
-              allPoints = readJsonArraySync(jobDataPointsFile);
+              allPoints = await readJsonArray(jobDataPointsFile);
             }
           }
           if (allPoints.length === 0) {
@@ -329,20 +341,21 @@ export async function POST(request: NextRequest) {
           };
           if (allPoints.length > 0) {
             try {
-              fs.mkdirSync(reportDataDir, { recursive: true });
               const filePath = path.join(reportDataDir, `iteration-${r.iteration}-${key}.json`);
-              writeJsonArraySync(filePath, allPoints);
+              await writeJsonArray(filePath, allPoints);
             } catch (err) {
               console.error(`[Reports API] Failed to save dataPoints for iteration ${r.iteration} command ${key}:`, err);
             }
           }
+          await yieldToEventLoop();
         }
-        return { ...r, monitorResults };
+        trimmedResults.push({ ...r, monitorResults });
       } catch (resultError) {
         console.error(`[Reports API] Failed to process result at index ${index}:`, resultError, r);
         throw resultError;
       }
-    });
+      if (index % 20 === 19) await yieldToEventLoop();
+    }
 
     const scoreSeries = buildScoreSeries(trimmedResults);
     const newReport: TestReportData = {
@@ -366,27 +379,29 @@ export async function POST(request: NextRequest) {
       stageName,
     };
 
-    // 复制日志文件到报告专属目录
+    // 复制日志文件到报告专属目录（异步复制，避免大日志包同步拷贝阻塞事件循环）
     if (jobId && Array.isArray(results)) {
       const reportLogsDir = path.join(DATA_DIR, 'reports', newReport.id, 'logs');
       let hasLogs = false;
       for (const result of results) {
         if (result?.logArchivePath && typeof result.logArchivePath === 'string') {
           try {
-            if (fs.existsSync(result.logArchivePath)) {
+            const stat = await fs.promises.stat(result.logArchivePath).catch(() => null);
+            if (stat?.isFile()) {
               if (!hasLogs) {
-                fs.mkdirSync(reportLogsDir, { recursive: true });
+                await fs.promises.mkdir(reportLogsDir, { recursive: true });
                 hasLogs = true;
               }
               // 保留原始扩展名（.tar.gz 或 .zip）
               const srcExt = result.logArchivePath.endsWith('.tar.gz') ? '.tar.gz' : '.zip';
               const destPath = path.join(reportLogsDir, `iteration-${result.iteration}${srcExt}`);
-              fs.copyFileSync(result.logArchivePath, destPath);
+              await fs.promises.copyFile(result.logArchivePath, destPath);
               result.logArchivePath = destPath;
             }
           } catch (err) {
             console.error(`[Reports API] Failed to copy log for iteration ${result?.iteration}:`, err);
           }
+          await yieldToEventLoop();
         }
       }
     }
@@ -440,7 +455,7 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (customAvgRanges) {
-      const result = updateReportCustomAvgRanges(id, customAvgRanges);
+      const result = await updateReportCustomAvgRanges(id, customAvgRanges);
       if (!result.success) {
         return NextResponse.json({ success: false, message: result.message }, { status: 404 });
       }

@@ -25,18 +25,17 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
       `iteration-${iteration}-${commandId}.json`
     );
 
-    if (!fs.existsSync(filePath)) {
+    // 异步读取，避免大采样文件阻塞事件循环
+    let all: Array<{ timestamp: string; value: number; raw: string }>;
+    try {
+      const raw = await fs.promises.readFile(filePath, 'utf-8');
+      all = JSON.parse(raw);
+    } catch {
       return NextResponse.json(
         { success: false, message: '数据不存在' },
         { status: 404 }
       );
     }
-
-    const all = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as Array<{
-      timestamp: string;
-      value: number;
-      raw: string;
-    }>;
 
     return NextResponse.json({
       success: true,

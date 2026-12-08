@@ -6,13 +6,14 @@
  * 参数重要性、采样记录。数据全部来自任务本身（job.config.optimization + job.results），
  * 因此从任务中心点进来也能看到完整寻优过程。
  */
-import React, { useMemo } from 'react';
-import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography } from 'antd';
+import React, { useMemo, useState } from 'react';
+import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography, Select } from 'antd';
 import {
   RiseOutlined,
   AimOutlined,
   ThunderboltOutlined,
   ExperimentOutlined,
+  LineChartOutlined,
 } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import type { ColumnsType } from 'antd/es/table';
@@ -36,7 +37,6 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
         Object.entries(r.iterationValues || {}).map(([k, v]) => [k, Number(v)]),
       ),
       score: r.score,
-      power: r.power,
       source: r.source ?? 'model',
     })),
     [job.results],
@@ -60,6 +60,41 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     ),
     [samples],
   );
+
+  // 参数-分数散点图：横坐标参数值、纵坐标分数；默认展示第一个参数
+  const [scatterParamKey, setScatterParamKey] = useState<string | undefined>(undefined);
+  const activeScatterKey = scatterParamKey ?? params[0]?.key;
+
+  const scatterOption = useMemo(() => {
+    const param = params.find((p) => p.key === activeScatterKey);
+    if (!param) return null;
+    const points = samples
+      .filter((s) => Number.isFinite(s.values[param.key]))
+      .map((s) => [s.values[param.key], s.score]);
+    return {
+      grid: { top: 30, right: 30, bottom: 40, left: 58 },
+      tooltip: {
+        trigger: 'item',
+        formatter: (p: { value: [number, number] }) =>
+          `${param.label}=${p.value[0]}<br/>分数=${p.value[1].toFixed(2)}`,
+      },
+      xAxis: { type: 'value', name: param.label, nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      yAxis: { type: 'value', name: '分数', nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
+      series: [{
+        type: 'scatter',
+        symbolSize: 9,
+        data: points,
+        itemStyle: { color: '#1677ff', opacity: 0.8 },
+        markLine: bestSample ? {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: '#52c41a', type: 'dashed' },
+          label: { formatter: '最优', fontSize: 10, color: '#52c41a' },
+          data: [{ yAxis: bestSample.score }],
+        } : undefined,
+      }],
+    };
+  }, [params, activeScatterKey, samples, bestSample]);
 
   const importance = useMemo(() => {
     if (samples.length < 3) return [] as Array<{ key: string; label: string; importance: number }>;
@@ -106,6 +141,19 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     };
   }, [importance]);
 
+  // 默认配置基准：优先取首轮默认值评估结果，缺失时回退到第一条样本
+  const defaultSample = useMemo(
+    () => samples.find((s) => s.source === 'default') ?? samples[0],
+    [samples],
+  );
+
+  // 当前最优相对默认配置的提升百分比
+  const improvement = useMemo(() => {
+    if (!bestSample || !defaultSample) return null;
+    if (!(defaultSample.score > 0)) return null;
+    return ((bestSample.score - defaultSample.score) / defaultSample.score) * 100;
+  }, [bestSample, defaultSample]);
+
   const bestColumns: ColumnsType<{ key: string; label: string; def: number; best: number }> = [
     { title: '参数', dataIndex: 'label', ellipsis: true },
     { title: '默认', dataIndex: 'def', width: 90, align: 'right' },
@@ -116,14 +164,13 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     key: p.key, label: p.label, def: p.default, best: bestSample.values[p.key] ?? p.default,
   })) : []), [bestSample, params]);
 
-  const sampleColumns: ColumnsType<{ iteration: number; score: number; power: number; source: string }> = [
+  const sampleColumns: ColumnsType<{ iteration: number; score: number; source: string }> = [
     { title: '#', dataIndex: 'iteration', width: 52, align: 'right' },
     {
       title: '来源', dataIndex: 'source', width: 92,
       render: (v: string) => (v === 'default' ? <Tag color="gold">默认值</Tag> : v === 'random' ? <Tag>随机</Tag> : <Tag color="blue">模型</Tag>),
     },
     { title: '分数', dataIndex: 'score', width: 100, align: 'right', render: (v: number) => v.toFixed(1) },
-    { title: '功耗(W)', dataIndex: 'power', width: 90, align: 'right', render: (v: number) => (Number.isFinite(v) ? v.toFixed(1) : '—') },
   ];
 
   return (
@@ -158,9 +205,47 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
           : <Empty description="暂无收敛数据" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
       </Card>
 
+      <Card
+        size="small"
+        title={<><LineChartOutlined /> 参数-分数分布</>}
+        style={{ marginBottom: 12 }}
+        extra={
+          params.length > 1 ? (
+            <Select
+              size="small"
+              style={{ width: 200 }}
+              value={activeScatterKey}
+              onChange={setScatterParamKey}
+              options={params.map((p) => ({ value: p.key, label: p.label }))}
+            />
+          ) : <Text type="secondary" style={{ fontSize: 12 }}>{params[0]?.label}</Text>
+        }
+      >
+        {scatterOption && samples.length > 0
+          ? <ReactECharts option={scatterOption} style={{ height: 280 }} notMerge />
+          : <Empty description="暂无采样数据" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
+      </Card>
+
       <Row gutter={12}>
         <Col span={14}>
           <Card size="small" title={<><ThunderboltOutlined /> 最优配置（对比默认值）</>} style={{ marginBottom: 12 }}>
+            <Row gutter={12} style={{ marginBottom: 12 }}>
+              <Col span={8}>
+                <Statistic title="默认配置分数" value={defaultSample ? Number(defaultSample.score.toFixed(2)) : 0} />
+              </Col>
+              <Col span={8}>
+                <Statistic title="当前最优分数" value={bestSample ? Number(bestSample.score.toFixed(2)) : 0} valueStyle={{ color: '#1677ff' }} />
+              </Col>
+              <Col span={8}>
+                <Statistic
+                  title="提升"
+                  value={improvement === null ? '—' : Number(improvement.toFixed(2))}
+                  suffix={improvement === null ? undefined : '%'}
+                  prefix={improvement !== null && improvement > 0 ? <RiseOutlined /> : undefined}
+                  valueStyle={{ color: improvement !== null && improvement > 0 ? '#3f8600' : improvement !== null && improvement < 0 ? '#cf1322' : undefined }}
+                />
+              </Col>
+            </Row>
             <Table size="small" columns={bestColumns} dataSource={bestRows} pagination={false} scroll={{ y: 240 }}
               locale={{ emptyText: '暂无结果' }} />
           </Card>

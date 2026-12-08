@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
 import JSZip from 'jszip';
 
 // ========== 数据目录配置 ==========
@@ -286,15 +287,18 @@ export async function GET(request: NextRequest) {
     }
 
     const filePath = getPackageFilePath(id, pkg.filename);
-    if (!fs.existsSync(filePath)) {
+    const stat = await fs.promises.stat(filePath).catch(() => null);
+    if (!stat?.isFile()) {
       return NextResponse.json({ success: false, message: '包文件不存在' }, { status: 404 });
     }
 
-    const fileBuffer = fs.readFileSync(filePath);
-    return new NextResponse(fileBuffer, {
+    // 流式返回用例包，避免大包一次性读入内存阻塞事件循环
+    const fileStream = fs.createReadStream(filePath);
+    return new NextResponse(Readable.toWeb(fileStream) as ReadableStream, {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${encodeURIComponent(pkg.filename)}"`,
+        'Content-Length': String(stat.size),
       },
     });
   }

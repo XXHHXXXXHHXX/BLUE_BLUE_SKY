@@ -9,10 +9,13 @@ import ExcelJS from 'exceljs';
 import { randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import type { TestReport } from '../../../../../../src/stores/testReportStore';
+import { getReportById } from '../../../../../../src/server/storage/reportStore';
+import { yieldToEventLoop } from '../../../../../../src/server/storage/asyncIo';
 
-const REPORTS_JSON = path.join(process.cwd(), '.data', 'test-reports.json');
 const REPORTS_DATA_DIR = path.join(process.cwd(), '.data', 'reports');
 const EXPORTS_DIR = path.join(process.cwd(), '.data', 'exports');
+/** 导出临时文件保留时长（1 小时），超时清理，避免磁盘与内存泄漏 */
+const EXPORT_TTL_MS = 60 * 60 * 1000;
 
 interface ExportJob {
   filePath: string;
@@ -25,15 +28,26 @@ function sanitizeFilename(name: string) {
   return name.replace(/[\\/:*?"<>|]/g, '_');
 }
 
+/** 清理过期导出任务（临时文件 + Map 条目） */
+function cleanupStaleExports() {
+  const now = Date.now();
+  for (const [token, job] of exportJobs.entries()) {
+    if (now - job.createdAt < EXPORT_TTL_MS) continue;
+    try {
+      if (fs.existsSync(job.filePath)) fs.unlinkSync(job.filePath);
+    } catch {
+      // ignore
+    }
+    exportJobs.delete(token);
+  }
+}
+
+/** 按 ID 读取单条报告（走记录存储引擎，只读一条记录，避免全量解析快照） */
 async function loadReport(id: string): Promise<TestReport | undefined> {
-  if (!fs.existsSync(REPORTS_JSON)) return undefined;
   try {
-    const raw = fs.readFileSync(REPORTS_JSON, 'utf-8');
-    if (!raw.trim()) return undefined;
-    const reports = JSON.parse(raw) as TestReport[];
-    return reports.find((r) => r.id === id);
+    return getReportById(id) as TestReport | undefined;
   } catch (err) {
-    console.error('[Report Export] Failed to load reports:', err);
+    console.error('[Report Export] Failed to load report:', err);
     return undefined;
   }
 }
@@ -114,7 +128,8 @@ async function buildExcel(
   ]);
   resultHeader.font = { bold: true };
   resultHeader.commit();
-  report.results.forEach((r) => {
+  for (let i = 0; i < report.results.length; i += 1) {
+    const r = report.results[i];
     const scores = (r as { scores?: Record<string, number> }).scores;
     const row = overviewSheet.addRow([
       r.iteration,
@@ -125,7 +140,8 @@ async function buildExcel(
       r.iterationLabel || '-',
     ]);
     row.commit();
-  });
+    if (i % 100 === 99) await yieldToEventLoop();
+  }
   overviewSheet.commit();
 
   // 收集所有监控命令ID
@@ -148,7 +164,8 @@ async function buildExcel(
       headerRow.font = { bold: true };
       headerRow.commit();
 
-      report.results.forEach((r) => {
+      for (let i = 0; i < report.results.length; i += 1) {
+        const r = report.results[i];
         const mr = r.monitorResults?.[cmdId];
         if (mr) {
           const ratio = mr.averageValue > 0 && r.score > 0 ? r.score / mr.averageValue : 0;
@@ -156,7 +173,8 @@ async function buildExcel(
             .addRow([r.iteration, r.iterationLabel || `${r.power}`, mr.averageValue, r.score, ratio])
             .commit();
         }
-      });
+        if (i % 100 === 99) await yieldToEventLoop();
+      }
       monitorSheet.addRow([]).commit();
     }
     monitorSheet.commit();
@@ -197,21 +215,26 @@ async function buildExcel(
         'dataPoints',
         `iteration-${r.iteration}-${cmdId}.json`
       );
-      if (!fs.existsSync(dataFile)) continue;
+      // 异步读取，避免大采样文件阻塞事件循环
+      let points: Array<{ timestamp: string; value: number; raw: string }> = [];
+      try {
+        const raw = await fs.promises.readFile(dataFile, 'utf-8');
+        points = JSON.parse(raw);
+      } catch {
+        continue;
+      }
 
-      const points = JSON.parse(fs.readFileSync(dataFile, 'utf-8')) as Array<{
-        timestamp: string;
-        value: number;
-        raw: string;
-      }>;
-
-      points.forEach((dp, idx) => {
+      for (let idx = 0; idx < points.length; idx += 1) {
+        const dp = points[idx];
         rawSheet
           .addRow([r.iteration, idx + 1, dp.timestamp, isNaN(dp.value) ? '-' : dp.value, dp.raw])
           .commit();
-      });
+        // 每 500 行让出一次事件循环，保证导出期间其他请求不被卡住
+        if (idx % 500 === 499) await yieldToEventLoop();
+      }
 
       reportProgress(points.length);
+      await yieldToEventLoop();
     }
 
     rawSheet.commit();
@@ -270,6 +293,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     fs.mkdirSync(EXPORTS_DIR, { recursive: true });
   }
 
+  cleanupStaleExports();
   const token = randomUUID();
   const filePath = path.join(EXPORTS_DIR, `${token}.xlsx`);
   exportJobs.set(token, { filePath, createdAt: Date.now() });

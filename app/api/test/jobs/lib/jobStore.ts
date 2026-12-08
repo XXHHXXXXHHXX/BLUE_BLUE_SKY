@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import type { SerialMonitorConfig } from '../../../../../src/types/serial';
 import { normalizeSerialMonitorCommands } from '../../../../../src/server/storage/serialTemplateStore';
 import type { HuoyanJobConfig, HuoyanRunState } from '../../../../../src/types/huoyan';
+import { yieldToEventLoop } from '../../../../../src/server/storage/asyncIo';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const JOBS_FILE = path.join(DATA_DIR, 'test-jobs.json');
@@ -658,14 +659,14 @@ export function addJobLog(id: string, type: string, message: string): void {
   saveJobs(id);
 }
 
-export function appendJobResult(id: string, result: JobResult): void {
+export async function appendJobResult(id: string, result: JobResult): Promise<void> {
   const job = jobs.get(id);
   if (!job) return;
   job.results.push(result);
   job.updatedAt = new Date().toISOString();
 
   if (result.monitorResults) {
-    persistIterationMonitorDataPoints(id, result.iteration, result.monitorResults, result.stageId);
+    await persistIterationMonitorDataPoints(id, result.iteration, result.monitorResults, result.stageId);
     clearIterationMonitorDataPointsFromMemory(id, result.iteration);
   }
 
@@ -684,13 +685,29 @@ function getIterationDataPointsFile(jobId: string, iteration: number, commandId:
   return path.join(getJobDataPointsDir(jobId), `iteration-${iteration}-${commandId}.json`);
 }
 
-function writeJsonArraySync(filePath: string, data: unknown[]): void {
-  fs.writeFileSync(filePath, JSON.stringify(data), 'utf-8');
+async function writeJsonArray(filePath: string, data: unknown[]): Promise<void> {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  const stream = fs.createWriteStream(filePath);
+  const write = (chunk: string) =>
+    new Promise<void>((resolve, reject) => {
+      stream.write(chunk, (err) => (err ? reject(err) : resolve()));
+    });
+  try {
+    await write('[');
+    for (let i = 0; i < data.length; i += 1) {
+      if (i > 0) await write(',');
+      await write(JSON.stringify(data[i]));
+      if (i % 200 === 199) await yieldToEventLoop();
+    }
+    await write(']');
+  } finally {
+    await new Promise<void>((resolve) => stream.end(resolve));
+  }
 }
 
-function readJsonArraySync<T>(filePath: string): T[] {
+async function readJsonArray<T>(filePath: string): Promise<T[]> {
   try {
-    const raw = fs.readFileSync(filePath, 'utf-8');
+    const raw = await fs.promises.readFile(filePath, 'utf-8');
     return JSON.parse(raw) as T[];
   } catch {
     return [];
@@ -711,14 +728,14 @@ export interface MonitorDataQueryResult {
   dataPoints: MonitorDataPoint[];
 }
 
-export function getMonitorDataPoints(
+export async function getMonitorDataPoints(
   id: string,
   iteration: number,
   commandId: string,
   offset: number,
   limit: number,
   stageId?: string
-): MonitorDataQueryResult | undefined {
+): Promise<MonitorDataQueryResult | undefined> {
   const job = jobs.get(id);
   if (!job) return undefined;
 
@@ -745,7 +762,16 @@ export function getMonitorDataPoints(
   } else {
     total = monitorResult.dataPointsCount ?? 0;
     if (total > 0) {
-      all = readJsonArraySync(getIterationDataPointsFile(id, iteration, commandId, stageId));
+      // 异步读取采样点文件，避免大文件阻塞事件循环
+      try {
+        const raw = await fs.promises.readFile(
+          getIterationDataPointsFile(id, iteration, commandId, stageId),
+          'utf-8',
+        );
+        all = JSON.parse(raw);
+      } catch {
+        all = [];
+      }
     }
   }
 
@@ -768,23 +794,22 @@ export type MonitorResultsForPersist = Record<string, {
   averageValue: number;
 }>;
 
-export function persistIterationMonitorDataPoints(
+export async function persistIterationMonitorDataPoints(
   jobId: string,
   iteration: number,
   monitorResults: MonitorResultsForPersist,
   stageId?: string
-): void {
+): Promise<void> {
   const jobDir = stageId
     ? path.join(getJobDataPointsDir(jobId), `stage-${stageId}`)
     : getJobDataPointsDir(jobId);
-  if (!fs.existsSync(jobDir)) {
-    fs.mkdirSync(jobDir, { recursive: true });
-  }
+  await fs.promises.mkdir(jobDir, { recursive: true });
 
   for (const [key, mr] of Object.entries(monitorResults)) {
     if (mr.dataPoints && mr.dataPoints.length > 0) {
       const filePath = getIterationDataPointsFile(jobId, iteration, key, stageId);
-      writeJsonArraySync(filePath, mr.dataPoints);
+      // 异步流式写入，避免大采样点数组同步落盘阻塞事件循环
+      await writeJsonArray(filePath, mr.dataPoints);
     }
   }
 }
@@ -1162,10 +1187,10 @@ function calculateAverageFromPoints(
   return validValues.length > 0 ? validValues.reduce((a, b) => a + b, 0) / validValues.length : 0;
 }
 
-export function updateJobCustomAvgRanges(
+export async function updateJobCustomAvgRanges(
   jobId: string,
   ranges: Record<string, { avgStart?: number; avgEnd?: number }>
-): { success: boolean; message: string } {
+): Promise<{ success: boolean; message: string }> {
   const job = jobs.get(jobId);
   if (!job) {
     return { success: false, message: '任务不存在' };
@@ -1182,13 +1207,14 @@ export function updateJobCustomAvgRanges(
 
       let points = mr.dataPoints;
       if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-        points = readJsonArraySync(getIterationDataPointsFile(jobId, result.iteration, commandId));
+        points = await readJsonArray(getIterationDataPointsFile(jobId, result.iteration, commandId));
       }
 
       if (points && points.length > 0) {
         mr.averageValue = calculateAverageFromPoints(points, range.avgStart, range.avgEnd);
       }
     }
+    await yieldToEventLoop();
   }
 
   if (job.stageResults) {
@@ -1201,13 +1227,14 @@ export function updateJobCustomAvgRanges(
 
           let points = mr.dataPoints;
           if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-            points = readJsonArraySync(getIterationDataPointsFile(jobId, result.iteration, commandId));
+            points = await readJsonArray(getIterationDataPointsFile(jobId, result.iteration, commandId));
           }
 
           if (points && points.length > 0) {
             mr.averageValue = calculateAverageFromPoints(points, range.avgStart, range.avgEnd);
           }
         }
+        await yieldToEventLoop();
       }
     }
   }

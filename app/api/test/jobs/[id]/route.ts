@@ -54,7 +54,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const result = updateJobCustomAvgRanges(id, customAvgRanges);
+  const result = await updateJobCustomAvgRanges(id, customAvgRanges);
   if (!result.success) {
     return NextResponse.json(
       { success: false, message: result.message },

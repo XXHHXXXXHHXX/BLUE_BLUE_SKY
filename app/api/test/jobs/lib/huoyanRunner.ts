@@ -322,7 +322,7 @@ async function executeHuoyan(
       timestamp: new Date().toISOString(),
       ...(stage ? { stageId: stage.id, stageName: stage.name } : {}),
     };
-    appendJobResult(jobId, resultItem);
+    await appendJobResult(jobId, resultItem);
 
     updateJob(jobId, {
       huoyanState: {

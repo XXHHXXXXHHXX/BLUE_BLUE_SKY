@@ -586,15 +586,21 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
       fs.mkdirSync(localDir, { recursive: true });
       const localPath = path.join(localDir, `iteration-${iteration}.zip`);
 
+      // 异步读取日志文件，避免打包时阻塞事件循环导致其他页面卡住
       const zip = new JSZip();
       for (const file of files) {
         const filePath = path.join(archiveDir, file);
-        if (fs.statSync(filePath).isFile()) {
-          zip.file(file, fs.readFileSync(filePath));
+        try {
+          const stat = await fs.promises.stat(filePath);
+          if (stat.isFile()) {
+            zip.file(file, await fs.promises.readFile(filePath));
+          }
+        } catch {
+          // 跳过无法读取的文件
         }
       }
       const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-      fs.writeFileSync(localPath, zipBuffer);
+      await fs.promises.writeFile(localPath, zipBuffer);
 
       // 打包完成后清理本地临时目录
       fs.rmSync(archiveDir, { recursive: true, force: true });
@@ -1433,7 +1439,7 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
           stageId: stage.id,
           stageName: stage.name,
         };
-        appendJobResult(jobId, resultItem);
+        await appendJobResult(jobId, resultItem);
         stageResults.push(resultItem);
         addJobLog(jobId, 'iteration_error', `阶段 [${stage.name}] 第 ${iteration} 轮测试失败: 脚本退出码 ${exitCode}`);
         // 迭代失败后立即保存，避免内存累积
@@ -1455,7 +1461,7 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
         stageId: stage.id,
         stageName: stage.name,
       };
-      appendJobResult(jobId, resultItem);
+      await appendJobResult(jobId, resultItem);
       stageResults.push(resultItem);
       const scoreDetail = scores
         ? ` - Score: ${score}（${Object.entries(scores).map(([k, v]) => `${k}=${v}`).join('，')}）`
