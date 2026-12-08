@@ -58,6 +58,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const isClonePage = pathname === '/view';
   // 用例测试页面（包括子页面）
   const isTestPage = pathname === '/test' || pathname.startsWith('/test/');
+  // 自动寻优页面（包括子页面）：顶部按钮与用例测试页一致
+  const isOptimizePage = pathname === '/optimize' || pathname.startsWith('/optimize/');
 
   return (
     <Layout style={{ height: '100vh' }}>
@@ -97,11 +99,11 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             borderBottom: '1px solid #f0f0f0',
             height: 48,
           }}>
-            {isTestPage ? (
-              // 用例测试页面：显示用例包库和报告管理按钮
+            {isTestPage || isOptimizePage ? (
+              // 用例测试 / 自动寻优页面：显示用例包库、报告管理、任务中心按钮
               <>
                 <Space>
-                  <Typography.Text strong>用例测试</Typography.Text>
+                  <Typography.Text strong>{isOptimizePage ? '自动寻优' : '用例测试'}</Typography.Text>
                   <Button
                     type="primary"
                     ghost

@@ -66,6 +66,27 @@ export const SURROGATE_OPTIONS: SurrogateOption[] = [
   { value: 'gbdt', label: '梯度提升 GBDT', description: 'XGBoost/LightGBM 风格逐轮拟合残差，拟合能力强' },
 ];
 
+/** 冷启动采样方案
+ * - halton：Halton 低差异序列（默认）
+ * - lhs：拉丁超立方，每维分层各取一点
+ * - sobol：Sobol 低差异序列，高维均匀性更好
+ * - stratified：分层随机采样
+ */
+export type InitSamplerKind = 'halton' | 'lhs' | 'sobol' | 'stratified';
+
+export interface InitSamplerOption {
+  value: InitSamplerKind;
+  label: string;
+  description: string;
+}
+
+export const INIT_SAMPLER_OPTIONS: InitSamplerOption[] = [
+  { value: 'halton', label: 'Halton 低差异序列', description: '确定性均匀覆盖，默认方案' },
+  { value: 'lhs', label: '拉丁超立方 LHS', description: '每维分层各取一点，样本少时覆盖最好' },
+  { value: 'sobol', label: 'Sobol 序列', description: '低差异序列，高维均匀性优于 Halton' },
+  { value: 'stratified', label: '分层随机采样', description: '每维分层内随机取点，实现简单稳健' },
+];
+
 export interface TrustRegionConfig {
   /** 归一化空间中的初始半径 */
   initRadius?: number;
@@ -82,6 +103,8 @@ export interface BayesConfig {
   seed: number;
   /** 代理模型种类，默认 gp */
   surrogate?: SurrogateKind;
+  /** 冷启动采样方案，默认 halton */
+  initSampler?: InitSamplerKind;
   /** 局部信赖域参数（仅 turbo 使用） */
   trustRegion?: TrustRegionConfig;
 }
@@ -121,6 +144,7 @@ export const DEFAULT_BAYES_CONFIG: BayesConfig = {
   noise: 0.01,
   seed: 20261203,
   surrogate: 'gp',
+  initSampler: 'halton',
 };
 
 /** mulberry32 可复现随机数 */
@@ -148,6 +172,62 @@ function vdc(n: number, base: number): number {
     f /= base;
   }
   return r;
+}
+
+/** Sobol 序列方向数（标准初值表，前 10 维；更高维回退 Halton）
+ *
+ * 每维由「本原多项式次数 s、系数 a、初始方向数 m_j」递推得到 32 位方向数。
+ * 初值取自 Joe & Kuo (2008) 的常用前几维，保证是标准 Sobol 序列。
+ */
+const SOBOL_MAX_BITS = 32;
+const SOBOL_PARAMS: Array<{ s: number; a: number; m: number[] }> = [
+  { s: 0, a: 0, m: [] },                       // dim 0: van der Corput base 2
+  { s: 1, a: 0, m: [1] },
+  { s: 2, a: 1, m: [1, 3] },
+  { s: 3, a: 1, m: [1, 3, 1] },
+  { s: 3, a: 2, m: [1, 1, 1] },
+  { s: 4, a: 1, m: [1, 1, 3, 3] },
+  { s: 4, a: 4, m: [1, 3, 5, 13] },
+  { s: 5, a: 2, m: [1, 1, 5, 5, 17] },
+  { s: 5, a: 4, m: [1, 1, 5, 5, 5] },
+  { s: 5, a: 7, m: [1, 1, 7, 11, 19] },
+];
+
+const SOBOL_DIRECTIONS: number[][] = (() => {
+  const dirs: number[][] = [];
+  for (const { s, a, m } of SOBOL_PARAMS) {
+    const v: number[] = new Array(SOBOL_MAX_BITS).fill(0);
+    if (s === 0) {
+      for (let j = 0; j < SOBOL_MAX_BITS; j += 1) v[j] = 1 << (SOBOL_MAX_BITS - 1 - j);
+      dirs.push(v);
+      continue;
+    }
+    for (let j = 1; j <= s; j += 1) v[j - 1] = (m[j - 1] << (SOBOL_MAX_BITS - j)) >>> 0;
+    for (let j = s + 1; j <= SOBOL_MAX_BITS; j += 1) {
+      let acc = v[j - s - 1] ^ (v[j - s - 1] >>> s);
+      for (let k = 1; k < s; k += 1) {
+        if ((a >>> (s - 1 - k)) & 1) acc = (acc ^ v[j - k - 1]) >>> 0;
+      }
+      v[j - 1] = acc >>> 0;
+    }
+    dirs.push(v);
+  }
+  return dirs;
+})();
+
+/** Sobol 序列第 index 个点（index 从 1 开始）在指定维度上的值，返回 [0,1) */
+function sobolPoint(index: number, dim: number): number {
+  if (dim >= SOBOL_DIRECTIONS.length) return vdc(index, PRIMES[dim % PRIMES.length]);
+  const v = SOBOL_DIRECTIONS[dim];
+  let x = 0;
+  let i = index;
+  let b = 0;
+  while (i > 0 && b < SOBOL_MAX_BITS) {
+    if (i & 1) x = (x ^ v[b]) >>> 0;
+    i >>>= 1;
+    b += 1;
+  }
+  return x / 4294967296;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -224,7 +304,11 @@ export function repairConstraints(
   return { values: out, repaired: Array.from(new Set(repaired)) };
 }
 
-/** 高斯过程回归（RBF 核 + Cholesky 求解） */
+/** 高斯过程回归（RBF 核 + Cholesky 求解）
+ *
+ * noiseStd 为观测噪声标准差，单位是「归一化分数」的相对比例（即 y 的标准差倍数）。
+ * 它加到核矩阵对角线上（K[i][i] += noise²），让模型不把单点抖动当真实信号。
+ */
 class GaussianProcess {
   private X: number[][] = [];
   private yMean = 0;
@@ -233,6 +317,11 @@ class GaussianProcess {
   private L: number[][] = [];
   private lengthscale = 0.28;
   private jitter = 1e-6;
+  private noiseStd: number;
+
+  constructor(noiseStd = 0) {
+    this.noiseStd = Math.max(0, noiseStd);
+  }
 
   fit(X: number[][], y: number[]): void {
     this.X = X;
@@ -241,6 +330,8 @@ class GaussianProcess {
     const variance = y.reduce((a, b) => a + (b - this.yMean) ** 2, 0) / Math.max(1, n);
     this.yStd = Math.sqrt(variance) || 1;
     const yn = y.map((v) => (v - this.yMean) / this.yStd);
+    // 观测噪声方差（归一化尺度）
+    const noiseVar = this.noiseStd * this.noiseStd;
 
     let jitter = this.jitter;
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -251,7 +342,7 @@ class GaussianProcess {
           K[i][j] = k;
           K[j][i] = k;
         }
-        K[i][i] += jitter;
+        K[i][i] += noiseVar + jitter;
       }
       const L = this.tryCholesky(K);
       if (L) {
@@ -274,7 +365,8 @@ class GaussianProcess {
     for (let i = 0; i < n; i += 1) mu += k[i] * this.alpha[i];
     const z = this.solve(this.L, k);
     let v = 1 - k.reduce((acc, ki, i) => acc + ki * z[i], 0);
-    v = Math.max(v, 1e-8);
+    // 预测方差含观测噪声，避免对已观测点过度自信
+    v = Math.max(v + this.noiseStd * this.noiseStd, 1e-8);
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
   }
 
@@ -335,7 +427,11 @@ export interface SurrogateModel {
  */
 class SubspaceModel implements SurrogateModel {
   private dims: number[] = [];
-  private gp = new GaussianProcess();
+  private gp: GaussianProcess;
+
+  constructor(noiseStd = 0) {
+    this.gp = new GaussianProcess(noiseStd);
+  }
 
   fit(X: number[][], y: number[]): void {
     const d = X[0]?.length ?? 0;
@@ -378,7 +474,13 @@ class SubspaceModel implements SurrogateModel {
 class PartitionModel implements SurrogateModel {
   private models: GaussianProcess[] = [];
   private centroids: number[][] = [];
-  private fallback = new GaussianProcess();
+  private fallback: GaussianProcess;
+  private noiseStd: number;
+
+  constructor(noiseStd = 0) {
+    this.noiseStd = Math.max(0, noiseStd);
+    this.fallback = new GaussianProcess(this.noiseStd);
+  }
 
   fit(X: number[][], y: number[]): void {
     const n = y.length;
@@ -416,7 +518,7 @@ class PartitionModel implements SurrogateModel {
     for (let c = 0; c < k; c += 1) {
       const idx = X.map((_, i) => i).filter((i) => assign[i] === c);
       if (idx.length < 2) continue;
-      const gp = new GaussianProcess();
+      const gp = new GaussianProcess(this.noiseStd);
       gp.fit(idx.map((i) => X[i]), idx.map((i) => y[i]));
       this.models.push(gp);
       this.centroids.push(centroids[c]);
@@ -556,11 +658,19 @@ class RegressionTree {
   }
 }
 
-/** 单棵回归树代理模型 */
+/** 单棵回归树代理模型
+ * 树无法直接吸收观测噪声，用叶节点不确定度下限 + 噪声下限近似：
+ * 噪声越大，模型对单点越不自信。
+ */
 class TreeModel implements SurrogateModel {
   private tree = new RegressionTree({ maxDepth: 4, minLeaf: 2, maxFeatures: 0, randomThreshold: false, rng: makeRng(1) });
   private yMean = 0;
   private yStd = 1;
+  private noiseStd: number;
+
+  constructor(noiseStd = 0) {
+    this.noiseStd = Math.max(0, noiseStd);
+  }
 
   fit(X: number[][], y: number[]): void {
     const n = y.length;
@@ -572,7 +682,7 @@ class TreeModel implements SurrogateModel {
 
   predict(x: number[]): { mu: number; sigma: number } {
     const mu = this.tree.predictValue(x);
-    return { mu, sigma: Math.max(0.1 * this.yStd, 1e-6) };
+    return { mu, sigma: Math.max(0.1 * this.yStd, this.noiseStd * this.yStd, 1e-6) };
   }
 }
 
@@ -583,10 +693,12 @@ class ForestModel implements SurrogateModel {
   private yMean = 0;
   private yStd = 1;
   private rng: () => number;
+  private noiseStd: number;
 
-  constructor(mode: 'rf' | 'et' | 'gbdt', seed: number) {
+  constructor(mode: 'rf' | 'et' | 'gbdt', seed: number, noiseStd = 0) {
     this.mode = mode;
     this.rng = makeRng(seed);
+    this.noiseStd = Math.max(0, noiseStd);
   }
 
   fit(X: number[][], y: number[]): void {
@@ -639,35 +751,36 @@ class ForestModel implements SurrogateModel {
     if (this.mode === 'gbdt') {
       let mu = this.yMean;
       for (const tree of this.trees) mu += 0.3 * tree.predictValue(x);
-      return { mu, sigma: Math.max(0.1 * this.yStd, 1e-6) };
+      return { mu, sigma: Math.max(0.1 * this.yStd, this.noiseStd * this.yStd, 1e-6) };
     }
     const values = this.trees.map((tree) => tree.predictValue(x));
     const mu = values.reduce((a, b) => a + b, 0) / values.length;
     const variance = values.reduce((a, b) => a + (b - mu) ** 2, 0) / values.length;
-    // 树间方差作为不确定度，并给一个下限避免采集函数退化
-    return { mu, sigma: Math.max(Math.sqrt(variance), 0.05 * this.yStd, 1e-6) };
+    // 树间方差 + 观测噪声作为不确定度，并给一个下限避免采集函数退化
+    const noiseVar = (this.noiseStd * this.yStd) ** 2;
+    return { mu, sigma: Math.max(Math.sqrt(variance + noiseVar), 0.05 * this.yStd, 1e-6) };
   }
 }
 
 /** 按种类创建代理模型 */
-function createSurrogate(kind: SurrogateKind | undefined, seed: number): SurrogateModel {
+function createSurrogate(kind: SurrogateKind | undefined, seed: number, noiseStd: number): SurrogateModel {
   switch (kind) {
     case 'saasbo':
-      return new SubspaceModel();
+      return new SubspaceModel(noiseStd);
     case 'spbopt':
-      return new PartitionModel();
+      return new PartitionModel(noiseStd);
     case 'tree':
-      return new TreeModel();
+      return new TreeModel(noiseStd);
     case 'rf':
-      return new ForestModel('rf', seed);
+      return new ForestModel('rf', seed, noiseStd);
     case 'et':
-      return new ForestModel('et', seed);
+      return new ForestModel('et', seed, noiseStd);
     case 'gbdt':
-      return new ForestModel('gbdt', seed);
+      return new ForestModel('gbdt', seed, noiseStd);
     case 'turbo':
     case 'gp':
     default:
-      return new GaussianProcess();
+      return new GaussianProcess(noiseStd);
   }
 }
 
@@ -691,7 +804,12 @@ export class BayesianOptimizer {
   private sampleList: SamplePoint[] = [];
   private pending: Suggestion | null = null;
   private iteration = 0;
-  private haltonIndex = 1;
+  /** 冷启动采样序号（从 1 开始） */
+  private initIndex = 1;
+  /** 冷启动采样用的独立随机流（LHS/分层需要；由 seed 派生，保证可复现） */
+  private initRng: () => number;
+  /** LHS / 分层随机预生成的采样矩阵 */
+  private initPlan: number[][] | null = null;
   /** 局部信赖域（turbo）：归一化空间中的半径 */
   private trRadius: number;
   private trInitRadius: number;
@@ -706,7 +824,10 @@ export class BayesianOptimizer {
     this.params = params;
     this.constraints = constraints;
     this.rng = makeRng(config.seed);
-    this.surrogate = createSurrogate(config.surrogate, config.seed);
+    // 冷启动随机流与主随机流分开，避免相互消耗影响复现
+    this.initRng = makeRng((config.seed ^ 0x5bd1e995) >>> 0);
+    // noise 为「分数标准差的比例」：0.01 表示抖动约为分数标准差的 1%
+    this.surrogate = createSurrogate(config.surrogate, config.seed, config.noise ?? 0);
     const tr = config.trustRegion || {};
     this.trInitRadius = tr.initRadius ?? 0.3;
     this.trMinRadius = tr.minRadius ?? 0.02;
@@ -747,7 +868,7 @@ export class BayesianOptimizer {
     let predictedStd: number | undefined;
 
     if (this.sampleList.length < this.config.initSamples) {
-      values = this.haltonSample();
+      values = this.initSample();
     } else {
       source = 'model';
       this.fitModel();
@@ -853,7 +974,9 @@ export class BayesianOptimizer {
   restore(samples: SamplePoint[]): void {
     this.sampleList = samples.slice();
     this.iteration = samples.length;
-    this.haltonIndex = samples.length + 1;
+    this.initIndex = samples.length + 1;
+    // 恢复后重新生成采样矩阵，保证序号与随机流对齐
+    this.initPlan = null;
     this.trBestScore = samples.reduce((m, s) => Math.max(m, s.score), -Infinity);
   }
 
@@ -914,7 +1037,7 @@ export class BayesianOptimizer {
     }
 
     if (bestIdx < 0) {
-      const values = this.haltonSample();
+      const values = this.initSample();
       const norm = this.params.map((p) => normalize(p, values[p.key]));
       const pred = this.surrogate.predict(norm);
       return { values, mu: pred.mu, sigma: pred.sigma };
@@ -947,15 +1070,53 @@ export class BayesianOptimizer {
     }
   }
 
-  private haltonSample(): Record<string, number> {
-    const idx = this.haltonIndex;
-    this.haltonIndex += 1;
+  /** 冷启动采样：按配置方案产出第 initIndex 个点 */
+  private initSample(): Record<string, number> {
+    const idx = this.initIndex;
+    this.initIndex += 1;
+    const kind = this.config.initSampler || 'halton';
+    const d = this.params.length;
+
+    let unit: number[];
+    if (kind === 'halton') {
+      unit = this.params.map((_, i) => vdc(idx, PRIMES[i % PRIMES.length]));
+    } else if (kind === 'sobol') {
+      unit = this.params.map((_, i) => sobolPoint(idx, i));
+    } else {
+      // lhs / stratified：预生成整张采样矩阵后按行取
+      if (!this.initPlan) this.initPlan = this.buildInitPlan(kind, d);
+      unit = this.initPlan[(idx - 1) % this.initPlan.length] ?? new Array(d).fill(0.5);
+    }
+
     const values: Record<string, number> = {};
-    this.params.forEach((p, d) => {
-      const u = vdc(idx, PRIMES[d % PRIMES.length]);
+    this.params.forEach((p, i) => {
       const { lo, hi } = effectiveRange(p);
-      values[p.key] = quantize(p, lo + u * (hi - lo));
+      values[p.key] = quantize(p, lo + unit[i] * (hi - lo));
     });
     return values;
+  }
+
+  /** 生成 LHS / 分层随机采样矩阵（行=样本，列=维度），受 seed 控制可复现 */
+  private buildInitPlan(kind: 'lhs' | 'stratified', d: number): number[][] {
+    const n = Math.max(2, this.config.initSamples);
+    const rows: number[][] = Array.from({ length: n }, () => new Array(d).fill(0));
+    for (let i = 0; i < d; i += 1) {
+      if (kind === 'lhs') {
+        // 每维把 [0,1) 等分成 n 层，层内随机取点后随机打乱
+        const strata = Array.from({ length: n }, (_, s) => (s + this.initRng()) / n);
+        for (let k = strata.length - 1; k > 0; k -= 1) {
+          const j = Math.floor(this.initRng() * (k + 1));
+          [strata[k], strata[j]] = [strata[j], strata[k]];
+        }
+        for (let r = 0; r < n; r += 1) rows[r][i] = strata[r];
+      } else {
+        // 分层随机：每维独立随机选层，层内随机取点
+        for (let r = 0; r < n; r += 1) {
+          const s = Math.floor(this.initRng() * n);
+          rows[r][i] = (s + this.initRng()) / n;
+        }
+      }
+    }
+    return rows;
   }
 }

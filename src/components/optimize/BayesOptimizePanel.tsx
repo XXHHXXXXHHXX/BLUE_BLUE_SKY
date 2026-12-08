@@ -67,9 +67,11 @@ import ConfigTemplateSelect from '../test/ConfigTemplateSelect';
 import BMCConfigPanel from '../monitor/BMCConfigPanel';
 import {
   DEFAULT_BAYES_CONFIG,
+  INIT_SAMPLER_OPTIONS,
   SURROGATE_OPTIONS,
   type BayesConfig,
   type ConstraintSpec,
+  type InitSamplerKind,
   type ParamSpec,
   type SurrogateKind,
 } from '../../utils/bayesCore';
@@ -679,6 +681,22 @@ const BayesOptimizePanel: React.FC = () => {
                     </Form.Item>
                   </Col>
                 </Row>
+                <Form.Item label="初始化采样方案" tooltip="冷启动阶段如何铺开首批样本；Halton/Sobol 确定性均匀，LHS/分层随机受随机种子控制">
+                  <Select
+                    value={bayesConfig.initSampler || 'halton'}
+                    disabled={!!view.running}
+                    onChange={(v: InitSamplerKind) => setBayesConfig((c) => ({ ...c, initSampler: v }))}
+                    options={INIT_SAMPLER_OPTIONS.map((o) => ({
+                      value: o.value,
+                      label: (
+                        <Space direction="vertical" size={0}>
+                          <span>{o.label}</span>
+                          <span style={{ color: '#999', fontSize: 11 }}>{o.description}</span>
+                        </Space>
+                      ),
+                    }))}
+                  />
+                </Form.Item>
                 <Form.Item label="代理模型" tooltip="决定如何从历史样本拟合分数曲面；不同模型适合不同响应形态">
                   <Select
                     value={bayesConfig.surrogate || 'gp'}
@@ -716,6 +734,13 @@ const BayesOptimizePanel: React.FC = () => {
                 <Form.Item label={`探索系数 kappa：${bayesConfig.kappa}`} tooltip="仅 UCB 使用">
                   <Slider min={0.5} max={5} step={0.1} value={bayesConfig.kappa} disabled={!!view.running}
                     onChange={(v) => setBayesConfig((c) => ({ ...c, kappa: v }))} />
+                </Form.Item>
+                <Form.Item
+                  label={`观测噪声 σ：${(bayesConfig.noise ?? 0).toFixed(2)}`}
+                  tooltip="测试分数抖动的相对幅度（占分数标准差的比例）。越大越不信任单轮结果；测试稳定时取 0.01，抖动明显时取 0.05~0.2"
+                >
+                  <Slider min={0} max={0.3} step={0.01} value={bayesConfig.noise ?? 0} disabled={!!view.running}
+                    onChange={(v) => setBayesConfig((c) => ({ ...c, noise: v }))} />
                 </Form.Item>
                 <Form.Item label="随机种子">
                   <InputNumber min={1} max={99999999} value={bayesConfig.seed} disabled={!!view.running}

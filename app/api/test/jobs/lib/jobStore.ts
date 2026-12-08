@@ -173,6 +173,8 @@ export interface OptimizationJobConfig {
     seed: number;
     /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt */
     surrogate?: 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt';
+    /** 冷启动采样：halton / lhs / sobol / stratified */
+    initSampler?: 'halton' | 'lhs' | 'sobol' | 'stratified';
     /** 局部信赖域参数（仅 turbo 使用） */
     trustRegion?: { initRadius?: number; minRadius?: number; maxRadius?: number };
   };
