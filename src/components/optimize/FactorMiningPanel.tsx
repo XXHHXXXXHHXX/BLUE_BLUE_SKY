@@ -102,6 +102,13 @@ function candidatesOf(param: IterationParameter): number[] {
   return Array.from(new Set(nums)).sort((a, b) => a - b);
 }
 
+/** 单个参数可取值的个数（范围模式按步长算，自定义列表按候选数算） */
+function valueCountOf(param: IterationParameter): number {
+  if (param.mode === 'custom') return candidatesOf(param).length;
+  if (!(param.step > 0) || !(param.end >= param.start)) return 0;
+  return Math.floor((param.end - param.start) / param.step + 1e-9) + 1;
+}
+
 const FactorMiningPanel: React.FC = () => {
   const [ssh, setSsh] = useState<SSHConfigValue>({ host: '', port: 22, username: '', password: '' });
   const [sshError, setSshError] = useState<string | null>(null);
@@ -234,6 +241,40 @@ const FactorMiningPanel: React.FC = () => {
 
   const builtParams = useMemo(buildParams, [params, defaults]);
 
+  /** 由已配置的迭代参数推导上限：
+   * - 最大迭代次数 = 各参数可取值的组合总数（实验点不能超过它，否则必然重复）
+   * - 最大参数量 = 已配置参数个数（主效应保留数 / 交互候选池不能超过它）
+   */
+  const limits = useMemo(() => {
+    let maxIterations = params.length > 0 ? 1 : 0;
+    for (const p of params) {
+      const count = valueCountOf(p);
+      if (count <= 0) { maxIterations = 0; break; }
+      maxIterations = Math.min(1e9, maxIterations * count);
+    }
+    return { paramCount: params.length, maxIterations };
+  }, [params]);
+
+  // 交互对数上限 = 候选池内两两组合数 C(pool, 2)，候选池本身又受参数总量限制
+  const effectivePool = Math.min(cfg.interactionPoolSize, Math.max(2, limits.paramCount));
+  const pairsMax = Math.max(1, Math.floor((effectivePool * (effectivePool - 1)) / 2));
+
+  // 参数变化导致上限缩小时，自动把超限配置收敛到上限内
+  useEffect(() => {
+    setCfg((c) => {
+      const patch: Partial<typeof c> = {};
+      if (limits.maxIterations > 0 && c.samples > limits.maxIterations) patch.samples = limits.maxIterations;
+      if (limits.paramCount > 0 && c.shortlistSize > limits.paramCount) patch.shortlistSize = limits.paramCount;
+      const poolCap = Math.max(2, limits.paramCount);
+      if (limits.paramCount > 0 && c.interactionPoolSize > poolCap) patch.interactionPoolSize = poolCap;
+      return Object.keys(patch).length > 0 ? { ...c, ...patch } : c;
+    });
+  }, [limits.maxIterations, limits.paramCount]);
+
+  useEffect(() => {
+    setCfg((c) => (c.interactionPairs > pairsMax ? { ...c, interactionPairs: pairsMax } : c));
+  }, [pairsMax]);
+
   const stopPoll = () => {
     if (pollTimer.current) { clearInterval(pollTimer.current); pollTimer.current = null; }
   };
@@ -296,6 +337,18 @@ const FactorMiningPanel: React.FC = () => {
       return '有调整命令选择了 BMC 目标，请先选择统一的 BMC 会话';
     }
     if (!(cfg.samples > 0)) return '实验点数量必须大于 0';
+    if (limits.maxIterations > 0 && cfg.samples > limits.maxIterations) {
+      return `实验点数量不能超过参数组合总数 ${limits.maxIterations}`;
+    }
+    if (limits.paramCount > 0 && cfg.shortlistSize > limits.paramCount) {
+      return `主效应保留数不能超过参数数量 ${limits.paramCount}`;
+    }
+    if (limits.paramCount > 0 && cfg.interactionPoolSize > Math.max(2, limits.paramCount)) {
+      return `交互候选池上限不能超过参数数量 ${limits.paramCount}`;
+    }
+    if (cfg.interactionPairs > pairsMax) {
+      return `交互保留对数不能超过候选池两两组合数 ${pairsMax}`;
+    }
     return null;
   };
 
@@ -420,7 +473,7 @@ const FactorMiningPanel: React.FC = () => {
           showIcon
           icon={<InfoCircleOutlined />}
           style={{ marginBottom: 12 }}
-          message="因子挖掘：先用 DoE 少量实验覆盖参数空间，再做主效应筛选与交互效应发现。每轮通过 SSH 下发参数并执行用例包 run.sh 评分，同主机任务自动排队。"
+          message="因子挖掘分三个阶段：① 实验设计采样（铺开参数组合并逐个评分）→ ② 主效应筛选（找出单独就能影响分数的参数）→ ③ 交互效应发现（找出组合起来才起作用的参数对）。每轮通过 SSH 下发参数并执行用例包 run.sh 评分，同主机任务自动排队。"
         />
 
         <Row gutter={12} style={{ margin: 0 }}>
@@ -458,9 +511,22 @@ const FactorMiningPanel: React.FC = () => {
               />
             </Card>
 
-            <Card size="small" title={<><ExperimentOutlined /> 实验设计（DoE）</>} style={{ marginBottom: 12 }}>
+            {/* ========== 阶段一：实验设计（DoE）采样 ========== */}
+            <Card
+              size="small"
+              style={{ marginBottom: 12 }}
+              title={<><Tag color="blue">阶段一</Tag> 实验设计（DoE）采样</>}
+            >
+              <div style={{ color: '#666', fontSize: 12, marginBottom: 10 }}>
+                按实验设计铺开一批「参数组合」，每个组合下发参数并跑一次 run.sh 得到分数。
+                这一步只负责把参数空间采样得尽量均匀，为后面两个阶段提供数据。
+              </div>
               <Form layout="vertical" size="small">
-                <Form.Item label="用例包" required>
+                <Form.Item
+                  label="用例包"
+                  required
+                  tooltip="每次实验都会执行这个用例包的 run.sh，由它返回分数（score）。分数就是后续筛选因子时判断「有没有用」的唯一依据。"
+                >
                   <Select
                     placeholder="选择用于评估的用例包"
                     value={packageId}
@@ -469,7 +535,18 @@ const FactorMiningPanel: React.FC = () => {
                     options={packages.map((p) => ({ value: p.id, label: `${p.name}（${p.filename}）` }))}
                   />
                 </Form.Item>
-                <Form.Item label="采样设计" tooltip="决定如何铺开实验点：Sobol 均匀覆盖、LHS 分层、Plackett-Burman 极省两水平筛选">
+                <Form.Item
+                  label="采样设计"
+                  tooltip={
+                    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                      <div>决定实验点如何在参数空间里铺开：</div>
+                      <div><b>Sobol 序列</b>：低差异序列，高维也能均匀覆盖。适合参数较多、想一次采样就看清全局。</div>
+                      <div><b>拉丁超立方 LHS</b>：每个参数都分层各取一点，样本少时覆盖最好。适合实验点预算有限。</div>
+                      <div><b>Plackett-Burman</b>：两水平（最小/最大）正交设计，用极少的实验次数粗筛哪些参数有影响。只适合初筛，不适合精细建模。</div>
+                      <div style={{ marginTop: 4 }}>举例：10 个参数想先粗筛，用 Plackett-Burman 约 12 次实验即可；要做精细化交互分析，用 Sobol 60~120 次。</div>
+                    </div>
+                  }
+                >
                   <Select
                     value={cfg.design}
                     disabled={!!running}
@@ -487,51 +564,174 @@ const FactorMiningPanel: React.FC = () => {
                 </Form.Item>
                 <Row gutter={8}>
                   <Col span={12}>
-                    <Form.Item label="实验点数量">
-                      <InputNumber min={4} max={2000} value={cfg.samples} disabled={!!running}
-                        onChange={(v) => setCfg((c) => ({ ...c, samples: Number(v ?? 60) }))} style={{ width: '100%' }} />
+                    <Form.Item
+                      label="实验点数量"
+                      tooltip={
+                        <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                          <div>本阶段实际要跑多少次实验（= 下发多少次参数 + 跑多少次 run.sh）。</div>
+                          <div style={{ marginTop: 4 }}>上限是「参数组合总数」：把所有参数的可取值个数相乘。超过它实验点必然重复，没有意义。</div>
+                          <div style={{ marginTop: 4 }}>举例：3 个参数各可取 11 / 5 / 2 个值 → 组合总数 110，实验点最多填 110。一般填 60~120 就够估计主效应。</div>
+                          <div style={{ marginTop: 4 }}>数值越大估计越准，但耗时线性增加（每点都要走一遍 SSH 下发 + 用例执行）。</div>
+                        </div>
+                      }
+                    >
+                      <InputNumber
+                        min={limits.maxIterations > 0 ? Math.min(4, limits.maxIterations) : 4}
+                        max={limits.maxIterations > 0 ? limits.maxIterations : 2000}
+                        value={cfg.samples}
+                        disabled={!!running}
+                        onChange={(v) => setCfg((c) => ({ ...c, samples: Number(v ?? 60) }))}
+                        style={{ width: '100%' }}
+                        status={limits.maxIterations > 0 && cfg.samples > limits.maxIterations ? 'error' : undefined}
+                      />
+                      <div style={{ color: '#999', fontSize: 11, marginTop: 2 }}>
+                        上限 {limits.maxIterations > 0 ? limits.maxIterations : '—'}（参数组合总数）
+                      </div>
                     </Form.Item>
                   </Col>
                   <Col span={12}>
-                    <Form.Item label="随机种子">
+                    <Form.Item
+                      label="随机种子"
+                      tooltip="控制 LHS / 分层随机等带随机性的采样方式如何打乱。同一个种子每次得到相同的实验点，便于复现；Sobol 是确定性的，不受种子影响。"
+                    >
                       <InputNumber min={1} max={99999999} value={cfg.seed} disabled={!!running}
                         onChange={(v) => setCfg((c) => ({ ...c, seed: Number(v ?? 1) }))} style={{ width: '100%' }} />
                     </Form.Item>
                   </Col>
                 </Row>
+              </Form>
+            </Card>
+
+            {/* ========== 阶段二：主效应筛选 ========== */}
+            <Card
+              size="small"
+              style={{ marginBottom: 12 }}
+              title={<><Tag color="geekblue">阶段二</Tag> 主效应筛选</>}
+            >
+              <div style={{ color: '#666', fontSize: 12, marginBottom: 10 }}>
+                用阶段一的数据，算出每个参数「单独变化」对分数的影响有多大，按影响从大到小排序。
+                这一步回答的是：<b>哪个参数自己就能决定分数</b>。
+              </div>
+              <Form layout="vertical" size="small">
                 <Row gutter={8}>
                   <Col span={12}>
-                    <Form.Item label="主效应保留数" tooltip="主效应筛选后保留的参数数量">
-                      <InputNumber min={1} max={500} value={cfg.shortlistSize} disabled={!!running}
-                        onChange={(v) => setCfg((c) => ({ ...c, shortlistSize: Number(v ?? 20) }))} style={{ width: '100%' }} />
+                    <Form.Item
+                      label="主效应保留数"
+                      tooltip={
+                        <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                          <div>按主效应强度排序后，保留前 N 个参数进入后续分析（这个列表叫 shortlist）。</div>
+                          <div style={{ marginTop: 4 }}>上限是已配置的参数数量。举例：配了 20 个参数，这里填 10，就只保留主效应最强的 10 个。</div>
+                          <div style={{ marginTop: 4 }}>它同时是阶段三交互分析的优先候选池；填大一些能保证弱主效应参数不被过早淘汰。</div>
+                        </div>
+                      }
+                    >
+                      <InputNumber
+                        min={1}
+                        max={limits.paramCount > 0 ? limits.paramCount : 500}
+                        value={cfg.shortlistSize}
+                        disabled={!!running}
+                        onChange={(v) => setCfg((c) => ({ ...c, shortlistSize: Number(v ?? 20) }))}
+                        style={{ width: '100%' }}
+                        status={limits.paramCount > 0 && cfg.shortlistSize > limits.paramCount ? 'error' : undefined}
+                      />
+                      <div style={{ color: '#999', fontSize: 11, marginTop: 2 }}>
+                        上限 {limits.paramCount > 0 ? limits.paramCount : '—'}（参数数量）
+                      </div>
                     </Form.Item>
                   </Col>
                   <Col span={12}>
-                    <Form.Item label="交互保留对数">
-                      <InputNumber min={1} max={200} value={cfg.interactionPairs} disabled={!!running}
-                        onChange={(v) => setCfg((c) => ({ ...c, interactionPairs: Number(v ?? 10) }))} style={{ width: '100%' }} />
+                    <Form.Item
+                      label="代理模型"
+                      tooltip={
+                        <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                          <div>主效应排序本身不依赖模型（用相关比 η² / ω² 校正）。这个模型只用来给出每个参数的影响<b>方向</b>（SHAP：正=调大该参数分数上升，负=下降）。</div>
+                          <div style={{ marginTop: 4 }}><b>随机森林</b>：默认，稳、抗噪，适合大多数场景。</div>
+                          <div><b>极端随机树</b>：分裂更随机，参数多时更稳、更快。</div>
+                          <div><b>梯度提升树</b>：拟合能力强，但实验点少时容易过拟合。</div>
+                          <div><b>单棵决策树</b>：最快最可解释，但方差大，只适合粗看。</div>
+                          <div style={{ marginTop: 4 }}>举例：实验点只有 30 个时选随机森林或极端随机树；实验点上百、追求精度可选梯度提升树。</div>
+                        </div>
+                      }
+                    >
+                      <Select
+                        value={cfg.surrogate}
+                        disabled={!!running}
+                        onChange={(v: FactorMiningJobConfig['surrogate']) => setCfg((c) => ({ ...c, surrogate: v }))}
+                        options={[
+                          { value: 'rf', label: '随机森林' },
+                          { value: 'et', label: '极端随机树' },
+                          { value: 'gbdt', label: '梯度提升树' },
+                          { value: 'tree', label: '单棵决策树' },
+                        ]}
+                      />
                     </Form.Item>
                   </Col>
                 </Row>
-                <Form.Item label="交互候选池上限" tooltip="参数很多时只在该规模的池内两两组合，避免 O(d²) 爆炸">
-                  <InputNumber min={2} max={500} value={cfg.interactionPoolSize} disabled={!!running}
-                    onChange={(v) => setCfg((c) => ({ ...c, interactionPoolSize: Number(v ?? 40) }))} style={{ width: '100%' }} />
-                </Form.Item>
-                <Form.Item label="代理模型" tooltip="主效应/交互分析使用的树集成模型">
-                  <Select
-                    value={cfg.surrogate}
+              </Form>
+            </Card>
+
+            {/* ========== 阶段三：交互效应发现 ========== */}
+            <Card
+              size="small"
+              style={{ marginBottom: 12 }}
+              title={<><Tag color="purple">阶段三</Tag> 交互效应发现</>}
+            >
+              <div style={{ color: '#666', fontSize: 12, marginBottom: 10 }}>
+                找出「单独看没用、组合起来才有用」的参数对（联动）。比如 A 单独调没影响、B 单独调也没影响，
+                但 A 和 B 同时调分数才变——这就是交互。
+              </div>
+              <Form layout="vertical" size="small">
+                <Form.Item
+                  label="交互候选池上限"
+                  tooltip={
+                    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                      <div>参与两两组合的参数池大小。交互分析是 O(d²)：池子越大，要算的参数对越多，越慢。</div>
+                      <div style={{ marginTop: 4 }}>池子构成：先放阶段二保留的 shortlist，不够则用「取值变化最大」的其余参数补齐，避免漏掉只有交互的参数。</div>
+                      <div style={{ marginTop: 4 }}>上限是已配置的参数数量。举例：配了 200 个参数，池子设 40 → 只算 780 对；设 200 → 要算近 2 万对。</div>
+                      <div style={{ marginTop: 4 }}>参数很多时建议 40~80；参数不多时可直接等于参数总数。</div>
+                    </div>
+                  }
+                >
+                  <InputNumber
+                    min={2}
+                    max={limits.paramCount > 0 ? Math.max(2, limits.paramCount) : 500}
+                    value={cfg.interactionPoolSize}
                     disabled={!!running}
-                    onChange={(v: FactorMiningJobConfig['surrogate']) => setCfg((c) => ({ ...c, surrogate: v }))}
-                    options={[
-                      { value: 'rf', label: '随机森林' },
-                      { value: 'et', label: '极端随机树' },
-                      { value: 'gbdt', label: '梯度提升树' },
-                      { value: 'tree', label: '单棵决策树' },
-                    ]}
+                    onChange={(v) => setCfg((c) => ({ ...c, interactionPoolSize: Number(v ?? 40) }))}
+                    style={{ width: '100%' }}
+                    status={limits.paramCount > 0 && cfg.interactionPoolSize > Math.max(2, limits.paramCount) ? 'error' : undefined}
                   />
+                  <div style={{ color: '#999', fontSize: 11, marginTop: 2 }}>
+                    上限 {limits.paramCount > 0 ? Math.max(2, limits.paramCount) : '—'}（参数数量）
+                  </div>
+                </Form.Item>
+                <Form.Item
+                  label="交互保留对数"
+                  tooltip={
+                    <div style={{ fontSize: 12, lineHeight: 1.7 }}>
+                      <div>最终在结果里输出多少对交互参数（按交互强度排序取前 N 对）。</div>
+                      <div style={{ marginTop: 4 }}>上限是候选池内两两组合的总对数 C(池大小, 2)。举例：池子 40 个参数 → 最多 780 对；池子 10 个 → 最多 45 对。</div>
+                      <div style={{ marginTop: 4 }}>这个值只影响「展示多少」，不影响计算量（计算量由上面的候选池决定）。想看更多联动就调大。</div>
+                    </div>
+                  }
+                >
+                  <InputNumber
+                    min={1}
+                    max={pairsMax}
+                    value={cfg.interactionPairs}
+                    disabled={!!running}
+                    onChange={(v) => setCfg((c) => ({ ...c, interactionPairs: Number(v ?? 10) }))}
+                    style={{ width: '100%' }}
+                    status={cfg.interactionPairs > pairsMax ? 'error' : undefined}
+                  />
+                  <div style={{ color: '#999', fontSize: 11, marginTop: 2 }}>
+                    上限 {pairsMax}（C({effectivePool},2)）
+                  </div>
                 </Form.Item>
               </Form>
+            </Card>
 
+            <Card size="small" style={{ marginBottom: 12 }}>
               <Space wrap>
                 <Button type="primary" icon={<PlayCircleOutlined />} loading={submitting} disabled={running} onClick={handleStart}>
                   开始挖掘
@@ -704,7 +904,9 @@ const FactorMiningPanel: React.FC = () => {
                 添加迭代参数（含调整命令）
               </Button>
               <div style={{ color: '#666', fontSize: 12, marginTop: 8, textAlign: 'center' }}>
-                参数数量: <strong>{params.length}</strong> · 实验点 <strong>{cfg.samples}</strong> 个
+                参数数量: <strong>{params.length}</strong>
+                {limits.maxIterations > 0 && <> · 参数组合总数: <strong>{limits.maxIterations}</strong></>}
+                {' '}· 实验点 <strong>{cfg.samples}</strong> 个
               </div>
             </Card>
           </Col>
