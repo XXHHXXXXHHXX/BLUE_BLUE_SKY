@@ -295,6 +295,8 @@ export interface FetchJobsOptions {
   limit?: number;
   /** 服务端分页：起始偏移 */
   offset?: number;
+  /** 任务分类：test=用例测试，optimize=自动寻优（贝叶斯寻优 + 因子挖掘） */
+  category?: 'test' | 'optimize';
 }
 
 interface TestJobState {
@@ -316,7 +318,7 @@ interface TestJobState {
   resumeJob: (id: string) => Promise<void>;
   deleteJob: (id: string) => Promise<void>;
   batchDeleteJobs: (ids: string[]) => Promise<{ deleted: string[]; failed: string[] }>;
-  deleteJobsByStatus: (statuses: string[]) => Promise<{ deleted: string[] }>;
+  deleteJobsByStatus: (statuses: string[], category?: 'test' | 'optimize') => Promise<{ deleted: string[] }>;
   updateJobCustomAvgRanges: (id: string, ranges: Record<string, { avgStart?: number; avgEnd?: number }>) => Promise<{ success: boolean; message: string }>;
   getJobById: (id: string) => Job | undefined;
   getRunningJobForTab: (tabId: string) => Job | undefined;
@@ -336,6 +338,7 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
       if (opts.summary) params.set('summary', 'true');
       if (opts.limit !== undefined) params.set('limit', String(opts.limit));
       if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+      if (opts.category) params.set('category', opts.category);
       const query = params.toString();
       const res = await fetch(`/api/test/jobs${query ? `?${query}` : ''}`);
       const data = await res.json();
@@ -441,9 +444,10 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
     }
   },
 
-  deleteJobsByStatus: async (statuses) => {
+  deleteJobsByStatus: async (statuses, category) => {
     try {
-      const res = await fetch(`/api/test/jobs?status=${statuses.join(',')}`, {
+      const categoryQuery = category ? `&category=${category}` : '';
+      const res = await fetch(`/api/test/jobs?status=${statuses.join(',')}${categoryQuery}`, {
         method: 'DELETE',
       });
       const data = await res.json();

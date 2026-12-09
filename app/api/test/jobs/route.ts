@@ -24,13 +24,22 @@ export async function GET(request: NextRequest) {
   const summary = searchParams.get('summary') === 'true';
   const limitParam = Number(searchParams.get('limit'));
   const offsetParam = Number(searchParams.get('offset'));
+  // 任务分类：test=用例测试，optimize=自动寻优（含贝叶斯寻优与因子挖掘）
+  const category = searchParams.get('category');
 
   // 服务器重启后，前端首次拉取任务列表时重新挂起未执行的定时任务（幂等）
   restoreScheduledJobs();
   // 服务器重启后，为排队中的任务重新派发（幂等）
   restoreQueuedJobs();
 
-  const allJobs = getAllJobs();
+  const isOptimizeKind = (kind?: string) => kind === 'optimization' || kind === 'factor-mining';
+  const filteredJobs = category === 'optimize'
+    ? getAllJobs().filter((job) => isOptimizeKind(job.config.kind))
+    : category === 'test'
+      ? getAllJobs().filter((job) => !isOptimizeKind(job.config.kind))
+      : getAllJobs();
+
+  const allJobs = filteredJobs;
   const total = allJobs.length;
   const offset = Number.isFinite(offsetParam) && offsetParam > 0 ? Math.floor(offsetParam) : 0;
   const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.floor(limitParam) : undefined;
@@ -169,10 +178,15 @@ export async function DELETE(request: NextRequest) {
         { status: 400 }
       );
     }
+    const categoryParam = searchParams.get('category');
+    const category = categoryParam === 'optimize' || categoryParam === 'test' ? categoryParam : undefined;
+    const isOptimizeKind = (kind?: string) => kind === 'optimization' || kind === 'factor-mining';
     getAllJobs()
       .filter((job) => statuses.includes(job.status))
+      .filter((job) => !category
+        || (category === 'optimize' ? isOptimizeKind(job.config.kind) : !isOptimizeKind(job.config.kind)))
       .forEach((job) => cancelScheduledStart(job.id));
-    const result = deleteJobsByStatus(statuses);
+    const result = deleteJobsByStatus(statuses, category);
     return NextResponse.json({
       success: true,
       message: `已删除 ${result.deleted.length} 个${statuses.join('/')}状态的任务`,

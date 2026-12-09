@@ -127,7 +127,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     ghost
                     size="small"
                     icon={<ClusterOutlined />}
-                    onClick={() => router.push('/test/jobs')}
+                    onClick={() => router.push(isOptimizePage ? '/test/jobs?category=optimize' : '/test/jobs?category=test')}
                   >
                     任务中心
                   </Button>

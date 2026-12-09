@@ -1196,12 +1196,17 @@ export function batchDeleteJobs(ids: string[]): { deleted: string[]; failed: str
   return { deleted, failed };
 }
 
-export function deleteJobsByStatus(statuses: Array<'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error'>): { deleted: string[] } {
+export function deleteJobsByStatus(
+  statuses: Array<'pending' | 'queued' | 'running' | 'completed' | 'aborted' | 'error'>,
+  category?: 'test' | 'optimize',
+): { deleted: string[] } {
+  const isOptimizeKind = (kind?: string) => kind === 'optimization' || kind === 'factor-mining';
   const toDelete: string[] = [];
   for (const [id, job] of jobs) {
-    if (statuses.includes(job.status)) {
-      toDelete.push(id);
-    }
+    if (!statuses.includes(job.status)) continue;
+    if (category === 'optimize' && !isOptimizeKind(job.config.kind)) continue;
+    if (category === 'test' && isOptimizeKind(job.config.kind)) continue;
+    toDelete.push(id);
   }
   for (const id of toDelete) {
     const job = jobs.get(id);

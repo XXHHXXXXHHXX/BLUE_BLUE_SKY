@@ -227,7 +227,7 @@ const HuoyanConfigPanel: React.FC<HuoyanConfigPanelProps> = ({ value, onChange, 
           size="small"
           style={{ width: 240 }}
           value={rawValue || undefined}
-          placeholder="请选择"
+          placeholder={schema.description || '请选择'}
           allowClear
           onChange={(v) => setArgument(schema, v === undefined || v === null ? '' : String(v))}
           options={(schema.choices || []).map((c) => ({ value: String(c), label: String(c) }))}
@@ -257,6 +257,9 @@ const HuoyanConfigPanel: React.FC<HuoyanConfigPanelProps> = ({ value, onChange, 
       );
     }
 
+    // 参数说明：火眼目录返回了 description 时作为字段注释展示在控件下方
+    const description = typeof schema.description === 'string' ? schema.description.trim() : '';
+
     return (
       <div key={schema.name} style={{ marginBottom: 8 }}>
         <Space size="small" align="center">
@@ -267,6 +270,21 @@ const HuoyanConfigPanel: React.FC<HuoyanConfigPanelProps> = ({ value, onChange, 
           {control}
           <Text type="secondary" style={{ fontSize: 11 }}>{schema.type_name}</Text>
         </Space>
+        {description && (
+          <div
+            style={{
+              marginLeft: 158,
+              marginTop: 2,
+              maxWidth: 460,
+              fontSize: 11,
+              lineHeight: 1.6,
+              color: '#8c8c8c',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {description}
+          </div>
+        )}
       </div>
     );
   };

@@ -20,6 +20,7 @@ import {
   Input,
   TreeSelect,
   Popconfirm,
+  Tabs,
 } from 'antd';
 import {
   EyeOutlined,
@@ -42,9 +43,20 @@ const { Title, Text } = Typography;
 /** 任务列表每页条数（服务端分页，避免历史任务多时一次性拉全量） */
 const PAGE_SIZE = 10;
 
+type JobCategory = 'test' | 'optimize';
+
 export default function JobListPage() {
   const router = useRouter();
   const { jobs, totalJobs, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByStatus } = useTestJobStore();
+
+  // 任务分类：用例测试 / 自动寻优（贝叶斯寻优 + 因子挖掘）分开列表展示。
+  // 默认用例测试；挂载后按 URL 的 ?category= 切到对应分类（避免 useSearchParams 需 Suspense 包裹）。
+  const [category, setCategory] = useState<JobCategory>('test');
+
+  useEffect(() => {
+    const param = new URLSearchParams(window.location.search).get('category');
+    if (param === 'optimize') setCategory('optimize');
+  }, []);
   const { addReport, buildFolderTreeOptions, getSelectedFolderId, fetchFolders } = useTestReportStore();
   const [refreshing, setRefreshing] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -57,25 +69,39 @@ export default function JobListPage() {
 
   // 列表页只需要摘要（不含每轮结果明细）与当前页数据，避免历史任务多时撑爆内存
   const loadPage = useCallback(
-    (targetPage: number) =>
+    (targetPage: number, cat: JobCategory) =>
       fetchJobs({
         includeLogs: false,
         includeDataPoints: false,
         summary: true,
         limit: PAGE_SIZE,
         offset: (targetPage - 1) * PAGE_SIZE,
+        category: cat,
       }),
     [fetchJobs],
   );
 
   useEffect(() => {
-    loadPage(page);
+    loadPage(page, category);
     // 自动刷新（只刷新当前页）
     const interval = setInterval(() => {
-      loadPage(page);
+      loadPage(page, category);
     }, 3000);
     return () => clearInterval(interval);
-  }, [loadPage, page]);
+  }, [loadPage, page, category]);
+
+  // 切换分类时回到第一页并清空选择，同时同步 URL 便于刷新保持
+  const handleCategoryChange = (next: string) => {
+    const cat = next as JobCategory;
+    setCategory(cat);
+    setPage(1);
+    setSelectedRowKeys([]);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('category', cat);
+      window.history.replaceState(null, '', url.toString());
+    }
+  };
 
   // 总数变化导致当前页越界时回到最后一页
   useEffect(() => {
@@ -85,7 +111,7 @@ export default function JobListPage() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadPage(page);
+    await loadPage(page, category);
     setRefreshing(false);
   };
 
@@ -124,7 +150,7 @@ export default function JobListPage() {
   };
 
   const handleClearFailedJobs = async () => {
-    const result = await deleteJobsByStatus(['error', 'aborted']);
+    const result = await deleteJobsByStatus(['error', 'aborted'], category);
     if (result.deleted.length > 0) {
       message.success(`已清空 ${result.deleted.length} 个失败任务`);
     } else {
@@ -443,8 +469,11 @@ export default function JobListPage() {
   return (
     <div style={{ padding: 16, height: '100%', overflow: 'auto' }}>
       <div style={{ marginBottom: 12 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => router.push('/test')}>
-          返回测试页面
+        <Button
+          icon={<ArrowLeftOutlined />}
+          onClick={() => router.push(category === 'optimize' ? '/optimize' : '/test')}
+        >
+          {category === 'optimize' ? '返回自动寻优' : '返回测试页面'}
         </Button>
       </div>
       <Card
@@ -469,7 +498,7 @@ export default function JobListPage() {
               </Popconfirm>
             )}
             <Popconfirm
-              title="确定清空所有失败（error/aborted）的任务吗？相关数据（如采样点）也将被清理"
+              title={`确定清空当前分类（${category === 'optimize' ? '自动寻优' : '用例测试'}）所有失败（error/aborted）的任务吗？相关数据（如采样点）也将被清理`}
               onConfirm={handleClearFailedJobs}
               okText="确定"
               cancelText="取消"
@@ -488,9 +517,18 @@ export default function JobListPage() {
           </Space>
         }
       >
+        <Tabs
+          activeKey={category}
+          onChange={handleCategoryChange}
+          items={[
+            { key: 'test', label: '用例测试' },
+            { key: 'optimize', label: '自动寻优' },
+          ]}
+          tabBarStyle={{ marginBottom: 12 }}
+        />
         <Spin spinning={isLoading && jobs.length === 0}>
           {jobs.length === 0 ? (
-            <Empty description="暂无任务" />
+            <Empty description={category === 'optimize' ? '暂无自动寻优任务' : '暂无用例测试任务'} />
           ) : (
             <Table
               columns={columns}

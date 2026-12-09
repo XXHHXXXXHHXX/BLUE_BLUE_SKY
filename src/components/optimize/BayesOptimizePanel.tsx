@@ -556,13 +556,15 @@ const BayesOptimizePanel: React.FC = () => {
       view.params.map((p) => `${p.label}=${s.values[p.key] ?? '?'}`).join(', '),
     );
     return {
+      // 轮询刷新时不做入场动画，避免最优参考线和曲线反复重绘导致闪烁
+      animation: false,
       title: { text: '分数趋势', left: 'center', textStyle: { fontSize: 14 } },
       tooltip: {
         trigger: 'axis',
         formatter: (list: Array<{ dataIndex: number }>) => {
           const idx = list[0]?.dataIndex ?? 0;
           const s = view.samples[idx];
-          return `迭代: ${s?.iteration ?? idx + 1}<br/>参数: ${labels[idx]}<br/>分数: ${s?.score ?? '--'}`;
+          return `迭代：${s?.iteration ?? idx + 1}<br/>参数: ${labels[idx]}<br/>分数: ${s?.score ?? '--'}`;
         },
       },
       grid: { left: '3%', right: '4%', bottom: '3%', containLabel: true },
@@ -599,10 +601,28 @@ const BayesOptimizePanel: React.FC = () => {
   }, [view.params, view.samples, best]);
 
   const convergenceOption = useMemo(() => ({
+    // 轮询刷新时不做动画，避免曲线反复重绘闪烁
+    animation: false,
     grid: { top: 42, right: 56, bottom: 34, left: 58 },
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    tooltip: {
+      trigger: 'axis',
+      axisPointer: { type: 'cross' },
+      // 横坐标是迭代次数，强制显示整数
+      formatter: (list: Array<{ axisValue: number; seriesName: string; value: [number, number] }>) => {
+        const iter = Math.round(list[0]?.axisValue ?? 0);
+        const lines = list.map((l) => `${l.seriesName}: ${Number(l.value?.[1] ?? 0).toFixed(2)}`);
+        return [`迭代：${iter}`, ...lines].join('<br/>');
+      },
+    },
     legend: { data: ['历史最优分数', '本轮平均分数'], top: 8, textStyle: { fontSize: 11 } },
-    xAxis: { type: 'value', name: '迭代', nameTextStyle: { fontSize: 11 }, splitLine: { show: false } },
+    xAxis: {
+      type: 'value',
+      name: '迭代',
+      nameTextStyle: { fontSize: 11 },
+      minInterval: 1,
+      axisLabel: { formatter: (v: number) => String(Math.round(v)) },
+      splitLine: { show: false },
+    },
     yAxis: { type: 'value', name: '分数', nameTextStyle: { fontSize: 11 }, scale: true, splitLine: { lineStyle: { type: 'dashed' } } },
     series: [
       { name: '历史最优分数', type: 'line', smooth: true, symbol: 'none', data: view.convergence.map((p) => [p.iteration, p.best]), lineStyle: { width: 2.4, color: '#1677ff' }, areaStyle: { color: 'rgba(22,119,255,0.12)' } },
