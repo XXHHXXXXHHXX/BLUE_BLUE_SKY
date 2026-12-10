@@ -33,6 +33,11 @@ import {
   type ParamSpec,
   type SamplePoint,
 } from '../../../../../src/utils/bayesCore';
+import {
+  MultiObjectiveOptimizer,
+  computeParetoFront,
+  type MultiSamplePoint,
+} from '../../../../../src/utils/multiObjective';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -79,6 +84,39 @@ function restoreSamples(job: { results: JobResult[] }, opt: OptimizationJobConfi
       repaired: [],
       source: 'model',
       score: r.score,
+    });
+  }
+  return samples;
+}
+
+/** 多目标：从已有成功结果的 objectiveValues 恢复样本 */
+function restoreMultiSamples(
+  job: { results: JobResult[] },
+  termKeys: string[],
+  opt: OptimizationJobConfig,
+): MultiSamplePoint[] {
+  const samples: MultiSamplePoint[] = [];
+  for (const r of job.results) {
+    if (r.status !== 'success' || !r.objectiveValues) continue;
+    const values: Record<string, number> = {};
+    for (const p of opt.params) {
+      const num = Number(r.iterationValues?.[p.key]);
+      if (!Number.isFinite(num)) continue;
+      values[p.key] = num;
+    }
+    if (Object.keys(values).length !== opt.params.length) continue;
+    const objectives: Record<string, number> = {};
+    for (const key of termKeys) {
+      const v = r.objectiveValues[key];
+      if (Number.isFinite(v)) objectives[key] = Number(v);
+    }
+    if (Object.keys(objectives).length !== termKeys.length) continue;
+    samples.push({
+      iteration: r.iteration,
+      values,
+      repaired: [],
+      source: 'model',
+      objectives,
     });
   }
   return samples;
@@ -204,29 +242,72 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       candidates: p.candidates,
     }));
     const constraints: ConstraintSpec[] = opt.constraints || [];
-    const optimizer = new BayesianOptimizer(opt.bayes, params, constraints);
-    addJobLog(jobId, 'info', `代理模型: ${optimizer.surrogateKind}`);
 
-    const existing = restoreSamples(getJob(jobId) || job, opt);
-    if (existing.length > 0) {
-      optimizer.restore(existing);
-      addJobLog(jobId, 'info', `从已有 ${existing.length} 轮结果恢复寻优`);
+    // 单目标 / 多目标两种算法：统一到同一套「建议→下发→跑→回填」循环
+    const isMulti = opt.algorithm === 'multi' && !!opt.multi;
+    const multiTerms = (opt.multi?.terms || []).map((t) => ({
+      key: t.key,
+      label: t.label,
+      source: t.source,
+      direction: t.direction,
+    }));
+
+    const singleOpt = isMulti ? null : new BayesianOptimizer(opt.bayes, params, constraints);
+    const multiOpt = isMulti && opt.multi
+      ? new MultiObjectiveOptimizer(
+        {
+          maxIterations: opt.multi.maxIterations,
+          initSamples: opt.multi.initSamples,
+          noise: opt.multi.noise,
+          seed: opt.multi.seed,
+          q: opt.multi.q,
+          categoricalKernel: opt.multi.categoricalKernel,
+          mcSamples: opt.multi.mcSamples,
+        },
+        params,
+        constraints,
+        multiTerms,
+      )
+      : null;
+    if (singleOpt) addJobLog(jobId, 'info', `代理模型: ${singleOpt.surrogateKind}`);
+    if (multiOpt) {
+      addJobLog(
+        jobId,
+        'info',
+        `多目标优化：ModelListGP + qLogNEHVI，目标 [${multiTerms.map((t) => `${t.label}(${t.direction === 'max' ? '↑' : '↓'})`).join(', ')}]，q=${opt.multi?.q ?? 1}`,
+      );
+    }
+
+    if (singleOpt) {
+      const existing = restoreSamples(getJob(jobId) || job, opt);
+      if (existing.length > 0) {
+        singleOpt.restore(existing);
+        addJobLog(jobId, 'info', `从已有 ${existing.length} 轮结果恢复寻优`);
+      }
+    } else if (multiOpt) {
+      // 多目标：从已有结果的 objectiveValues 恢复（score 字段为 0，不能走 restoreSamples）
+      const restored = restoreMultiSamples(getJob(jobId) || job, multiTerms.map((t) => t.key), opt);
+      if (restored.length > 0) {
+        multiOpt.restore(restored);
+        addJobLog(jobId, 'info', `从已有 ${restored.length} 轮结果恢复多目标寻优`);
+      }
     }
 
     const placeholderOf = new Map(params.map((p) => [p.key, paramPlaceholder(p.key)]));
-    const totalIterations = opt.bayes.maxIterations;
+    const totalIterations = isMulti ? (opt.multi?.maxIterations ?? opt.bayes.maxIterations) : opt.bayes.maxIterations;
 
-    while (!optimizer.finished) {
+    const activeOpt = isMulti ? multiOpt! : singleOpt!;
+    while (!activeOpt.finished) {
       if (isAborted()) {
         addJobLog(jobId, 'info', '寻优已中止');
         updateJob(jobId, { status: 'aborted' });
         return;
       }
 
-      const suggestion = optimizer.suggest();
+      const suggestion = activeOpt.suggest();
       if (!suggestion) break;
 
-      const iteration = optimizer.currentIteration;
+      const iteration = activeOpt.currentIteration;
       const iterationLabel = params.map((p) => `${p.label}=${suggestion.values[p.key]}`).join(', ');
       updateJob(jobId, {
         progress: { currentIteration: iteration, totalIterations, currentLabel: iterationLabel },
@@ -386,21 +467,39 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         if (Object.keys(parsed.scores).length > 0) scores = parsed.scores;
       }
 
-      // ========== 组合优化目标（分数 + 监控均值 → 单一标量） ==========
-      // 优化器只最大化一个标量；objective 未配置时等价于纯分数模式。
-      const objective = computeObjective({ score, monitorAverages }, opt.objective);
-      const objectiveValue = objective ? objective.value : 0;
-      const objectiveValues = objective ? breakdownToValues(objective.breakdown) : undefined;
+      // ========== 计算目标值 ==========
+      let objectiveValue = 0;
+      let objectiveValues: Record<string, number> | undefined;
+      let invalid: boolean;
+      // 多目标：各目标原始值（score + 每条监控目标的均值）直接作为独立维度
+      const multiObserve: Record<string, number> = {};
 
-      // 组合目标可能为负（例如纯最小化功耗），因此有效性只看「是否算出了目标值」；
-      // 纯分数模式下 computeObjective 已要求 score > 0。
-      const invalid = !!adjustFailed || exitCode !== 0 || !objective;
+      if (isMulti) {
+        // 组装各目标原始值（缺失目标视为该轮无效）
+        for (const t of opt.multi!.terms) {
+          if (t.source === 'score') {
+            multiObserve[t.key] = score;
+          } else {
+            const mk = t.monitorKey || t.key;
+            if (monitorAverages[mk] !== undefined) multiObserve[t.key] = monitorAverages[mk];
+          }
+        }
+        objectiveValues = multiObserve;
+        invalid = !!adjustFailed || exitCode !== 0 || Object.keys(multiObserve).length !== opt.multi!.terms.length;
+      } else {
+        // 单目标：分数 + 监控均值合成单一标量
+        const objective = computeObjective({ score, monitorAverages }, opt.objective);
+        objectiveValue = objective ? objective.value : 0;
+        objectiveValues = objective ? breakdownToValues(objective.breakdown) : undefined;
+        invalid = !!adjustFailed || exitCode !== 0 || !objective;
+      }
 
       const resultItem: JobResult = {
         iteration,
         // 寻优只有 score 语义，power 是兼容字段，不再用首个参数值伪造
         power: 0,
-        score: invalid ? 0 : objectiveValue,
+        // 多目标没有单一分数字段：score 置 0，明细走 objectiveValues
+        score: invalid || isMulti ? 0 : objectiveValue,
         ...(scores ? { scores } : {}),
         ...(objectiveValues ? { objectiveValues } : {}),
         ...(monitorResults ? { monitorResults } : {}),
@@ -411,7 +510,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 目标值无效`) : undefined,
         timestamp: new Date().toISOString(),
         stageId: 'optimization',
-        stageName: '贝叶斯寻优',
+        stageName: isMulti ? '多目标寻优' : '贝叶斯寻优',
       };
       await appendJobResult(jobId, resultItem);
       forceSaveJobs();
@@ -422,26 +521,45 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           updateJob(jobId, { status: 'error', errorMessage: resultItem.message });
           return;
         }
-        // 跳过该点：用当前最优分数回填，避免模型学习到错误的低分
-        const fallback = optimizer.best()?.score ?? 0;
-        optimizer.observe(suggestion, fallback);
+        if (isMulti) {
+          // 跳过该点：不向多目标模型提供无效样本
+          addJobLog(jobId, 'warning', '已跳过该点（多目标模型不学习无效样本）');
+          continue;
+        }
+        // 单目标：用当前最优分数回填，避免模型学习到错误的低分
+        const fallback = singleOpt!.best()?.score ?? 0;
+        singleOpt!.observe(suggestion, fallback);
         addJobLog(jobId, 'warning', `已跳过该点（以当前最优 ${fallback.toFixed(1)} 回填，避免污染模型）`);
         continue;
       }
 
-      // 优化器学习的是组合目标值（纯分数模式下即 score 本身）
-      optimizer.observe(suggestion, objectiveValue);
-      addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - 目标值: ${objectiveValue}`);
+      if (isMulti) {
+        multiOpt!.observe(suggestion, multiObserve);
+        const detail = opt.multi!.terms.map((t) => `${t.label}=${multiObserve[t.key].toFixed(2)}`).join(', ');
+        addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - ${detail}`);
+      } else {
+        // 单目标优化器学习的是组合目标值（纯分数模式下即 score 本身）
+        singleOpt!.observe(suggestion, objectiveValue);
+        addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - 目标值: ${objectiveValue}`);
+      }
     }
 
-    const best = optimizer.best();
-    addJobLog(
-      jobId,
-      'complete',
-      best
-        ? `寻优完成，最优目标值 ${best.score}（第 ${best.iteration} 轮）`
-        : '寻优完成',
-    );
+    if (isMulti) {
+      const front = computeParetoFront(
+        multiOpt!.sampleList.map((s) => ({ iteration: s.iteration, values: s.values, objectives: s.objectives })),
+        multiTerms,
+      );
+      addJobLog(jobId, 'complete', `多目标寻优完成，帕累托前沿 ${front.length} 个非支配解`);
+    } else {
+      const best = singleOpt!.best();
+      addJobLog(
+        jobId,
+        'complete',
+        best
+          ? `寻优完成，最优目标值 ${best.score}（第 ${best.iteration} 轮）`
+          : '寻优完成',
+      );
+    }
     updateJob(jobId, { status: 'completed' });
   } catch (error) {
     if (isAborted() || (error instanceof Error && error.message === 'ABORTED_BY_USER')) {

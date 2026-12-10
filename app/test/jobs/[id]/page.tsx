@@ -41,6 +41,7 @@ import ShellTerminal from '../../../../src/components/test/ShellTerminal';
 import JobResultDisplay from '../../../../src/components/test/JobResultDisplay';
 import PipelineStageEditor from '../../../../src/components/test/PipelineStageEditor';
 import OptimizationResultView from '../../../../src/components/optimize/OptimizationResultView';
+import MultiObjectiveResultView from '../../../../src/components/optimize/MultiObjectiveResultView';
 import FactorMiningResultView from '../../../../src/components/optimize/FactorMiningResultView';
 
 const { Title, Text } = Typography;
@@ -608,14 +609,34 @@ export default function JobDetailPage() {
             {isOptimizationJob && job.config.optimization && (
               <Col span={24}>
                 <Card title={<Space><ExperimentOutlined />寻优参数空间</Space>} size="small">
-                  <Descriptions size="small" column={3} bordered style={{ marginBottom: 12 }}>
-                    <Descriptions.Item label="算法">贝叶斯优化</Descriptions.Item>
-                    <Descriptions.Item label="代理模型">{job.config.optimization.bayes.surrogate || 'gp'}</Descriptions.Item>
-                    <Descriptions.Item label="初始化采样">{job.config.optimization.bayes.initSampler || 'halton'}</Descriptions.Item>
-                    <Descriptions.Item label="采集函数">{job.config.optimization.bayes.acquisition}</Descriptions.Item>
-                    <Descriptions.Item label="最大迭代">{job.config.optimization.bayes.maxIterations}</Descriptions.Item>
-                    <Descriptions.Item label="冷启动采样数">{job.config.optimization.bayes.initSamples}</Descriptions.Item>
-                  </Descriptions>
+                  {job.config.optimization.algorithm === 'multi' ? (
+                    <Descriptions size="small" column={3} bordered style={{ marginBottom: 12 }}>
+                      <Descriptions.Item label="算法">多目标（ModelListGP + qLogNEHVI）</Descriptions.Item>
+                      <Descriptions.Item label="最大迭代">{job.config.optimization.multi?.maxIterations}</Descriptions.Item>
+                      <Descriptions.Item label="冷启动采样数">{job.config.optimization.multi?.initSamples}</Descriptions.Item>
+                      <Descriptions.Item label="并行候选 q">{job.config.optimization.multi?.q ?? 1}</Descriptions.Item>
+                      <Descriptions.Item label="观测噪声 σ">{(job.config.optimization.multi?.noise ?? 0).toFixed(2)}</Descriptions.Item>
+                      <Descriptions.Item label="目标数">{job.config.optimization.multi?.terms?.length ?? 0}</Descriptions.Item>
+                      <Descriptions.Item label="目标项" span={3}>
+                        <Space wrap size={[4, 4]}>
+                          {(job.config.optimization.multi?.terms ?? []).map((t) => (
+                            <Tag key={t.key} color={t.direction === 'max' ? 'green' : 'blue'}>
+                              {t.label}（{t.direction === 'max' ? '越大越好' : '越小越好'}）
+                            </Tag>
+                          ))}
+                        </Space>
+                      </Descriptions.Item>
+                    </Descriptions>
+                  ) : (
+                    <Descriptions size="small" column={3} bordered style={{ marginBottom: 12 }}>
+                      <Descriptions.Item label="算法">贝叶斯优化</Descriptions.Item>
+                      <Descriptions.Item label="代理模型">{job.config.optimization.bayes.surrogate || 'gp'}</Descriptions.Item>
+                      <Descriptions.Item label="初始化采样">{job.config.optimization.bayes.initSampler || 'halton'}</Descriptions.Item>
+                      <Descriptions.Item label="采集函数">{job.config.optimization.bayes.acquisition}</Descriptions.Item>
+                      <Descriptions.Item label="最大迭代">{job.config.optimization.bayes.maxIterations}</Descriptions.Item>
+                      <Descriptions.Item label="冷启动采样数">{job.config.optimization.bayes.initSamples}</Descriptions.Item>
+                    </Descriptions>
+                  )}
                   <Table
                     dataSource={job.config.optimization.params}
                     rowKey="key"
@@ -764,7 +785,9 @@ export default function JobDetailPage() {
               <Col span={24}>
                 <Card title={<Space><LineChartOutlined />寻优结果</Space>} size="small">
                   {job.results.length > 0
-                    ? <OptimizationResultView job={job} />
+                    ? (job.config.optimization?.algorithm === 'multi'
+                      ? <MultiObjectiveResultView job={job} />
+                      : <OptimizationResultView job={job} />)
                     : <Empty description="暂无寻优结果" image={Empty.PRESENTED_IMAGE_SIMPLE} />}
                 </Card>
               </Col>

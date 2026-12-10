@@ -1,13 +1,6 @@
 import BayesOptimizePanel from "../../../src/components/optimize/BayesOptimizePanel";
-import OptimizeNav from "../../../src/components/optimize/OptimizeNav";
 
+/** 单目标寻优（贝叶斯）。导航由 app/optimize/layout.tsx 统一提供。 */
 export default function BayesianOptimizePage() {
-  return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-      <OptimizeNav />
-      <div style={{ flex: 1, overflow: 'auto' }}>
-        <BayesOptimizePanel />
-      </div>
-    </div>
-  );
+  return <BayesOptimizePanel />;
 }

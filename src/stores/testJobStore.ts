@@ -178,7 +178,10 @@ export interface FactorMiningJobConfig {
 
 /** 寻优任务配置：参数空间 + 约束 + 算法超参 */
 export interface OptimizationJobConfig {
-  algorithm: 'bayes';
+  /** bayes=单目标贝叶斯；multi=多目标（ModelListGP + qLogNEHVI） */
+  algorithm: 'bayes' | 'multi';
+  /** 多目标设置（algorithm='multi' 时使用） */
+  multi?: MultiObjectiveJobConfig;
   params: Array<{
     key: string;
     label: string;
@@ -233,6 +236,24 @@ export interface OptimizationObjectiveTerm {
 export interface OptimizationObjective {
   mode: 'score' | 'weighted';
   terms: OptimizationObjectiveTerm[];
+}
+
+/** 多目标配置：无权重，各目标独立建模，qLogNEHVI 推进帕累托前沿 */
+export interface MultiObjectiveJobConfig {
+  terms: Array<{
+    key: string;
+    label: string;
+    source: 'score' | 'monitor';
+    monitorKey?: string;
+    direction: 'max' | 'min';
+  }>;
+  maxIterations: number;
+  initSamples: number;
+  noise: number;
+  seed: number;
+  q?: number;
+  categoricalKernel?: boolean;
+  mcSamples?: number;
 }
 
 /** 流水线阶段配置 */

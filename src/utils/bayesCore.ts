@@ -310,7 +310,18 @@ export function repairConstraints(
  * noiseStd 为观测噪声标准差，单位是「归一化分数」的相对比例（即 y 的标准差倍数）。
  * 它加到核矩阵对角线上（K[i][i] += noise²），让模型不把单点抖动当真实信号。
  */
-class GaussianProcess {
+/** GP 核函数类型
+ * - rbf：RBF 核（默认，等价于旧行为）
+ * - matern52：Matérn 5/2 核（对离散/1-bit 变量的耦合更敏感）
+ * - categorical：分类核，按汉明距离（1-bit 汉明距离 / 维度数）建模
+ */
+export type GpKernelKind = 'rbf' | 'matern52' | 'categorical';
+
+export interface GpOptions {
+  kernel?: GpKernelKind;
+}
+
+export class GaussianProcess {
   private X: number[][] = [];
   private yMean = 0;
   private yStd = 1;
@@ -319,9 +330,11 @@ class GaussianProcess {
   private lengthscale = 0.28;
   private jitter = 1e-6;
   private noiseStd: number;
+  private kernelKind: GpKernelKind;
 
-  constructor(noiseStd = 0) {
+  constructor(noiseStd = 0, options: GpOptions = {}) {
     this.noiseStd = Math.max(0, noiseStd);
+    this.kernelKind = options.kernel ?? 'rbf';
   }
 
   fit(X: number[][], y: number[]): void {
@@ -372,12 +385,28 @@ class GaussianProcess {
   }
 
   private kernel(a: number[], b: number[]): number {
+    const ls = this.lengthscale;
+    if (this.kernelKind === 'categorical') {
+      // 分类核：汉明距离（1-bit 变量按是否相等计距）→ 归一化后 RBF 形式
+      let ham = 0;
+      for (let i = 0; i < a.length; i += 1) {
+        if (Math.abs(a[i] - b[i]) > 0.5) ham += 1; // 归一化空间里 0/1 以 0.5 为界
+      }
+      const d = a.length > 0 ? ham / a.length : 0;
+      return Math.exp(-(d * d) / (2 * ls * ls));
+    }
     let d2 = 0;
     for (let i = 0; i < a.length; i += 1) {
       const diff = a[i] - b[i];
       d2 += diff * diff;
     }
-    return Math.exp(-d2 / (2 * this.lengthscale * this.lengthscale));
+    const r = Math.sqrt(d2);
+    if (this.kernelKind === 'matern52') {
+      const s = (Math.sqrt(5) * r) / ls;
+      return (1 + s + (s * s) / 3) * Math.exp(-s);
+    }
+    // rbf（默认，等价旧行为）
+    return Math.exp(-d2 / (2 * ls * ls));
   }
 
   private tryCholesky(A: number[][]): number[][] | null {

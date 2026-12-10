@@ -61,12 +61,9 @@ import {
   useTestJobStore,
   type Job,
   type OptimizationJobConfig,
-  type OptimizationObjective,
-  type OptimizationObjectiveTerm,
 } from '../../stores/testJobStore';
 import { useBMCSessionStore } from '../../stores/bmcSessionStore';
-import type { IterationParameter, AdjustmentCommand, MonitorCommand } from '../../stores/testStore';
-import MonitorConfigPanel from '../test/MonitorConfigPanel';
+import type { IterationParameter, AdjustmentCommand } from '../../stores/testStore';
 import type { SavedTestConfig } from '../../stores/testIterationConfigStore';
 import { mergeIterationConfigs, describeMerge } from '../../utils/configTemplateMerge';
 import { getClientId } from '../../utils/clientId';
@@ -165,12 +162,6 @@ const BayesOptimizePanel: React.FC = () => {
   const [selectedConfigId, setSelectedConfigId] = useState<string | null>(null);
   const [globalBmcSessionId, setGlobalBmcSessionId] = useState<string | null>(null);
   const [isBmcPanelOpen, setIsBmcPanelOpen] = useState(false);
-
-  // 监控命令（复用用例测试页的配置形态），作为多目标优化中的额外目标项
-  const [monitorCommands, setMonitorCommands] = useState<MonitorCommand[]>([]);
-  // 目标组合：mode='score' 只用用例分数；'weighted' 把监控均值与分数加权合成
-  const [objectiveMode, setObjectiveMode] = useState<'score' | 'weighted'>('score');
-  const [objectiveTerms, setObjectiveTerms] = useState<OptimizationObjectiveTerm[]>([]);
 
   const [constraints] = useState<ConstraintSpec[]>([]);
   const [bayesConfig, setBayesConfig] = useState<BayesConfig>({ ...DEFAULT_BAYES_CONFIG, maxIterations: 20, initSamples: 5 });
@@ -372,16 +363,6 @@ const BayesOptimizePanel: React.FC = () => {
     if (adjustmentCommands.some((c) => c.target === 'bmc') && !globalBmcSessionId) {
       return '有调整命令选择了 BMC 目标，请先选择统一的 BMC 会话';
     }
-    if (monitorCommands.some((c) => c.enabled && c.target === 'bmc') && !globalBmcSessionId) {
-      return '有监控命令选择了 BMC 目标，请先选择统一的 BMC 会话';
-    }
-    if (objectiveMode === 'weighted') {
-      if (objectiveTerms.length === 0) return '加权目标模式至少需要一个目标项';
-      for (const term of objectiveTerms) {
-        if (term.source === 'monitor' && !term.monitorKey) return '存在未选择监控项的目标项';
-        if (!(term.weight > 0)) return '目标项权重必须大于 0';
-      }
-    }
     if (!(bayesConfig.maxIterations > 0)) return '最大迭代轮数必须大于 0';
     return null;
   };
@@ -391,37 +372,19 @@ const BayesOptimizePanel: React.FC = () => {
     if (err) { message.error(err); return; }
     setSubmitting(true);
     try {
-      const globalBmcSession = globalBmcSessionId
-        ? bmcSessions.find((s) => s.id === globalBmcSessionId)
-        : null;
-
-      // 监控命令：BMC 目标统一用选中的会话解析凭据（与用例测试页一致）
-      const resolvedMonitorCommands = monitorCommands.map((cmd) => (
-        cmd.target === 'bmc' && globalBmcSession
-          ? {
-              ...cmd,
-              bmcConfig: {
-                host: globalBmcSession.ip,
-                port: globalBmcSession.port || 22,
-                username: globalBmcSession.username,
-                password: globalBmcSession.password,
-              },
-            }
-          : { ...cmd }
-      ));
-
-      const objective: OptimizationObjective = objectiveMode === 'weighted'
-        ? { mode: 'weighted', terms: objectiveTerms }
-        : { mode: 'score', terms: [] };
-
       const optimization: OptimizationJobConfig = {
         algorithm: 'bayes',
         params: builtParams,
         constraints,
         bayes: bayesConfig,
         onInvalid: 'skip',
-        objective,
+        // 单目标寻优只用用例分数，不引入监控目标
+        objective: { mode: 'score', terms: [] },
       };
+
+      const globalBmcSession = globalBmcSessionId
+        ? bmcSessions.find((s) => s.id === globalBmcSessionId)
+        : null;
 
       const job = await startJob({
         name: `贝叶斯寻优 - ${ssh.host} - ${new Date().toLocaleTimeString()}`,
@@ -453,7 +416,6 @@ const BayesOptimizePanel: React.FC = () => {
           })),
           packageLibraryId: packageId || undefined,
           globalBmcSessionId,
-          monitorCommands: resolvedMonitorCommands,
           kind: 'optimization',
           optimization,
         },
@@ -1088,114 +1050,6 @@ const BayesOptimizePanel: React.FC = () => {
               </Card>
             )}
 
-            {mode === 'real' && (
-              <>
-                <MonitorConfigPanel
-                  tabId="optimize"
-                  disabled={!!view.running}
-                  globalBmcSessionId={globalBmcSessionId}
-                  commands={monitorCommands}
-                  onChange={setMonitorCommands}
-                />
-
-                <Card size="small" title={<><AimOutlined /> 优化目标组合</>} style={{ marginTop: 16 }}>
-                  <div style={{ color: '#666', fontSize: 12, marginBottom: 10 }}>
-                    贝叶斯优化只最大化一个标量。默认直接用用例包返回的分数；也可以把监控命令的均值（如功耗）作为额外目标项，
-                    与分数加权合成一个目标值参与寻优。
-                  </div>
-                  <Form layout="vertical" size="small">
-                    <Form.Item label="目标模式" style={{ marginBottom: 8 }}>
-                      <Radio.Group value={objectiveMode} disabled={!!view.running}
-                        onChange={(e) => setObjectiveMode(e.target.value)}>
-                        <Radio value="score">仅用例分数</Radio>
-                        <Radio value="weighted">分数 + 监控均值（加权）</Radio>
-                      </Radio.Group>
-                    </Form.Item>
-                  </Form>
-
-                  {objectiveMode === 'weighted' && (
-                    <>
-                      <Space style={{ marginBottom: 8 }}>
-                        <Button size="small" icon={<PlusOutlined />} disabled={!!view.running}
-                          onClick={() => setObjectiveTerms((prev) => ([
-                            ...prev,
-                            { source: 'score', label: '用例分数', weight: 1, direction: 'max', scale: 1 },
-                          ]))}>
-                          添加目标项
-                        </Button>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          合成目标 = Σ 权重 ×（min 方向取负）×（值 / 缩放）
-                        </Text>
-                      </Space>
-
-                      {objectiveTerms.length === 0 && (
-                        <Empty description="尚未配置目标项，请添加" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 20 }} />
-                      )}
-
-                      {objectiveTerms.map((term, idx) => (
-                        <div key={idx} style={{ border: '1px solid #d9d9d9', borderRadius: 6, padding: 10, marginBottom: 8, background: '#fff' }}>
-                          <Row gutter={8} align="middle">
-                            <Col span={7}>
-                              <Select size="small" style={{ width: '100%' }} value={term.source} disabled={!!view.running}
-                                onChange={(v) => setObjectiveTerms((prev) => prev.map((t, i) => (
-                                  i === idx ? { ...t, source: v, monitorKey: v === 'monitor' ? t.monitorKey : undefined } : t
-                                )))}
-                                options={[
-                                  { value: 'score', label: '用例分数' },
-                                  { value: 'monitor', label: '监控均值' },
-                                ]} />
-                            </Col>
-                            {term.source === 'monitor' && (
-                              <Col span={7}>
-                                <Select size="small" style={{ width: '100%' }} value={term.monitorKey} disabled={!!view.running}
-                                  placeholder="选择监控项"
-                                  onChange={(v) => {
-                                    const cmd = monitorCommands.find((c) => c.id === v);
-                                    setObjectiveTerms((prev) => prev.map((t, i) => (
-                                      i === idx ? { ...t, monitorKey: v, label: cmd?.name || v } : t
-                                    )));
-                                  }}
-                                  options={monitorCommands.filter((c) => c.enabled).map((c) => ({ value: c.id, label: c.name || c.id }))}
-                                />
-                              </Col>
-                            )}
-                            <Col span={term.source === 'monitor' ? 4 : 6}>
-                              <InputNumber size="small" style={{ width: '100%' }} min={0} step={0.1}
-                                value={term.weight} disabled={!!view.running}
-                                addonBefore="权重"
-                                onChange={(v) => setObjectiveTerms((prev) => prev.map((t, i) => (
-                                  i === idx ? { ...t, weight: Number(v ?? 1) } : t
-                                )))} />
-                            </Col>
-                            <Col span={3}>
-                              <Select size="small" style={{ width: '100%' }} value={term.direction} disabled={!!view.running}
-                                onChange={(v) => setObjectiveTerms((prev) => prev.map((t, i) => (
-                                  i === idx ? { ...t, direction: v } : t
-                                )))}
-                                options={[{ value: 'max', label: '越大越好' }, { value: 'min', label: '越小越好' }]} />
-                            </Col>
-                            <Col span={3}>
-                              <InputNumber size="small" style={{ width: '100%' }} min={0.0001} step={1}
-                                value={term.scale ?? 1} disabled={!!view.running}
-                                addonBefore="缩放"
-                                onChange={(v) => setObjectiveTerms((prev) => prev.map((t, i) => (
-                                  i === idx ? { ...t, scale: Number(v ?? 1) } : t
-                                )))} />
-                            </Col>
-                          </Row>
-                          <div style={{ marginTop: 6, textAlign: 'right' }}>
-                            <Button type="link" danger size="small" icon={<MinusCircleOutlined />} disabled={!!view.running}
-                              onClick={() => setObjectiveTerms((prev) => prev.filter((_, i) => i !== idx))}>
-                              删除
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </Card>
-              </>
-            )}
           </Col>
 
           {/* 右：可视化 */}

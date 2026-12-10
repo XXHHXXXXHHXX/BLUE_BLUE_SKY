@@ -194,7 +194,10 @@ export interface FactorMiningJobConfig {
 
 /** 寻优任务配置：参数空间 + 约束 + 算法超参 */
 export interface OptimizationJobConfig {
-  algorithm: 'bayes';
+  /** bayes=单目标贝叶斯；multi=多目标（ModelListGP + qLogNEHVI） */
+  algorithm: 'bayes' | 'multi';
+  /** 多目标设置（algorithm='multi' 时使用） */
+  multi?: MultiObjectiveJobConfig;
   /** 参数空间（每个参数通过同名调整命令的 {{name}} 占位符下发） */
   params: Array<{
     key: string;
@@ -255,6 +258,30 @@ export interface OptimizationObjectiveTerm {
 export interface OptimizationObjective {
   mode: 'score' | 'weighted';
   terms: OptimizationObjectiveTerm[];
+}
+
+/** 多目标配置：无权重，各目标独立建模，qLogNEHVI 推进帕累托前沿 */
+export interface MultiObjectiveJobConfig {
+  /** 目标项：每个都是独立维度（无权重） */
+  terms: Array<{
+    /** 唯一键：score 目标用 'score'，监控目标用监控结果 key */
+    key: string;
+    label: string;
+    source: 'score' | 'monitor';
+    /** source='monitor' 时的监控结果 key */
+    monitorKey?: string;
+    direction: 'max' | 'min';
+  }>;
+  maxIterations: number;
+  initSamples: number;
+  noise: number;
+  seed: number;
+  /** 批量并行候选数 q（默认 1） */
+  q?: number;
+  /** 离散参数用分类核（默认 true） */
+  categoricalKernel?: boolean;
+  /** 蒙特卡洛采样数（默认 64） */
+  mcSamples?: number;
 }
 
 /** 流水线阶段配置（复用 JobConfig 的大部分字段，去掉主机连接信息） */

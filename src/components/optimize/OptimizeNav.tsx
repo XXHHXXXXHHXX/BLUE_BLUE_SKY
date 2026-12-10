@@ -7,7 +7,7 @@
 import React from 'react';
 import { Tabs } from 'antd';
 import { usePathname, useRouter } from 'next/navigation';
-import { ExperimentOutlined, DeploymentUnitOutlined } from '@ant-design/icons';
+import { ExperimentOutlined, DeploymentUnitOutlined, ApartmentOutlined } from '@ant-design/icons';
 
 export interface OptimizeSubPage {
   key: string;
@@ -18,7 +18,8 @@ export interface OptimizeSubPage {
 
 export const OPTIMIZE_SUB_PAGES: OptimizeSubPage[] = [
   { key: 'factor-mining', path: '/optimize/factor-mining', label: '因子挖掘', icon: <DeploymentUnitOutlined /> },
-  { key: 'bayesian', path: '/optimize/bayesian', label: '贝叶斯优化', icon: <ExperimentOutlined /> },
+  { key: 'bayesian', path: '/optimize/bayesian', label: '单目标寻优', icon: <ExperimentOutlined /> },
+  { key: 'multi', path: '/optimize/multi', label: '多目标寻优', icon: <ApartmentOutlined /> },
 ];
 
 const OptimizeNav: React.FC = () => {
