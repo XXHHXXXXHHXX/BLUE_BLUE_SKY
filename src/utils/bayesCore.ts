@@ -50,7 +50,8 @@ export interface ConstraintSpec {
 export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei';
 
 /** 代理模型种类
- * - gp：标准高斯过程（全局 RBF 核）
+ * - gp：高斯过程（无无序离散参数时用 Matérn 5/2；勾选无序离散后用混合核：
+ *       类别列相等核 + 其余 Matérn 5/2 逐维乘积）
  * - turbo：局部信赖域 GP（TuRBO），只在当前最优点附近建模并逐步扩张/收缩
  * - saasbo：稀疏/监督子空间映射，先按与分数的相关性选低维子空间再线性建模
  * - spbopt：分区建模，把样本聚成若干区域，各区域独立建模后按最近分区预测
@@ -68,7 +69,7 @@ export interface SurrogateOption {
 }
 
 export const SURROGATE_OPTIONS: SurrogateOption[] = [
-  { value: 'gp', label: '高斯过程 GP', description: '标准全局 RBF 核，通用稳健，默认推荐' },
+  { value: 'gp', label: '高斯过程 GP', description: 'Matérn 5/2 核；含无序离散参数时自动切换混合核（类别相等核 × Matérn），通用稳健，默认推荐' },
   { value: 'turbo', label: '局部信赖域 TuRBO', description: '只在最优点附近建模，适合高维/窄最优区域' },
   { value: 'saasbo', label: '监督子空间 SAASBO', description: '按参数重要性选低维子空间线性建模，适合高维稀疏有效参数' },
   { value: 'spbopt', label: '分区建模 SPBOpt', description: '样本分区后各区域独立建模，适合多峰/分段响应' },
@@ -318,13 +319,16 @@ export function repairConstraints(
   return { values: out, repaired: Array.from(new Set(repaired)) };
 }
 
-/** 高斯过程回归（RBF 核 + Cholesky 求解）
+/** 高斯过程回归（核函数 + Cholesky 求解）
  *
  * noiseStd 为观测噪声标准差，单位是「归一化分数」的相对比例（即 y 的标准差倍数）。
  * 它加到核矩阵对角线上（K[i][i] += noise²），让模型不把单点抖动当真实信号。
+ *
+ * 单目标的 gp/turbo 路径实际使用：无无序离散参数 → Matérn 5/2；
+ * 含无序离散参数 → mixed 混合核。rbf 仅作为构造函数的兜底默认值保留。
  */
 /** GP 核函数类型
- * - rbf：RBF 核（默认，等价于旧行为）
+ * - rbf：RBF 核（仅兜底默认；单目标 gp/turbo 路径不会用它）
  * - matern52：Matérn 5/2 核
  * - categorical：纯类别核，按「是否相等」建距离
  * - mixed：按维度类型逐列组合（离散列用类别核，连续/有序列用 Matérn 5/2），
