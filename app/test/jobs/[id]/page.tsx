@@ -632,7 +632,9 @@ export default function JobDetailPage() {
                       <Descriptions.Item label="算法">贝叶斯优化</Descriptions.Item>
                       <Descriptions.Item label="代理模型">{job.config.optimization.bayes.surrogate || 'gp'}</Descriptions.Item>
                       <Descriptions.Item label="初始化采样">{job.config.optimization.bayes.initSampler || 'halton'}</Descriptions.Item>
-                      <Descriptions.Item label="采集函数">{job.config.optimization.bayes.acquisition}</Descriptions.Item>
+                      <Descriptions.Item label="采集函数">{
+                        { lognei: 'qLogNEI 对数带噪期望提升', ei: 'EI 期望改进', pi: 'PI 改进概率', ucb: 'UCB 置信上界' }[job.config.optimization.bayes.acquisition] || job.config.optimization.bayes.acquisition
+                      }</Descriptions.Item>
                       <Descriptions.Item label="最大迭代">{job.config.optimization.bayes.maxIterations}</Descriptions.Item>
                       <Descriptions.Item label="冷启动采样数">{job.config.optimization.bayes.initSamples}</Descriptions.Item>
                     </Descriptions>

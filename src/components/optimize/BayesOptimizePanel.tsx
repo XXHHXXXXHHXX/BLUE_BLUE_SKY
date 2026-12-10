@@ -91,6 +91,7 @@ import {
 const { Text } = Typography;
 
 const acquisitionOptions = [
+  { value: 'lognei', label: 'qLogNEI 对数带噪期望提升（推荐）' },
   { value: 'ei', label: 'EI 期望改进' },
   { value: 'pi', label: 'PI 改进概率' },
   { value: 'ucb', label: 'UCB 置信上界' },

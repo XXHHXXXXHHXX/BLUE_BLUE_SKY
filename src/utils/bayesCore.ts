@@ -47,7 +47,7 @@ export interface ConstraintSpec {
   label: string;
 }
 
-export type AcquisitionKind = 'ei' | 'pi' | 'ucb';
+export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei';
 
 /** 代理模型种类
  * - gp：标准高斯过程（全局 RBF 核）
@@ -153,7 +153,8 @@ export const DEFAULT_BAYES_CONFIG: BayesConfig = {
   maxIterations: 60,
   initSamples: 12,
   kappa: 2.0,
-  acquisition: 'ei',
+  // 单目标混合核默认 qLogNEI：带噪实测更稳，后期精调梯度平滑
+  acquisition: 'lognei',
   noise: 0.01,
   seed: 20261203,
   surrogate: 'gp',
@@ -1121,6 +1122,9 @@ export class BayesianOptimizer {
     // TuRBO：候选点限制在最优点周围的信赖域内
     const radius = isTurbo ? this.trRadius : 1;
 
+    // logNEI：incumbent 取后验均值最大处（去噪），只算一次
+    const logNeiIncumbent = this.config.acquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
+
     const candidates: number[][] = [];
     for (let i = 0; i < 1200; i += 1) {
       candidates.push(this.params.map((p) => {
@@ -1153,7 +1157,7 @@ export class BayesianOptimizer {
       if (seen.has(this.params.map((p) => values[p.key]).join(','))) continue;
 
       const pred = this.surrogate.predict(this.toModel(candidates[i]));
-      const acq = this.acquisitionValue(pred.mu, pred.sigma);
+      const acq = this.acquisitionValue(pred.mu, pred.sigma, logNeiIncumbent);
       if (acq > bestAcq) {
         bestAcq = acq;
         bestIdx = i;
@@ -1177,22 +1181,52 @@ export class BayesianOptimizer {
     return { values, mu: bestPred!.mu, sigma: bestPred!.sigma };
   }
 
-  private acquisitionValue(mu: number, sigma: number): number {
-    const bestY = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
-    const s = Math.max(sigma, 1e-6);
+  private acquisitionValue(mu: number, sigma: number, incumbent?: number): number {
+    const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
     switch (this.config.acquisition) {
       case 'ucb':
-        return mu + this.config.kappa * s;
+        return mu + this.config.kappa * Math.max(sigma, 1e-6);
       case 'pi': {
-        const z = (mu - bestY) / s;
+        const z = (mu - rawBest) / Math.max(sigma, 1e-6);
         return normCdf(z);
       }
+      case 'lognei':
+        // 用去噪 incumbent（后验均值最大处），缺失时回退原始最优观测
+        return this.logNeiValue(mu, sigma, incumbent ?? rawBest);
       case 'ei':
       default: {
-        const z = (mu - bestY) / s;
-        return (mu - bestY) * normCdf(z) + s * normPdf(z);
+        const s = Math.max(sigma, 1e-6);
+        const z = (mu - rawBest) / s;
+        return (mu - rawBest) * normCdf(z) + s * normPdf(z);
       }
     }
+  }
+
+  /** 解析式 NEI：高斯后验下 E[max(0, Y−best)] 的闭式解（即 EI 公式）。
+   * 与 EI 唯一的实质区别是 incumbent 用「去噪后的最优点」（后验均值最大处），
+   * 而不是含噪观测里的最大值，避免被某一次噪声尖峰抬高的假最优带偏。
+   */
+  private neiValue(mu: number, sigma: number, bestY: number): number {
+    const s = Math.max(sigma, 1e-6);
+    const z = (mu - bestY) / s;
+    return (mu - bestY) * normCdf(z) + s * normPdf(z);
+  }
+
+  /** qLogNEI：对去噪 NEI 取 log1p。对数尺度在后期精调（提升量很小）时数值更稳、
+   * 跨数量级时梯度更平滑（对齐 BoTorch qLogNEI 的 log 变换）。 */
+  private logNeiValue(mu: number, sigma: number, bestY: number): number {
+    return Math.log1p(this.neiValue(mu, sigma, bestY));
+  }
+
+  /** logNEI 的 incumbent：后验均值在已评估样本上的最大值（去噪最优点）。
+   * 每个候选评分都会用到，propose() 里计算一次缓存。 */
+  private computeNeiIncumbent(): number {
+    let best = -Infinity;
+    for (const s of this.sampleList) {
+      const x = this.toModel(this.params.map((p) => normalize(p, s.values[p.key])));
+      best = Math.max(best, this.surrogate.predict(x).mu);
+    }
+    return Number.isFinite(best) ? best : 0;
   }
 
   /** 冷启动采样：按配置方案产出第 initIndex 个点 */

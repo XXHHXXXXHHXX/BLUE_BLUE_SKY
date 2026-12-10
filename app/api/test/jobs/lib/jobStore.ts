@@ -220,7 +220,7 @@ export interface OptimizationJobConfig {
     maxIterations: number;
     initSamples: number;
     kappa: number;
-    acquisition: 'ei' | 'pi' | 'ucb';
+    acquisition: 'ei' | 'pi' | 'ucb' | 'lognei';
     noise: number;
     seed: number;
     /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt */

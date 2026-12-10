@@ -52,6 +52,7 @@ import {
 const { Text } = Typography;
 
 const acquisitionOptions: { value: AcquisitionKind; label: string; help: string }[] = [
+  { value: 'lognei', label: 'qLogNEI 对数带噪期望提升', help: '带噪实测更稳，后期精调梯度平滑，推荐默认' },
   { value: 'ei', label: 'EI 期望改进', help: '兼顾利用与探索，最常用' },
   { value: 'pi', label: 'PI 改进概率', help: '偏保守，聚焦可能优于当前最优的区域' },
   { value: 'ucb', label: 'UCB 置信上界', help: '用 kappa 控制探索强度，越大越爱探索' },
