@@ -1,7 +1,6 @@
 /** 后台测试任务 API - 列表 & 创建 */
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getAllJobs,
   getJob,
   createJob,
   updateJob,
@@ -9,8 +8,10 @@ import {
   deleteJob,
   batchDeleteJobs,
   deleteJobsByStatus,
+  queryJobs,
   toJobView,
   type JobConfig,
+  type JobCategory,
 } from './lib/jobStore';
 import { enqueueOrRun, restoreQueuedJobs } from './lib/hostQueue';
 import { scheduleJobStart, cancelScheduledStart, restoreScheduledJobs } from './lib/jobScheduler';
@@ -25,31 +26,45 @@ export async function GET(request: NextRequest) {
   const limitParam = Number(searchParams.get('limit'));
   const offsetParam = Number(searchParams.get('offset'));
   // 任务分类：test=用例测试，optimize=自动寻优（含贝叶斯寻优与因子挖掘）
-  const category = searchParams.get('category');
+  const categoryParam = searchParams.get('category');
+  const category: JobCategory | undefined =
+    categoryParam === 'optimize' || categoryParam === 'test' ? categoryParam : undefined;
+  // 归档范围：current=当月（默认），all=全部，YYYY-MM=指定月份
+  const archive = searchParams.get('archive') || 'current';
+  // 全局筛选：关键字（任务名/ID/主机）、目标主机 IP、创建时间范围
+  const keyword = searchParams.get('keyword') || undefined;
+  const host = searchParams.get('host') || undefined;
+  const startDate = searchParams.get('startDate') || undefined;
+  const endDate = searchParams.get('endDate') || undefined;
 
   // 服务器重启后，前端首次拉取任务列表时重新挂起未执行的定时任务（幂等）
   restoreScheduledJobs();
   // 服务器重启后，为排队中的任务重新派发（幂等）
   restoreQueuedJobs();
 
-  const isOptimizeKind = (kind?: string) => kind === 'optimization' || kind === 'factor-mining';
-  const filteredJobs = category === 'optimize'
-    ? getAllJobs().filter((job) => isOptimizeKind(job.config.kind))
-    : category === 'test'
-      ? getAllJobs().filter((job) => !isOptimizeKind(job.config.kind))
-      : getAllJobs();
+  const result = queryJobs({
+    category,
+    archive,
+    keyword,
+    host,
+    startDate,
+    endDate,
+    offset: offsetParam,
+    limit: limitParam,
+  });
 
-  const allJobs = filteredJobs;
-  const total = allJobs.length;
-  const offset = Number.isFinite(offsetParam) && offsetParam > 0 ? Math.floor(offsetParam) : 0;
-  const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.floor(limitParam) : undefined;
-  const pageJobs = limit !== undefined ? allJobs.slice(offset, offset + limit) : allJobs.slice(offset);
-
-  const jobs = pageJobs.map((job) =>
+  const jobs = result.jobs.map((job) =>
     toJobView(job, { includeLogs, includeDataPoints, summary })
   );
 
-  return NextResponse.json({ success: true, jobs, total, offset, limit: limit ?? total });
+  return NextResponse.json({
+    success: true,
+    jobs,
+    total: result.total,
+    offset: result.offset,
+    limit: result.limit,
+    archives: result.archives,
+  });
 }
 
 /** POST /api/test/jobs - 创建并启动新任务 */
@@ -180,11 +195,9 @@ export async function DELETE(request: NextRequest) {
     }
     const categoryParam = searchParams.get('category');
     const category = categoryParam === 'optimize' || categoryParam === 'test' ? categoryParam : undefined;
-    const isOptimizeKind = (kind?: string) => kind === 'optimization' || kind === 'factor-mining';
-    getAllJobs()
+    queryJobs({ category, archive: 'all' })
+      .jobs
       .filter((job) => statuses.includes(job.status))
-      .filter((job) => !category
-        || (category === 'optimize' ? isOptimizeKind(job.config.kind) : !isOptimizeKind(job.config.kind)))
       .forEach((job) => cancelScheduledStart(job.id));
     const result = deleteJobsByStatus(statuses, category);
     return NextResponse.json({

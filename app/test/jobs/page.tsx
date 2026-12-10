@@ -21,6 +21,8 @@ import {
   TreeSelect,
   Popconfirm,
   Tabs,
+  Select,
+  DatePicker,
 } from 'antd';
 import {
   EyeOutlined,
@@ -37,6 +39,7 @@ import { useTestJobStore, type Job } from '../../../src/stores/testJobStore';
 import { useTestReportStore, type TestReport } from '../../../src/stores/testReportStore';
 import useMaximizableModal from '../../../src/hooks/useMaximizableModal';
 import { collectScoreNames } from '../../../src/utils/scoreParsing';
+import dayjs, { type Dayjs } from 'dayjs';
 
 const { Title, Text } = Typography;
 
@@ -45,13 +48,32 @@ const PAGE_SIZE = 10;
 
 type JobCategory = 'test' | 'optimize';
 
+/** 筛选条件（全局筛选：在归档范围内匹配，再分页） */
+interface JobFilters {
+  keyword: string;
+  host: string;
+  dateRange: [Dayjs, Dayjs] | null;
+}
+
+const EMPTY_FILTERS: JobFilters = { keyword: '', host: '', dateRange: null };
+
+/** 判断筛选条件是否为空 */
+function isFilterEmpty(f: JobFilters): boolean {
+  return !f.keyword.trim() && !f.host.trim() && !f.dateRange;
+}
+
 export default function JobListPage() {
   const router = useRouter();
-  const { jobs, totalJobs, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByStatus } = useTestJobStore();
+  const { jobs, totalJobs, archives, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByStatus } = useTestJobStore();
 
   // 任务分类：用例测试 / 自动寻优（贝叶斯寻优 + 因子挖掘）分开列表展示。
   // 默认用例测试；挂载后按 URL 的 ?category= 切到对应分类（避免 useSearchParams 需 Suspense 包裹）。
   const [category, setCategory] = useState<JobCategory>('test');
+  // 归档范围：current=当月（默认），all=全部，YYYY-MM=指定月份
+  const [archive, setArchive] = useState<string>('current');
+  // 筛选草稿（输入中）与已应用条件（点击查询后生效）
+  const [filterDraft, setFilterDraft] = useState<JobFilters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<JobFilters>(EMPTY_FILTERS);
 
   useEffect(() => {
     const param = new URLSearchParams(window.location.search).get('category');
@@ -69,7 +91,7 @@ export default function JobListPage() {
 
   // 列表页只需要摘要（不含每轮结果明细）与当前页数据，避免历史任务多时撑爆内存
   const loadPage = useCallback(
-    (targetPage: number, cat: JobCategory) =>
+    (targetPage: number, cat: JobCategory, arc: string, f: JobFilters) =>
       fetchJobs({
         includeLogs: false,
         includeDataPoints: false,
@@ -77,18 +99,23 @@ export default function JobListPage() {
         limit: PAGE_SIZE,
         offset: (targetPage - 1) * PAGE_SIZE,
         category: cat,
+        archive: arc,
+        keyword: f.keyword.trim() || undefined,
+        host: f.host.trim() || undefined,
+        startDate: f.dateRange ? f.dateRange[0].startOf('day').toISOString() : undefined,
+        endDate: f.dateRange ? f.dateRange[1].endOf('day').toISOString() : undefined,
       }),
     [fetchJobs],
   );
 
   useEffect(() => {
-    loadPage(page, category);
+    loadPage(page, category, archive, filters);
     // 自动刷新（只刷新当前页）
     const interval = setInterval(() => {
-      loadPage(page, category);
+      loadPage(page, category, archive, filters);
     }, 3000);
     return () => clearInterval(interval);
-  }, [loadPage, page, category]);
+  }, [loadPage, page, category, archive, filters]);
 
   // 切换分类时回到第一页并清空选择，同时同步 URL 便于刷新保持
   const handleCategoryChange = (next: string) => {
@@ -96,11 +123,28 @@ export default function JobListPage() {
     setCategory(cat);
     setPage(1);
     setSelectedRowKeys([]);
+    // 切换分类后归档清单会变化，回到「当月」
+    setArchive('current');
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('category', cat);
       window.history.replaceState(null, '', url.toString());
     }
+  };
+
+  // 应用筛选：全局匹配后回到第一页
+  const handleApplyFilters = () => {
+    setFilters(filterDraft);
+    setPage(1);
+    setSelectedRowKeys([]);
+  };
+
+  // 重置筛选
+  const handleResetFilters = () => {
+    setFilterDraft(EMPTY_FILTERS);
+    setFilters(EMPTY_FILTERS);
+    setPage(1);
+    setSelectedRowKeys([]);
   };
 
   // 总数变化导致当前页越界时回到最后一页
@@ -111,7 +155,7 @@ export default function JobListPage() {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await loadPage(page, category);
+    await loadPage(page, category, archive, filters);
     setRefreshing(false);
   };
 
@@ -526,6 +570,52 @@ export default function JobListPage() {
           ]}
           tabBarStyle={{ marginBottom: 12 }}
         />
+        {/* 归档 + 全局筛选：按月份归档历史任务，筛选在归档范围内全局匹配后分页 */}
+        <Space wrap style={{ marginBottom: 12 }}>
+          <Space size={4}>
+            <Text type="secondary">归档</Text>
+            <Select
+              value={archive}
+              onChange={(v) => { setArchive(v); setPage(1); setSelectedRowKeys([]); }}
+              style={{ width: 200 }}
+              options={[
+                { value: 'current', label: '当月（不归档）' },
+                { value: 'all', label: '全部任务' },
+                ...archives
+                  .filter((a) => !a.current)
+                  .map((a) => ({ value: a.key, label: `${a.label}（${a.count}）` })),
+              ]}
+            />
+          </Space>
+          <Input
+            allowClear
+            placeholder="关键字：任务名 / ID / 主机"
+            value={filterDraft.keyword}
+            onChange={(e) => setFilterDraft((f) => ({ ...f, keyword: e.target.value }))}
+            onPressEnter={handleApplyFilters}
+            style={{ width: 220 }}
+          />
+          <Input
+            allowClear
+            placeholder="机器 IP"
+            value={filterDraft.host}
+            onChange={(e) => setFilterDraft((f) => ({ ...f, host: e.target.value }))}
+            onPressEnter={handleApplyFilters}
+            style={{ width: 160 }}
+          />
+          <DatePicker.RangePicker
+            value={filterDraft.dateRange}
+            onChange={(range) => setFilterDraft((f) => ({
+              ...f,
+              dateRange: range && range[0] && range[1] ? [range[0], range[1]] : null,
+            }))}
+            placeholder={['开始日期', '结束日期']}
+          />
+          <Button type="primary" onClick={handleApplyFilters}>查询</Button>
+          {!isFilterEmpty(filters) && (
+            <Button onClick={handleResetFilters}>重置</Button>
+          )}
+        </Space>
         <Spin spinning={isLoading && jobs.length === 0}>
           {jobs.length === 0 ? (
             <Empty description={category === 'optimize' ? '暂无自动寻优任务' : '暂无用例测试任务'} />

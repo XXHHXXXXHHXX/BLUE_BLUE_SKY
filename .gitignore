@@ -44,6 +44,7 @@ tsconfig.tsbuildinfo
 .data/job-data-points/
 .data/logs/
 .data/records/
+.data/.index/
 .data/serial-parse-templates.json
 .data/sessions.json
 .data/ai-sessions.json

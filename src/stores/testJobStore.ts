@@ -28,6 +28,8 @@ export interface JobResult {
   iterationLabel?: string;
   /** 寻优轮次来源：default=默认值基准，random=冷启动采样，model=模型建议 */
   source?: 'default' | 'random' | 'model';
+  /** 组合目标明细：目标项显示名 → 原始值（监控均值/用例分数） */
+  objectiveValues?: Record<string, number>;
   monitorResults?: Record<string, {
     commandId: string;
     commandName: string;
@@ -208,6 +210,29 @@ export interface OptimizationJobConfig {
   scoreName?: string;
   /** 评估失败时的处理：skip=跳过该点，abort=中止任务 */
   onInvalid?: 'skip' | 'abort';
+  /** 优化目标组合：把用例分数与监控均值组合成单一优化目标 */
+  objective?: OptimizationObjective;
+}
+
+/** 优化目标中的一项：用例分数或某条监控命令的均值 */
+export interface OptimizationObjectiveTerm {
+  /** 来源：score=用例包分数；monitor=监控命令均值 */
+  source: 'score' | 'monitor';
+  /** source='monitor' 时的监控结果 key（commandId 或 commandId__col__i / __serial__metric） */
+  monitorKey?: string;
+  /** 显示名 */
+  label: string;
+  /** 权重（加权求和时使用） */
+  weight: number;
+  /** 优化方向：max=越大越好，min=越小越好 */
+  direction: 'max' | 'min';
+  /** 量纲缩放除数（默认 1）：让分数与监控值落在同一数量级，如功耗设 100 */
+  scale?: number;
+}
+
+export interface OptimizationObjective {
+  mode: 'score' | 'weighted';
+  terms: OptimizationObjectiveTerm[];
 }
 
 /** 流水线阶段配置 */
@@ -286,6 +311,17 @@ export interface JobResultSummary {
   bestScore: number;
 }
 
+/** 任务归档分类（按创建月份） */
+export interface JobArchive {
+  /** 归档键：YYYY-MM；当月为当前月份 */
+  key: string;
+  /** 展示名：当月显示「YYYY-MM（当月）」 */
+  label: string;
+  count: number;
+  /** 是否为当月 */
+  current: boolean;
+}
+
 export interface FetchJobsOptions {
   includeLogs?: boolean;
   includeDataPoints?: boolean;
@@ -297,12 +333,24 @@ export interface FetchJobsOptions {
   offset?: number;
   /** 任务分类：test=用例测试，optimize=自动寻优（贝叶斯寻优 + 因子挖掘） */
   category?: 'test' | 'optimize';
+  /** 归档范围：current=当月（默认），all=全部，YYYY-MM=指定月份 */
+  archive?: string;
+  /** 关键字：匹配任务名 / 任务 ID / 目标主机 */
+  keyword?: string;
+  /** 目标主机 IP（子串匹配） */
+  host?: string;
+  /** 创建时间下界（ISO 字符串） */
+  startDate?: string;
+  /** 创建时间上界（ISO 字符串） */
+  endDate?: string;
 }
 
 interface TestJobState {
   jobs: Job[];
   /** 服务端任务总数（分页时使用） */
   totalJobs: number;
+  /** 当前分类下的月度归档清单 */
+  archives: JobArchive[];
   isLoading: boolean;
 
   fetchJobs: (opts?: FetchJobsOptions) => Promise<void>;
@@ -327,6 +375,7 @@ interface TestJobState {
 export const useTestJobStore = create<TestJobState>((set, get) => ({
   jobs: [],
   totalJobs: 0,
+  archives: [],
   isLoading: false,
 
   fetchJobs: async (opts = {}) => {
@@ -339,6 +388,11 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
       if (opts.limit !== undefined) params.set('limit', String(opts.limit));
       if (opts.offset !== undefined) params.set('offset', String(opts.offset));
       if (opts.category) params.set('category', opts.category);
+      if (opts.archive) params.set('archive', opts.archive);
+      if (opts.keyword) params.set('keyword', opts.keyword);
+      if (opts.host) params.set('host', opts.host);
+      if (opts.startDate) params.set('startDate', opts.startDate);
+      if (opts.endDate) params.set('endDate', opts.endDate);
       const query = params.toString();
       const res = await fetch(`/api/test/jobs${query ? `?${query}` : ''}`);
       const data = await res.json();
@@ -347,6 +401,7 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
         set({
           jobs: data.jobs || [],
           totalJobs: typeof data.total === 'number' ? data.total : (data.jobs || []).length,
+          archives: Array.isArray(data.archives) ? data.archives : [],
         });
       }
     } catch (err) {

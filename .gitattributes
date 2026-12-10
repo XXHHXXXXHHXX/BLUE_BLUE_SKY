@@ -1,0 +1,5 @@
+# 统一换行：文本文件入库用 LF，避免 Windows 检出脚本后 Linux 执行报 $'\r'
+* text=auto eol=lf
+
+# Shell 脚本必须 LF（用例包 run.sh 会在远程 Linux 执行）
+*.sh text eol=lf

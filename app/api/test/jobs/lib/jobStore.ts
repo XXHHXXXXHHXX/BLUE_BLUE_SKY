@@ -34,6 +34,8 @@ export interface JobResult {
   iterationLabel?: string;
   /** 寻优轮次来源：default=默认值基准，random=冷启动采样，model=模型建议 */
   source?: 'default' | 'random' | 'model';
+  /** 组合目标明细：目标项显示名 → 原始值（监控均值/用例分数），用于展示与复算 */
+  objectiveValues?: Record<string, number>;
   monitorResults?: Record<string, {
     commandId: string;
     commandName: string;
@@ -225,6 +227,34 @@ export interface OptimizationJobConfig {
   scoreName?: string;
   /** 评估失败（脚本退出码非 0 或分数 <= 0）时的处理：skip=跳过该点，abort=中止任务 */
   onInvalid?: 'skip' | 'abort';
+  /**
+   * 优化目标组合：把用例分数与监控均值组合成单一优化目标。
+   * - mode='score'（默认）：只用用例包返回的分数
+   * - mode='weighted'：各目标项加权求和（监控均值 + 用例分数）
+   * 目标值统一按「越大越好」处理，direction='min' 的项取负号后再参与加权。
+   */
+  objective?: OptimizationObjective;
+}
+
+/** 优化目标中的一项：用例分数或某条监控命令的均值 */
+export interface OptimizationObjectiveTerm {
+  /** 来源：score=用例包分数；monitor=监控命令均值 */
+  source: 'score' | 'monitor';
+  /** source='monitor' 时的监控结果 key（commandId 或 commandId__col__i / __serial__metric） */
+  monitorKey?: string;
+  /** 显示名 */
+  label: string;
+  /** 权重（加权求和时使用） */
+  weight: number;
+  /** 优化方向：max=越大越好，min=越小越好 */
+  direction: 'max' | 'min';
+  /** 量纲缩放除数（默认 1）：让分数与监控值落在同一数量级，如功耗设 100 */
+  scale?: number;
+}
+
+export interface OptimizationObjective {
+  mode: 'score' | 'weighted';
+  terms: OptimizationObjectiveTerm[];
 }
 
 /** 流水线阶段配置（复用 JobConfig 的大部分字段，去掉主机连接信息） */
@@ -648,6 +678,152 @@ export function getAllJobs(): Job[] {
   );
   console.log('[JobStore] getAllJobs:', all.length, 'jobs');
   return all;
+}
+
+// ==================== 按月度归档 + 全局筛选 ====================
+
+export type JobCategory = 'test' | 'optimize';
+
+export function isOptimizeKind(kind?: string): boolean {
+  return kind === 'optimization' || kind === 'factor-mining';
+}
+
+export function jobCategoryOf(job: Job): JobCategory {
+  return isOptimizeKind(job.config.kind) ? 'optimize' : 'test';
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** 归档键：按任务创建时间（本地时区）归入 YYYY-MM */
+export function archiveKeyOf(job: Job): string {
+  const d = new Date(job.createdAt);
+  if (Number.isNaN(d.getTime())) return 'unknown';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+
+/** 当前月份归档键；当月任务不归档，单独作为「当月」分类 */
+export function currentArchiveKey(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+
+export interface JobArchive {
+  /** 归档键：YYYY-MM；当月为 currentArchiveKey() */
+  key: string;
+  /** 展示名：当月显示「YYYY-MM（当月）」 */
+  label: string;
+  count: number;
+  /** 是否为当月 */
+  current: boolean;
+}
+
+export interface JobQueryOptions {
+  category?: JobCategory;
+  /** 归档范围：'current'=当月（默认），'all'=全部，'YYYY-MM'=指定月份 */
+  archive?: string;
+  /** 关键字：匹配任务名 / 任务 ID / 目标主机 */
+  keyword?: string;
+  /** 目标主机 IP（子串匹配） */
+  host?: string;
+  /** 创建时间下界（ISO 字符串或毫秒时间戳） */
+  startDate?: string;
+  /** 创建时间上界（ISO 字符串或毫秒时间戳） */
+  endDate?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface JobQueryResult {
+  jobs: Job[];
+  total: number;
+  offset: number;
+  limit: number;
+  archives: JobArchive[];
+}
+
+function toTimestamp(value?: string): number | undefined {
+  if (!value) return undefined;
+  const t = new Date(value).getTime();
+  return Number.isFinite(t) ? t : undefined;
+}
+
+/**
+ * 任务列表查询：分类 → 归档 → 关键字/IP/日期筛选 → 排序 → 分页。
+ *
+ * 归档用于把历史月份任务独立分类，避免任务总量膨胀后列表与搜索变慢；
+ * 筛选在归档范围内做全局匹配（不是只筛当前页），再按分页返回。
+ */
+export function queryJobs(options: JobQueryOptions = {}): JobQueryResult {
+  const current = currentArchiveKey();
+  const categoryJobs = Array.from(jobs.values()).filter(
+    (job) => !options.category || jobCategoryOf(job) === options.category,
+  );
+
+  // 归档清单：按月份倒序，统计各月任务数（不受筛选条件影响）
+  const counts = new Map<string, number>();
+  for (const job of categoryJobs) {
+    const key = archiveKeyOf(job);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const archives: JobArchive[] = Array.from(counts.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([key, count]) => ({
+      key,
+      label: key === current ? `${key}（当月）` : key,
+      count,
+      current: key === current,
+    }));
+
+  // 归档范围
+  const archive = options.archive || 'current';
+  let scoped = categoryJobs;
+  if (archive !== 'all') {
+    const target = archive === 'current' ? current : archive;
+    scoped = scoped.filter((job) => archiveKeyOf(job) === target);
+  }
+
+  // 关键字：任务名 / ID / 目标主机
+  const keyword = (options.keyword || '').trim().toLowerCase();
+  if (keyword) {
+    scoped = scoped.filter((job) =>
+      job.name.toLowerCase().includes(keyword)
+      || job.id.toLowerCase().includes(keyword)
+      || (job.config.host || '').toLowerCase().includes(keyword),
+    );
+  }
+
+  // 目标主机 IP
+  const host = (options.host || '').trim().toLowerCase();
+  if (host) {
+    scoped = scoped.filter((job) => (job.config.host || '').toLowerCase().includes(host));
+  }
+
+  // 创建时间范围
+  const startTs = toTimestamp(options.startDate);
+  const endTs = toTimestamp(options.endDate);
+  if (startTs !== undefined) {
+    scoped = scoped.filter((job) => new Date(job.createdAt).getTime() >= startTs);
+  }
+  if (endTs !== undefined) {
+    scoped = scoped.filter((job) => new Date(job.createdAt).getTime() <= endTs);
+  }
+
+  scoped.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  const total = scoped.length;
+  const offset = Number.isFinite(options.offset) && (options.offset as number) > 0
+    ? Math.floor(options.offset as number)
+    : 0;
+  const limit = Number.isFinite(options.limit) && (options.limit as number) > 0
+    ? Math.floor(options.limit as number)
+    : undefined;
+  const pageJobs = limit !== undefined
+    ? scoped.slice(offset, offset + limit)
+    : scoped.slice(offset);
+
+  return { jobs: pageJobs, total, offset, limit: limit ?? total, archives };
 }
 
 export function getJob(id: string): Job | undefined {

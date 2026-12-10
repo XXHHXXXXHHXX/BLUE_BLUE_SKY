@@ -8,6 +8,7 @@
  */
 import { NodeSSH } from 'node-ssh';
 import fs from 'fs';
+import path from 'path';
 import {
   getJob,
   updateJob,
@@ -22,8 +23,10 @@ import {
   type OptimizationJobConfig,
 } from './jobStore';
 import { parseScoreFromOutput } from '../../../../../src/utils/scoreParsing';
+import { computeObjective, breakdownToValues } from '../../../../../src/utils/optimizationObjective';
 import { resolvePackage } from '../../lib/packageStore';
 import { deployTestPackage } from '../../lib/deployPackage';
+import { MonitorCollector } from './monitorCollector';
 import {
   BayesianOptimizer,
   type ConstraintSpec,
@@ -286,6 +289,29 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         return;
       }
 
+      // ========== 启动监控命令（与用例测试页共用同一套配置与采集逻辑） ==========
+      const monitorCommands = (config.monitorCommands || []).filter((c) => c.enabled);
+      let monitor: MonitorCollector | null = null;
+      if (!adjustFailed && monitorCommands.length > 0) {
+        monitor = new MonitorCollector({
+          jobId,
+          host,
+          port: port || 22,
+          username,
+          password,
+          logDir: path.join(process.cwd(), '.data', 'logs', jobId, 'optimization', `iteration-${iteration}`),
+          suppressMonitorLogs: true,
+          onLog: (type, message) => addJobLog(jobId, type, message),
+        });
+        try {
+          await monitor.start(monitorCommands);
+          addJobLog(jobId, 'info', `已启动 ${monitorCommands.length} 条监控命令`);
+        } catch (err) {
+          addJobLog(jobId, 'warning', `监控启动失败: ${err instanceof Error ? err.message : String(err)}`);
+          monitor = null;
+        }
+      }
+
       // ========== 执行 run.sh ==========
       let roundOutput = '';
       let exitCode = 0;
@@ -320,12 +346,34 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           exitCode = result.code ?? 0;
         } catch (err) {
           if (isAborted()) {
+            if (monitor) { await monitor.abort().catch(() => { /* ignore */ }); monitor = null; }
             addJobLog(jobId, 'info', '寻优已中止');
             updateJob(jobId, { status: 'aborted' });
             return;
           }
           adjustFailed = err instanceof Error ? err.message : String(err);
           exitCode = -1;
+        }
+      }
+
+      // ========== 停止监控并汇总采样 ==========
+      let monitorResults: JobResult['monitorResults'];
+      const monitorAverages: Record<string, number> = {};
+      if (monitor) {
+        try {
+          const collected = await monitor.stop();
+          monitorResults = collected;
+          for (const [key, val] of Object.entries(collected)) {
+            monitorAverages[key] = val.averageValue;
+          }
+          const summary = Object.values(collected)
+            .map((v) => `${v.commandName}=${v.averageValue.toFixed(3)}`)
+            .join(', ');
+          if (summary) addJobLog(jobId, 'info', `监控均值: ${summary}`);
+        } catch (err) {
+          addJobLog(jobId, 'warning', `监控汇总失败: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          monitor = null;
         }
       }
 
@@ -338,19 +386,29 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         if (Object.keys(parsed.scores).length > 0) scores = parsed.scores;
       }
 
-      const invalid = !!adjustFailed || exitCode !== 0 || !(score > 0);
+      // ========== 组合优化目标（分数 + 监控均值 → 单一标量） ==========
+      // 优化器只最大化一个标量；objective 未配置时等价于纯分数模式。
+      const objective = computeObjective({ score, monitorAverages }, opt.objective);
+      const objectiveValue = objective ? objective.value : 0;
+      const objectiveValues = objective ? breakdownToValues(objective.breakdown) : undefined;
+
+      // 组合目标可能为负（例如纯最小化功耗），因此有效性只看「是否算出了目标值」；
+      // 纯分数模式下 computeObjective 已要求 score > 0。
+      const invalid = !!adjustFailed || exitCode !== 0 || !objective;
 
       const resultItem: JobResult = {
         iteration,
         // 寻优只有 score 语义，power 是兼容字段，不再用首个参数值伪造
         power: 0,
-        score: invalid ? 0 : score,
+        score: invalid ? 0 : objectiveValue,
         ...(scores ? { scores } : {}),
+        ...(objectiveValues ? { objectiveValues } : {}),
+        ...(monitorResults ? { monitorResults } : {}),
         status: invalid ? 'error' : 'success',
         iterationValues: Object.fromEntries(params.map((p) => [p.key, String(suggestion.values[p.key])])),
         iterationLabel,
         source: suggestion.source,
-        message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 分数无效`) : undefined,
+        message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 目标值无效`) : undefined,
         timestamp: new Date().toISOString(),
         stageId: 'optimization',
         stageName: '贝叶斯寻优',
@@ -371,8 +429,9 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         continue;
       }
 
-      optimizer.observe(suggestion, score);
-      addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - Score: ${score}`);
+      // 优化器学习的是组合目标值（纯分数模式下即 score 本身）
+      optimizer.observe(suggestion, objectiveValue);
+      addJobLog(jobId, 'iteration_end', `第 ${iteration} 轮完成 - 目标值: ${objectiveValue}`);
     }
 
     const best = optimizer.best();
@@ -380,7 +439,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       jobId,
       'complete',
       best
-        ? `寻优完成，最优分数 ${best.score}（第 ${best.iteration} 轮）`
+        ? `寻优完成，最优目标值 ${best.score}（第 ${best.iteration} 轮）`
         : '寻优完成',
     );
     updateJob(jobId, { status: 'completed' });

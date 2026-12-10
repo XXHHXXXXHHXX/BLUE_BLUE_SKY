@@ -7,7 +7,7 @@
  * 因此从任务中心点进来也能看到完整寻优过程。
  */
 import React, { useMemo } from 'react';
-import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography } from 'antd';
+import { Card, Row, Col, Statistic, Progress, Tag, Table, Empty, Typography, Space } from 'antd';
 import {
   RiseOutlined,
   AimOutlined,
@@ -39,6 +39,7 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
       label: r.iterationLabel || params.map((p) => `${p.label}=${r.iterationValues?.[p.key] ?? '?'}`).join(', '),
       score: r.score,
       source: r.source ?? 'model',
+      objectiveValues: r.objectiveValues,
     })),
     [job.results, params],
   );
@@ -196,13 +197,25 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     key: p.key, label: p.label, def: p.default, best: bestSample.values[p.key] ?? p.default,
   })) : []), [bestSample, params]);
 
-  const sampleColumns: ColumnsType<{ iteration: number; score: number; source: string }> = [
+  const sampleColumns: ColumnsType<{ iteration: number; score: number; source: string; objectiveValues?: Record<string, number> }> = [
     { title: '#', dataIndex: 'iteration', width: 52, align: 'right' },
     {
       title: '来源', dataIndex: 'source', width: 92,
       render: (v: string) => (v === 'default' ? <Tag color="gold">默认值</Tag> : v === 'random' ? <Tag>随机</Tag> : <Tag color="blue">模型</Tag>),
     },
-    { title: '分数', dataIndex: 'score', width: 100, align: 'right', render: (v: number) => v.toFixed(1) },
+    { title: '目标值', dataIndex: 'score', width: 100, align: 'right', render: (v: number) => v.toFixed(2) },
+    {
+      title: '目标明细', key: 'objective', ellipsis: true,
+      render: (_: unknown, r) => {
+        const entries = Object.entries(r.objectiveValues || {});
+        if (entries.length === 0) return <Text type="secondary">-</Text>;
+        return (
+          <Space size={[4, 4]} wrap>
+            {entries.map(([k, v]) => <Tag key={k}>{k}: {Number(v).toFixed(2)}</Tag>)}
+          </Space>
+        );
+      },
+    },
   ];
 
   return (
@@ -282,7 +295,8 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
       </Row>
 
       <Card size="small" title={<><ExperimentOutlined /> 采样记录</>}>
-        <Table size="small" columns={sampleColumns} dataSource={samples.slice(-12).slice().reverse()}
+        <Table<{ iteration: number; score: number; source: string; objectiveValues?: Record<string, number> }>
+          size="small" columns={sampleColumns} dataSource={samples.slice(-12).slice().reverse()}
           rowKey="iteration" pagination={false} scroll={{ y: 220 }} locale={{ emptyText: '暂无采样记录' }} />
       </Card>
     </div>
