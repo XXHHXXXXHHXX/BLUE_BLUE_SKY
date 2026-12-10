@@ -33,6 +33,7 @@ import {
   Segmented,
   Input,
   Radio,
+  Checkbox,
   Popconfirm,
   message,
   Empty,
@@ -286,6 +287,8 @@ const BayesOptimizePanel: React.FC = () => {
         step: 1,
         default: def,
         candidates,
+        kind: p.kind,
+        splitBits: p.splitBits,
       };
     }
     return {
@@ -296,6 +299,8 @@ const BayesOptimizePanel: React.FC = () => {
       max: p.end,
       step: p.step,
       default: def,
+      kind: p.kind,
+      splitBits: p.splitBits,
     };
   });
 
@@ -937,6 +942,36 @@ const BayesOptimizePanel: React.FC = () => {
                                 <Radio value="range">范围模式</Radio>
                                 <Radio value="custom">自定义列表</Radio>
                               </Radio.Group>
+                            </Form.Item>
+                          </Col>
+                        </Row>
+                        <Row gutter={8}>
+                          <Col span={24}>
+                            <Form.Item style={{ marginBottom: 6 }}
+                              tooltip="默认按有序处理（档位有大小关系，内部归一化到 [0,1] 后用 Matérn 5/2 建模）。勾选后视为无序离散（如 1-bit 开关、轮询/旁路等模式选择，档位无大小关系）。">
+                              <Checkbox
+                                checked={param.kind === 'categorical'}
+                                disabled={!!view.running}
+                                onChange={(e) => updateParam(param.id, { kind: e.target.checked ? 'categorical' : 'ordinal' })}>
+                                无序离散（多档无大小关系，如开关/模式选择）
+                              </Checkbox>
+                              {param.kind === 'categorical' && (
+                                <div style={{ marginTop: 6 }}>
+                                  <Radio.Group
+                                    size="small"
+                                    value={param.splitBits ? 'split' : 'single'}
+                                    disabled={!!view.running}
+                                    onChange={(e) => updateParam(param.id, { splitBits: e.target.value === 'split' })}>
+                                    <Radio value="single">不拆（整列作为一个类别维度）</Radio>
+                                    <Radio value="split">拆成单 bit 搜索</Radio>
+                                  </Radio.Group>
+                                  <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>
+                                    {param.splitBits
+                                      ? '按位拆分：适合各 bit 物理语义独立的位标志参数。'
+                                      : '不拆：用相等核建模，适合 00/01/10/11 这类整体枚举，避免虚假的按位共性。'}
+                                  </div>
+                                </div>
+                              )}
                             </Form.Item>
                           </Col>
                         </Row>

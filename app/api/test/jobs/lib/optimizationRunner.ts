@@ -38,6 +38,7 @@ import {
   computeParetoFront,
   type MultiSamplePoint,
 } from '../../../../../src/utils/multiObjective';
+import { buildParamEncoding } from '../../../../../src/utils/paramEncoding';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -65,19 +66,28 @@ export function paramPlaceholder(key: string): string {
   return key.replace(/[^A-Za-z0-9_]/g, '_');
 }
 
-/** 从已有结果恢复优化器状态（断点续跑） */
-function restoreSamples(job: { results: JobResult[] }, opt: OptimizationJobConfig): SamplePoint[] {
+/** 从已有结果恢复优化器状态（断点续跑）
+ * 结果里存的是原始参数值，恢复进优化器需先编码成展开空间（无序离散→单 bit）。
+ */
+function restoreSamples(
+  job: { results: JobResult[] },
+  opt: OptimizationJobConfig,
+  encode: (v: Record<string, number>) => Record<string, number>,
+  expandedKeys: string[],
+): SamplePoint[] {
   const samples: SamplePoint[] = [];
   for (const r of job.results) {
     if (r.status !== 'success') continue;
-    const values: Record<string, number> = {};
+    const orig: Record<string, number> = {};
     for (const p of opt.params) {
       const raw = r.iterationValues?.[p.key];
       const num = raw === undefined ? NaN : Number(raw);
       if (!Number.isFinite(num)) continue;
-      values[p.key] = num;
+      orig[p.key] = num;
     }
-    if (Object.keys(values).length !== opt.params.length) continue;
+    if (Object.keys(orig).length !== opt.params.length) continue;
+    const values = encode(orig);
+    if (Object.keys(values).length !== expandedKeys.length) continue;
     samples.push({
       iteration: r.iteration,
       values,
@@ -94,17 +104,21 @@ function restoreMultiSamples(
   job: { results: JobResult[] },
   termKeys: string[],
   opt: OptimizationJobConfig,
+  encode: (v: Record<string, number>) => Record<string, number>,
+  expandedKeys: string[],
 ): MultiSamplePoint[] {
   const samples: MultiSamplePoint[] = [];
   for (const r of job.results) {
     if (r.status !== 'success' || !r.objectiveValues) continue;
-    const values: Record<string, number> = {};
+    const orig: Record<string, number> = {};
     for (const p of opt.params) {
       const num = Number(r.iterationValues?.[p.key]);
       if (!Number.isFinite(num)) continue;
-      values[p.key] = num;
+      orig[p.key] = num;
     }
-    if (Object.keys(values).length !== opt.params.length) continue;
+    if (Object.keys(orig).length !== opt.params.length) continue;
+    const values = encode(orig);
+    if (Object.keys(values).length !== expandedKeys.length) continue;
     const objectives: Record<string, number> = {};
     for (const key of termKeys) {
       const v = r.objectiveValues[key];
@@ -230,7 +244,8 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
     updateJob(jobId, { config: { ...(getJob(jobId)?.config || config), activeScriptDir: scriptDir } });
 
     // ========== 初始化优化器 ==========
-    const params: ParamSpec[] = opt.params.map((p) => ({
+    // 原始参数（run.sh 位置参数 / 占位符 / 展示 / 落库都用原始键）
+    const origParams: ParamSpec[] = opt.params.map((p) => ({
       key: p.key,
       label: p.label,
       group: p.group,
@@ -240,7 +255,12 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       default: p.default,
       unit: p.unit,
       candidates: p.candidates,
+      kind: p.kind,
+      splitBits: p.splitBits,
     }));
+    // 编码层：无序离散参数按 splitBits 决定「拆单 bit」或「整列一个类别维度」，优化器在展开空间搜索
+    const encoding = buildParamEncoding(origParams);
+    const params = encoding.expanded;
     const constraints: ConstraintSpec[] = opt.constraints || [];
 
     // 单目标 / 多目标两种算法：统一到同一套「建议→下发→跑→回填」循环
@@ -278,22 +298,23 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       );
     }
 
+    const expandedKeys = params.map((p) => p.key);
     if (singleOpt) {
-      const existing = restoreSamples(getJob(jobId) || job, opt);
+      const existing = restoreSamples(getJob(jobId) || job, opt, encoding.encode, expandedKeys);
       if (existing.length > 0) {
         singleOpt.restore(existing);
         addJobLog(jobId, 'info', `从已有 ${existing.length} 轮结果恢复寻优`);
       }
     } else if (multiOpt) {
       // 多目标：从已有结果的 objectiveValues 恢复（score 字段为 0，不能走 restoreSamples）
-      const restored = restoreMultiSamples(getJob(jobId) || job, multiTerms.map((t) => t.key), opt);
+      const restored = restoreMultiSamples(getJob(jobId) || job, multiTerms.map((t) => t.key), opt, encoding.encode, expandedKeys);
       if (restored.length > 0) {
         multiOpt.restore(restored);
         addJobLog(jobId, 'info', `从已有 ${restored.length} 轮结果恢复多目标寻优`);
       }
     }
 
-    const placeholderOf = new Map(params.map((p) => [p.key, paramPlaceholder(p.key)]));
+    const placeholderOf = new Map(origParams.map((p) => [p.key, paramPlaceholder(p.key)]));
     const totalIterations = isMulti ? (opt.multi?.maxIterations ?? opt.bayes.maxIterations) : opt.bayes.maxIterations;
 
     const activeOpt = isMulti ? multiOpt! : singleOpt!;
@@ -308,7 +329,9 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       if (!suggestion) break;
 
       const iteration = activeOpt.currentIteration;
-      const iterationLabel = params.map((p) => `${p.label}=${suggestion.values[p.key]}`).join(', ');
+      // 展开空间（含单 bit 维度）→ 原始参数值（还原为可写入的整数档位）
+      const origValues = encoding.decode(suggestion.values);
+      const iterationLabel = origParams.map((p) => `${p.label}=${origValues[p.key]}`).join(', ');
       updateJob(jobId, {
         progress: { currentIteration: iteration, totalIterations, currentLabel: iterationLabel },
       });
@@ -342,9 +365,9 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           // 占位符支持三种写法：{{参数标识}}、{{安全化标识}}、{{参数名称}}
           // 与用例测试页一致，每个参数用自己的调整命令，命令里用 {{参数名}} 引用
           let cmd = adjCmd.command;
-          for (const p of params) {
+          for (const p of origParams) {
             const ph = placeholderOf.get(p.key)!;
-            const value = String(suggestion.values[p.key]);
+            const value = String(origValues[p.key]);
             cmd = cmd
               .replaceAll(`{{${p.key}}}`, value)
               .replaceAll(`{{${ph}}}`, value)
@@ -397,12 +420,13 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       let roundOutput = '';
       let exitCode = 0;
       if (!adjustFailed) {
-        const positionalArgs = params.map((p) => String(suggestion.values[p.key])).join(' ');
+        // run.sh 只接收原始参数（无序离散已还原为原始档位值，不是单 bit）
+        const positionalArgs = origParams.map((p) => String(origValues[p.key])).join(' ');
         const envExports = [
           `BLUE_SKY_ITERATION=${shellQuote(String(iteration))}`,
           `BLUE_SKY_HOST=${shellQuote(host)}`,
           `BLUE_SKY_PORT=${shellQuote(String(port ?? 22))}`,
-          ...params.map((p) => `${placeholderOf.get(p.key)}=${shellQuote(String(suggestion.values[p.key]))}`),
+          ...origParams.map((p) => `${placeholderOf.get(p.key)}=${shellQuote(String(origValues[p.key]))}`),
           ...(config.envVars || []).map((e) => `${e.key}=${shellQuote(e.value)}`),
         ].map((e) => `export ${e}`).join(' && ');
 
@@ -504,7 +528,8 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         ...(objectiveValues ? { objectiveValues } : {}),
         ...(monitorResults ? { monitorResults } : {}),
         status: invalid ? 'error' : 'success',
-        iterationValues: Object.fromEntries(params.map((p) => [p.key, String(suggestion.values[p.key])])),
+        // 落库用原始参数值（无序离散还原为原始档位，展示时仍是 1 个参数）
+        iterationValues: Object.fromEntries(origParams.map((p) => [p.key, String(origValues[p.key])])),
         iterationLabel,
         source: suggestion.source,
         message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 目标值无效`) : undefined,

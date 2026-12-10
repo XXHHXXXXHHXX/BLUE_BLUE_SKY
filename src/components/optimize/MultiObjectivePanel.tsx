@@ -12,7 +12,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Card, Form, Select, InputNumber, Slider, Button, Tag, Space, Statistic, Row, Col,
-  Table, Alert, Typography, Input, Radio, Popconfirm, message, Empty,
+  Table, Alert, Typography, Input, Radio, Checkbox, Popconfirm, message, Empty,
 } from 'antd';
 import {
   PlayCircleOutlined, StopOutlined, PlusOutlined, MinusCircleOutlined,
@@ -199,9 +199,9 @@ const MultiObjectivePanel: React.FC = () => {
       const candidates = candidatesOf(p);
       const lo = candidates.length > 0 ? candidates[0] : 0;
       const hi = candidates.length > 0 ? candidates[candidates.length - 1] : 0;
-      return { key: p.id, label: p.name, group: 'hardware' as const, min: lo, max: hi, step: 1, default: def, candidates };
+      return { key: p.id, label: p.name, group: 'hardware' as const, min: lo, max: hi, step: 1, default: def, candidates, kind: p.kind, splitBits: p.splitBits };
     }
-    return { key: p.id, label: p.name, group: 'hardware' as const, min: p.start, max: p.end, step: p.step, default: def };
+    return { key: p.id, label: p.name, group: 'hardware' as const, min: p.start, max: p.end, step: p.step, default: def, kind: p.kind, splitBits: p.splitBits };
   });
   const builtParams = useMemo(buildParams, [iterationParams, defaults]);
 
@@ -634,6 +634,28 @@ const MultiObjectivePanel: React.FC = () => {
                             <Radio value="range">范围模式</Radio>
                             <Radio value="custom">自定义列表</Radio>
                           </Radio.Group>
+                        </Form.Item>
+                        <Form.Item style={{ marginBottom: 6 }}
+                          tooltip="默认按有序处理（档位有大小关系，内部归一化到 [0,1] 后用 Matérn 5/2 建模）。勾选后视为无序离散（开关/模式选择，档位无大小关系）。">
+                          <Checkbox checked={param.kind === 'categorical'}
+                            onChange={(e) => updateParam(param.id, { kind: e.target.checked ? 'categorical' : 'ordinal' })}>
+                            无序离散（多档无大小关系，如开关/模式选择）
+                          </Checkbox>
+                          {param.kind === 'categorical' && (
+                            <div style={{ marginTop: 6 }}>
+                              <Radio.Group size="small"
+                                value={param.splitBits ? 'split' : 'single'}
+                                onChange={(e) => updateParam(param.id, { splitBits: e.target.value === 'split' })}>
+                                <Radio value="single">不拆（整列作为一个类别维度）</Radio>
+                                <Radio value="split">拆成单 bit 搜索</Radio>
+                              </Radio.Group>
+                              <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>
+                                {param.splitBits
+                                  ? '按位拆分：适合各 bit 物理语义独立的位标志参数。'
+                                  : '不拆：用相等核建模，适合 00/01/10/11 这类整体枚举，避免虚假的按位共性。'}
+                              </div>
+                            </div>
+                          )}
                         </Form.Item>
                         {param.mode === 'range' ? (
                           <Row gutter={8}>

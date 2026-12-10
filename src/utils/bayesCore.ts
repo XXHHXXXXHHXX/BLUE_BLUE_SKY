@@ -14,6 +14,14 @@
 
 export type ParamGroup = 'hardware' | 'software';
 
+/** 参数维度类型（决定混合核如何建模该列）
+ * - continuous：连续量（频率、电压、功耗…）→ Matérn 5/2 核
+ * - ordinal：有序多档（0~7 级预取深度、队列大小…）→ 归一化后 Matérn 5/2
+ * - categorical：无序离散（1-bit 开关、轮询/旁路/直通等模式）→ 类别核（相等判等）
+ * 未指定时按 continuous 处理（向后兼容）。
+ */
+export type ParamKind = 'continuous' | 'ordinal' | 'categorical';
+
 export interface ParamSpec {
   key: string;
   label: string;
@@ -25,6 +33,10 @@ export interface ParamSpec {
   unit?: string;
   /** 自定义列表模式：只允许取这些值（非空时采样与建议只从候选里挑） */
   candidates?: number[];
+  /** 维度类型；默认 continuous（向后兼容旧数据） */
+  kind?: ParamKind;
+  /** 仅 kind='categorical' 有效：true=拆成单 bit 维度搜索，false=整列作为 1 个类别维度 */
+  splitBits?: boolean;
 }
 
 export interface ConstraintSpec {
@@ -312,13 +324,17 @@ export function repairConstraints(
  */
 /** GP 核函数类型
  * - rbf：RBF 核（默认，等价于旧行为）
- * - matern52：Matérn 5/2 核（对离散/1-bit 变量的耦合更敏感）
- * - categorical：分类核，按汉明距离（1-bit 汉明距离 / 维度数）建模
+ * - matern52：Matérn 5/2 核
+ * - categorical：纯类别核，按「是否相等」建距离
+ * - mixed：按维度类型逐列组合（离散列用类别核，连续/有序列用 Matérn 5/2），
+ *          整体协方差 = 各维度核的乘积（ARD 乘积核，等价 MixedSingleTaskGP）
  */
-export type GpKernelKind = 'rbf' | 'matern52' | 'categorical';
+export type GpKernelKind = 'rbf' | 'matern52' | 'categorical' | 'mixed';
 
 export interface GpOptions {
   kernel?: GpKernelKind;
+  /** mixed 模式下每列的维度类型；长度应与输入维度一致，缺省视为 continuous */
+  dimKinds?: ParamKind[];
 }
 
 export class GaussianProcess {
@@ -331,10 +347,15 @@ export class GaussianProcess {
   private jitter = 1e-6;
   private noiseStd: number;
   private kernelKind: GpKernelKind;
+  /** mixed 模式：每列是否类别型（true=类别核，false=Matérn 5/2） */
+  private catDims: boolean[] = [];
 
   constructor(noiseStd = 0, options: GpOptions = {}) {
     this.noiseStd = Math.max(0, noiseStd);
     this.kernelKind = options.kernel ?? 'rbf';
+    if (options.dimKinds) {
+      this.catDims = options.dimKinds.map((k) => k === 'categorical');
+    }
   }
 
   fit(X: number[][], y: number[]): void {
@@ -384,19 +405,51 @@ export class GaussianProcess {
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
   }
 
+  /** Matérn 5/2 一维核（距离为标量差） */
+  private matern52_1d(diff: number): number {
+    const s = (Math.sqrt(5) * Math.abs(diff)) / this.lengthscale;
+    return (1 + s + (s * s) / 3) * Math.exp(-s);
+  }
+
+  /** 类别核（一维）：相等=1，不等=exp(-1/(2ls²))，即用「相等与否」作为距离 */
+  private categorical_1d(diff: number): number {
+    // 归一化空间里不同档位差 > 一个小阈值即视为「不同类别」
+    const different = Math.abs(diff) > 0.5; // 1-bit 场景；多档时调用方已用相等判等
+    return different ? Math.exp(-1 / (2 * this.lengthscale * this.lengthscale)) : 1;
+  }
+
   private kernel(a: number[], b: number[]): number {
     const ls = this.lengthscale;
-    if (this.kernelKind === 'categorical') {
-      // 分类核：汉明距离（1-bit 变量按是否相等计距）→ 归一化后 RBF 形式
-      let ham = 0;
-      for (let i = 0; i < a.length; i += 1) {
-        if (Math.abs(a[i] - b[i]) > 0.5) ham += 1; // 归一化空间里 0/1 以 0.5 为界
+    const d = a.length;
+
+    if (this.kernelKind === 'mixed') {
+      // 混合核：逐维乘积。类别维用相等判等（无序档位按是否同档），
+      // 连续/有序维用 Matérn 5/2。等价 BoTorch MixedSingleTaskGP 的乘积核。
+      let prod = 1;
+      for (let i = 0; i < d; i += 1) {
+        if (this.catDims[i]) {
+          // 类别维：在归一化输入下，只有「完全同一个档位」才判为相等
+          const same = Math.abs(a[i] - b[i]) < 1e-9;
+          if (!same) prod *= Math.exp(-1 / (2 * ls * ls));
+        } else {
+          prod *= this.matern52_1d(a[i] - b[i]);
+        }
       }
-      const d = a.length > 0 ? ham / a.length : 0;
-      return Math.exp(-(d * d) / (2 * ls * ls));
+      return prod;
     }
+
+    if (this.kernelKind === 'categorical') {
+      // 纯类别核：汉明距离（按是否相等计距，支持多档）
+      let ham = 0;
+      for (let i = 0; i < d; i += 1) {
+        if (Math.abs(a[i] - b[i]) > 1e-9) ham += 1;
+      }
+      const frac = d > 0 ? ham / d : 0;
+      return Math.exp(-(frac * frac) / (2 * ls * ls));
+    }
+
     let d2 = 0;
-    for (let i = 0; i < a.length; i += 1) {
+    for (let i = 0; i < d; i += 1) {
       const diff = a[i] - b[i];
       d2 += diff * diff;
     }
@@ -792,8 +845,23 @@ class ForestModel implements SurrogateModel {
   }
 }
 
-/** 按种类创建代理模型 */
-function createSurrogate(kind: SurrogateKind | undefined, seed: number, noiseStd: number): SurrogateModel {
+/** 按种类创建代理模型
+ *
+ * GP / TuRBO 默认使用混合核（mixed）：按参数类型逐维组合——
+ * 离散（categorical）列用类别核，连续/有序列用 Matérn 5/2，等价 MixedSingleTaskGP。
+ * 若所有参数都是连续（或未标注类型），catDims 全 false，mixed 退化为纯 Matérn 5/2。
+ */
+function createSurrogate(
+  kind: SurrogateKind | undefined,
+  seed: number,
+  noiseStd: number,
+  params: ParamSpec[],
+): SurrogateModel {
+  // 维度类型：未标注默认 continuous；离散参数若是 1-bit 或自定义列表，用户可显式标 categorical
+  const dimKinds: ParamKind[] = params.map((p) => p.kind ?? 'continuous');
+  const hasCategorical = dimKinds.some((k) => k === 'categorical');
+  const mixedKernel: GpKernelKind = hasCategorical ? 'mixed' : 'matern52';
+
   switch (kind) {
     case 'saasbo':
       return new SubspaceModel(noiseStd);
@@ -810,7 +878,7 @@ function createSurrogate(kind: SurrogateKind | undefined, seed: number, noiseStd
     case 'turbo':
     case 'gp':
     default:
-      return new GaussianProcess(noiseStd);
+      return new GaussianProcess(noiseStd, { kernel: mixedKernel, dimKinds });
   }
 }
 
@@ -857,7 +925,7 @@ export class BayesianOptimizer {
     // 冷启动随机流与主随机流分开，避免相互消耗影响复现
     this.initRng = makeRng((config.seed ^ 0x5bd1e995) >>> 0);
     // noise 为「分数标准差的比例」：0.01 表示抖动约为分数标准差的 1%
-    this.surrogate = createSurrogate(config.surrogate, config.seed, config.noise ?? 0);
+    this.surrogate = createSurrogate(config.surrogate, config.seed, config.noise ?? 0, params);
     const tr = config.trustRegion || {};
     this.trInitRadius = tr.initRadius ?? 0.3;
     this.trMinRadius = tr.minRadius ?? 0.02;

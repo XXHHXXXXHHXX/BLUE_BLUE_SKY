@@ -193,6 +193,10 @@ export interface OptimizationJobConfig {
     unit?: string;
     /** 自定义列表模式：只允许取这些值 */
     candidates?: number[];
+    /** 维度类型：continuous（默认）/ ordinal 有序 / categorical 无序离散 */
+    kind?: 'continuous' | 'ordinal' | 'categorical';
+    /** 仅 categorical：true=拆成单 bit 维度搜索，false=整列作为一个类别维度 */
+    splitBits?: boolean;
   }>;
   constraints: Array<{ id: string; left: string; right: string; label: string }>;
   bayes: {

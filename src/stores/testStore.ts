@@ -21,6 +21,10 @@ export interface IterationParameter {
   end: number;
   step: number;
   values: string[];
+  /** 维度类型（仅寻优用）：continuous 连续 / ordinal 有序档位 / categorical 无序离散；不填按 continuous */
+  kind?: 'continuous' | 'ordinal' | 'categorical';
+  /** 仅 categorical：true=拆成单 bit 维度搜索，false=整列作为一个类别维度 */
+  splitBits?: boolean;
 }
 
 /** 调整命令 */

@@ -225,10 +225,14 @@ export class MultiObjectiveOptimizer {
   }
 
   private resetGps(): void {
-    const discrete = this.params.every((p) => (p.step ?? 1) >= 1);
+    // 每个目标一个 GP（ModelListGP），共用同一套维度类型：混合核
+    // 离散列 → 类别核，连续/有序列 → Matérn 5/2。未标注 categorical 时退化为纯 Matérn 5/2。
+    const dimKinds = this.params.map((p) => p.kind ?? 'continuous');
+    const hasCat = this.config.categoricalKernel !== false && dimKinds.some((k) => k === 'categorical');
+    const kernel = hasCat ? 'mixed' : 'matern52';
     this.gps = this.terms.map(() => new GaussianProcess(
       this.config.noise ?? 0,
-      { kernel: this.config.categoricalKernel && discrete ? 'categorical' : 'matern52' },
+      { kernel, dimKinds },
     ));
   }
 
