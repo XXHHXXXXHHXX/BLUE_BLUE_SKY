@@ -986,7 +986,7 @@ export class BayesianOptimizer {
 
     const repaired = repairConstraints(values, this.params, this.constraints);
     if (source === 'model') {
-      const norm = this.params.map((p) => normalize(p, repaired.values[p.key]));
+      const norm = this.toModel(this.params.map((p) => normalize(p, repaired.values[p.key])));
       const pred = this.surrogate.predict(norm);
       predictedMean = pred.mu;
       predictedStd = pred.sigma;
@@ -1086,8 +1086,27 @@ export class BayesianOptimizer {
     this.trBestScore = samples.reduce((m, s) => Math.max(m, s.score), -Infinity);
   }
 
+  /** 单位坐标 → 代理模型输入。
+   * 无序离散（不拆 bit）列保持原始整数档位索引，不做 [0,1] 归一化：
+   * 类别核只按「是否同一档」建协方差，归一化无收益，且换成距离/阈值判等时会误判。
+   * 其余（有序/连续、拆出的单 bit 列）保持单位坐标（与 normalize 后的取值等价）。
+   */
+  private toModel(x: number[]): number[] {
+    return x.map((u, d) => {
+      const p = this.params[d];
+      if (!p) return u;
+      if (p.kind === 'categorical') {
+        const { lo, hi } = effectiveRange(p);
+        return quantize(p, lo + u * (hi - lo));
+      }
+      return u;
+    });
+  }
+
   private fitModel(): void {
-    const X = this.sampleList.map((s) => this.params.map((p) => normalize(p, s.values[p.key])));
+    const X = this.sampleList.map((s) => this.toModel(
+      this.params.map((p) => normalize(p, s.values[p.key])),
+    ));
     const y = this.sampleList.map((s) => s.score);
     this.surrogate.fit(X, y);
   }
@@ -1133,7 +1152,7 @@ export class BayesianOptimizer {
       });
       if (seen.has(this.params.map((p) => values[p.key]).join(','))) continue;
 
-      const pred = this.surrogate.predict(candidates[i]);
+      const pred = this.surrogate.predict(this.toModel(candidates[i]));
       const acq = this.acquisitionValue(pred.mu, pred.sigma);
       if (acq > bestAcq) {
         bestAcq = acq;
@@ -1144,7 +1163,7 @@ export class BayesianOptimizer {
 
     if (bestIdx < 0) {
       const values = this.initSample();
-      const norm = this.params.map((p) => normalize(p, values[p.key]));
+      const norm = this.toModel(this.params.map((p) => normalize(p, values[p.key])));
       const pred = this.surrogate.predict(norm);
       return { values, mu: pred.mu, sigma: pred.sigma };
     }

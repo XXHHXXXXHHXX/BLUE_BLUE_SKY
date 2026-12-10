@@ -383,7 +383,9 @@ export class MultiObjectiveOptimizer {
   }
 
   private fitModels(): void {
-    const X = this.samples.map((s) => this.params.map((p) => this.normalizeParam(p, s.values[p.key])));
+    const X = this.samples.map((s) => this.toModel(
+      this.params.map((p) => this.normalizeParam(p, s.values[p.key])),
+    ));
     this.terms.forEach((t, m) => {
       const y = this.samples.map((s) => s.objectives[t.key] ?? 0);
       this.gps[m].fit(X, y);
@@ -394,6 +396,20 @@ export class MultiObjectiveOptimizer {
     const lo = p.candidates && p.candidates.length > 0 ? Math.min(...p.candidates) : p.min;
     const hi = p.candidates && p.candidates.length > 0 ? Math.max(...p.candidates) : p.max;
     return hi === lo ? 0 : (v - lo) / (hi - lo);
+  }
+
+  /** 单位坐标 → GP 输入。
+   * 无序离散（不拆 bit）列保持原始整数档位索引，不做 [0,1] 归一化：
+   * 类别核只按「是否同一档」建协方差，归一化无收益且距离/阈值判等会误判。
+   * 其余列保持单位坐标。
+   */
+  private toModel(x: number[]): number[] {
+    return x.map((u, d) => {
+      const p = this.params[d];
+      if (!p) return u;
+      if (p.kind === 'categorical') return this.fromUnit(p, u);
+      return u;
+    });
   }
 
   /** 对候选点计算 qLogNEHVI 分值 */
@@ -412,7 +428,7 @@ export class MultiObjectiveOptimizer {
     const mu: number[] = [];
     const sigma: number[] = [];
     this.terms.forEach((_, m) => {
-      const pred = this.gps[m].predict(candNorm);
+      const pred = this.gps[m].predict(this.toModel(candNorm));
       mu.push(pred.mu);
       sigma.push(pred.sigma);
     });
@@ -488,7 +504,7 @@ export class MultiObjectiveOptimizer {
       if (qi === 0) chosenValues = values;
       // 用该点的后验均值加入幻想集（近似已评估）
       const fantPt = this.terms.map((t, m) => {
-        const pred = this.gps[m].predict(candNorms[bestIdx]);
+        const pred = this.gps[m].predict(this.toModel(candNorms[bestIdx]));
         return 1 - this.normalizeObj(t, pred.mu);
       });
       fantasized.push(fantPt);
