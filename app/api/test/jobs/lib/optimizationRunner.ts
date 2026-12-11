@@ -349,31 +349,88 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       }
 
       // ========== 执行调整命令（下发参数） ==========
+      // 复用连接：同一条主机上的多条调整命令共用一次 SSH 连接；主连接已建立，直接复用它，
+      // 避免每条命令都新建/握手一次（7 条命令原本要 ~40s，实测占了整轮耗时的 1/3）。
       let adjustFailed: string | null = null;
-      for (const adjCmd of config.adjustmentCommands || []) {
-        if (isAborted()) break;
-        const adjSsh = new NodeSSH();
-        try {
-          const target = adjCmd.target === 'bmc' && adjCmd.bmcConfig ? adjCmd.bmcConfig : null;
-          await withTimeout(adjSsh.connect({
-            host: target ? target.host : host,
-            port: (target ? target.port : port) || 22,
-            username: target ? target.username : username,
-            password: target ? target.password : password,
-            readyTimeout: 30000,
-          }), 45000, `调整命令 [${adjCmd.name}] SSH 连接`);
+      const bmcSshCache = new Map<string, NodeSSH>();
+      // 同一主机的多条调整命令合并成一次 exec，把多条命令的往返压成一次。
+      // 命令本身已带 `|| true`，用换行拼接顺序执行，单条失败不影响其它参数下发。
+      const hostCommands = (config.adjustmentCommands || []).filter((c) => c.target !== 'bmc');
+      const bmcCommands = (config.adjustmentCommands || []).filter((c) => c.target === 'bmc');
 
-          // 占位符支持三种写法：{{参数标识}}、{{安全化标识}}、{{参数名称}}
-          // 与用例测试页一致，每个参数用自己的调整命令，命令里用 {{参数名}} 引用
-          let cmd = adjCmd.command;
-          for (const p of origParams) {
-            const ph = placeholderOf.get(p.key)!;
-            const value = String(origValues[p.key]);
-            cmd = cmd
-              .replaceAll(`{{${p.key}}}`, value)
-              .replaceAll(`{{${ph}}}`, value)
-              .replaceAll(`{{${p.label}}}`, value);
+      const fillCmd = (template: string) => {
+        let cmd = template;
+        for (const p of origParams) {
+          const ph = placeholderOf.get(p.key)!;
+          const value = String(origValues[p.key]);
+          cmd = cmd
+            .replaceAll(`{{${p.key}}}`, value)
+            .replaceAll(`{{${ph}}}`, value)
+            .replaceAll(`{{${p.label}}}`, value);
+        }
+        return cmd;
+      };
+
+      // 主机目标：整组命令一次 exec
+      if (hostCommands.length > 0 && !isAborted()) {
+        try {
+          if (!ssh.isConnected()) {
+            await withTimeout(ssh.connect({ host, port: port || 22, username, password, readyTimeout: 30000 }), 45000, '调整命令 SSH 连接');
           }
+          for (const c of hostCommands) addJobLog(jobId, 'info', `[${c.name}] ${fillCmd(c.command).substring(0, 120)}`);
+          // 每条命令包一层并打印退出码哨兵，批内逐条保留失败语义（与原逐条执行一致）
+          const batch = hostCommands
+            .map((c, i) => `( ${fillCmd(c.command)} )\necho "__ADJ_RC_${i}=$?"`)
+            .join('\n');
+          const res = await withTimeout(ssh.execCommand(batch), 120000, '调整命令批次');
+          const failedNames: string[] = [];
+          const visibleStdout = (res.stdout || '')
+            .split('\n')
+            .filter((line) => {
+              const m = line.match(/^__ADJ_RC_(\d+)=(\d+)$/);
+              if (!m) return true;
+              if (Number(m[2]) !== 0) failedNames.push(hostCommands[Number(m[1])]?.name || `#${m[1]}`);
+              return false;
+            })
+            .join('\n')
+            .trim();
+          if (visibleStdout) addJobLog(jobId, 'stdout', visibleStdout);
+          if (res.stderr?.trim()) addJobLog(jobId, 'stderr', res.stderr.trim());
+          if (failedNames.length > 0) {
+            adjustFailed = `调整命令失败: ${failedNames.join(', ')}`;
+            addJobLog(jobId, 'error', adjustFailed);
+          } else if (res.code !== 0) {
+            adjustFailed = `退出码 ${res.code}`;
+          }
+        } catch (err) {
+          adjustFailed = err instanceof Error ? err.message : String(err);
+          addJobLog(jobId, 'error', `调整命令批次失败: ${adjustFailed}`);
+        }
+      }
+
+      // BMC 目标：按 BMC 主机复用连接，逐条执行
+      for (const adjCmd of bmcCommands) {
+        if (isAborted()) break;
+        const target = adjCmd.bmcConfig;
+        if (!target) { adjustFailed = 'BMC 调整命令缺少配置'; break; }
+        let adjSsh: NodeSSH;
+        try {
+          const key = `${target.host}:${target.port || 22}:${target.username}`;
+          let cached = bmcSshCache.get(key);
+          if (!cached) {
+            cached = new NodeSSH();
+            await withTimeout(cached.connect({
+              host: target.host,
+              port: target.port || 22,
+              username: target.username,
+              password: target.password,
+              readyTimeout: 30000,
+            }), 45000, `调整命令 [${adjCmd.name}] SSH 连接`);
+            bmcSshCache.set(key, cached);
+          }
+          adjSsh = cached;
+
+          const cmd = fillCmd(adjCmd.command);
           addJobLog(jobId, 'info', `[${adjCmd.name}] ${cmd.substring(0, 120)}`);
           const res = await withTimeout(adjSsh.execCommand(cmd), 120000, `调整命令 [${adjCmd.name}]`);
           if (res.stdout?.trim()) addJobLog(jobId, 'stdout', `[${adjCmd.name}] ${res.stdout.trim()}`);
@@ -382,11 +439,10 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         } catch (err) {
           adjustFailed = err instanceof Error ? err.message : String(err);
           addJobLog(jobId, 'error', `调整命令 [${adjCmd.name}] 失败: ${adjustFailed}`);
-        } finally {
-          try { adjSsh.dispose(); } catch { /* ignore */ }
         }
         if (adjustFailed) break;
       }
+      for (const c of bmcSshCache.values()) { try { c.dispose(); } catch { /* ignore */ } }
 
       if (isAborted()) {
         addJobLog(jobId, 'info', '寻优已中止');

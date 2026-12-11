@@ -1325,10 +1325,15 @@ export class BayesianOptimizer {
     if (n === 0) return [];
     const d = this.params.length;
     if (d === 0) return [];
-    // 取分数最高的前 K 个样本作为起点
+    // 起点按「后验均值」而非原始分数排序：实测噪声 ~2%，单个高分样本常是噪声尖峰，
+    // 以它为锚做局部搜索等于在假最优附近打转。后验均值平滑了噪声，更接近真实最优。
     const ranked = this.sampleList
-      .map((s, i) => ({ s, i }))
-      .sort((a, b) => b.s.score - a.s.score)
+      .map((s, i) => ({
+        s,
+        i,
+        mu: this.surrogate.predict(this.toModel(this.params.map((p) => normalize(p, s.values[p.key])))).mu,
+      }))
+      .sort((a, b) => b.mu - a.mu)
       .slice(0, Math.min(n, 5));
     const out: number[][] = [];
     const total = 400;
@@ -1401,7 +1406,9 @@ export class BayesianOptimizer {
     const seen = new Set(
       this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
     );
-    const best = this.sampleList.reduce((acc, s) => (s.score > acc.score ? s : acc), this.sampleList[0]);
+    // 局部搜索锚点用「后验均值最优」而非原始最高分（噪声尖峰会误导局部搜索）
+    const anchorIdx = Math.max(0, this.bestByPosteriorMean());
+    const best = this.sampleList[anchorIdx];
     const bestNorm = this.params.map((p) => normalize(p, best.values[p.key]));
     const isTurbo = this.surrogateKind === 'turbo';
     // TuRBO：候选点限制在最优点周围的信赖域内
@@ -1425,6 +1432,29 @@ export class BayesianOptimizer {
     // 纯连续空间里随机扰动已够，但离散寄存器空间随机跳变几乎必落到全新组合，
     // 单维/双维移动能稳定探索「改一个寄存器」的真实效应。
     candidates.push(...this.discreteNeighborCandidates(seen));
+    // 单坐标穷举：以（后验均值）锚点为基准，逐维枚举该维每个合法档位。
+    // 噪声大时这是最稳的「真实单参数效应」采样——每次只动一个寄存器，
+    // 让 GP 能干净地学到每一维的主效应，而不是被多参数联合扰动淹没。
+    const anchorVals = this.params.map((p) => best.values[p.key]);
+    for (let d = 0; d < this.params.length; d += 1) {
+      const p = this.params[d];
+      const { lo, hi } = effectiveRange(p);
+      const levels: number[] = [];
+      if (p.candidates && p.candidates.length > 0) {
+        levels.push(...p.candidates);
+      } else {
+        const step = p.step > 0 ? p.step : 1;
+        // 上限 32 档，防止极端连续参数（step 极小）把候选集撑爆
+        const count = Math.min(32, Math.floor((hi - lo) / step + 1e-9) + 1);
+        for (let k = 0; k < count; k += 1) levels.push(quantize(p, lo + k * step));
+      }
+      for (const v of levels) {
+        const qv = quantize(p, v);
+        if (qv === anchorVals[d]) continue; // 锚点本身已评估过
+        const candidate = anchorVals.map((a, di) => normalize(this.params[di], di === d ? qv : a));
+        candidates.push(candidate);
+      }
+    }
 
     let bestIdx = -1;
     let bestAcq = -Infinity;
