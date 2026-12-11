@@ -367,12 +367,15 @@ export class GaussianProcess {
   private fitHyper: boolean;
   private jitter = 1e-6;
   private noiseStd: number;
+  /** 当前生效的观测噪声方差（归一化尺度）。默认为 noiseStd²，开启拟合后为边际似然估计值 */
+  private noiseVarFit: number;
   private kernelKind: GpKernelKind;
   /** mixed 模式：每列是否类别型（true=类别核，false=Matérn 5/2） */
   private catDims: boolean[] = [];
 
   constructor(noiseStd = 0, options: GpOptions = {}) {
     this.noiseStd = Math.max(0, noiseStd);
+    this.noiseVarFit = this.noiseStd * this.noiseStd;
     this.kernelKind = options.kernel ?? 'rbf';
     this.fitHyper = options.fitHyper !== false;
     if (options.lengthscale && options.lengthscale > 0) this.lengthscale = options.lengthscale;
@@ -394,19 +397,20 @@ export class GaussianProcess {
     const variance = y.reduce((a, b) => a + (b - this.yMean) ** 2, 0) / Math.max(1, n);
     this.yStd = Math.sqrt(variance) || 1;
     const yn = y.map((v) => (v - this.yMean) / this.yStd);
-    // 观测噪声方差（归一化尺度）
-    const noiseVar = this.noiseStd * this.noiseStd;
+    // 观测噪声方差（归一化尺度）：默认取配置值，拟合时会被边际似然估计覆盖
+    this.noiseVarFit = this.noiseStd * this.noiseStd;
     // 初始化逐维 lengthscale 覆盖当前维度（即便不拟合，也需保证核可用）
     this.ensureLengthscales(this.X[0]?.length ?? 0);
 
     // 边际似然拟合超参数：样本太少（<6）时似然不可靠，沿用默认值
     if (this.fitHyper && n >= 6) {
       try {
-        this.optimizeHyper(yn, noiseVar);
+        this.optimizeHyper(yn);
       } catch {
         /* 拟合失败保留默认值，不影响主流程 */
       }
     }
+    const noiseVar = this.noiseVarFit;
 
     let jitter = this.jitter;
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -484,22 +488,30 @@ export class GaussianProcess {
     return (a + b) / 2;
   }
 
-  /** 坐标上升最大化边际似然：先固定 catCorr 优化 ls，再反过来，重复 2 轮。
-   *  在对数空间优化 ls、对 [eps,1-eps] 区间优化 catCorr，避免越界。 */
-  private optimizeHyper(yn: number[], noiseVar: number): void {
+  /** 坐标上升最大化边际似然：逐维优化 ARD lengthscale、类别衰减 catCorr，
+   *  同时估计观测噪声方差 noiseVar（带噪实测的关键）。重复 2 轮。
+   *  lengthscale 在 ln 空间、noiseVar 在 ln 空间优化，catCorr 在 [0.02,0.95]。 */
+  private optimizeHyper(yn: number[]): void {
     const d = this.X[0]?.length ?? 0;
     this.ensureLengthscales(d);
     const defaultLss = this.lengthscales.slice();
     const defaultCat = this.catCorr;
-    const base = this.logMarginalLikelihood(yn, noiseVar, defaultLss, defaultCat);
+    const defaultNoiseVar = this.noiseVarFit;
 
     const lss = defaultLss.slice();
     let cat = defaultCat;
+    let noiseVar = Math.max(defaultNoiseVar, 1e-6);
     const lnLo = Math.log(0.05);
     const lnHi = Math.log(5);
     const catLo = 0.02;
     const catHi = 0.95;
     const optimizeCat = this.hasCatDims;
+    // 噪声方差搜索范围：归一化 y 的方差≈1，取 [1e-6, 1]（噪声大到几乎无信号）
+    const lnNoiseLo = Math.log(1e-6);
+    const lnNoiseHi = Math.log(1.0);
+
+    const lml = (nv: number) => this.logMarginalLikelihood(yn, nv, lss, cat);
+    const base = lml(noiseVar);
 
     for (let round = 0; round < 2; round += 1) {
       // 1) ARD：逐维（连续/有序维）优化 ln(lengthscale)
@@ -517,6 +529,9 @@ export class GaussianProcess {
       if (optimizeCat) {
         cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc), catLo, catHi, 20);
       }
+      // 3) 估计观测噪声方差（ln 空间）
+      const lnNvBest = this.goldenMax((lnNv) => this.logMarginalLikelihood(yn, Math.exp(lnNv), lss, cat), lnNoiseLo, lnNoiseHi, 20);
+      noiseVar = Math.exp(lnNvBest);
     }
 
     const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cat);
@@ -524,6 +539,7 @@ export class GaussianProcess {
     if (improved > base && Number.isFinite(improved)) {
       this.lengthscales = lss;
       this.catCorr = cat;
+      this.noiseVarFit = noiseVar;
     }
     // 兜底合法性
     for (let i = 0; i < d; i += 1) {
@@ -541,8 +557,8 @@ export class GaussianProcess {
     for (let i = 0; i < n; i += 1) mu += k[i] * this.alpha[i];
     const z = this.solve(this.L, k);
     let v = 1 - k.reduce((acc, ki, i) => acc + ki * z[i], 0);
-    // 预测方差含观测噪声，避免对已观测点过度自信
-    v = Math.max(v + this.noiseStd * this.noiseStd, 1e-8);
+    // 预测方差含观测噪声（拟合后为边际似然估计值），避免对已观测点过度自信
+    v = Math.max(v + this.noiseVarFit, 1e-8);
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
   }
 
