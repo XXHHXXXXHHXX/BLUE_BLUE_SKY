@@ -358,8 +358,10 @@ export class GaussianProcess {
   private yStd = 1;
   private alpha: number[] = [];
   private L: number[][] = [];
-  /** 连续/有序维 lengthscale（拟合后为最优值） */
+  /** 连续/有序维 lengthscale 初值（ARD 未启用或维度未知时的标量默认） */
   private lengthscale = 0.5;
+  /** ARD：每维独立 lengthscale（连续/有序维；类别维不适用） */
+  private lengthscales: number[] = [];
   /** 类别维「不同档」相关系数：同档=1，不同档=catCorr（拟合后为最优值） */
   private catCorr = 0.45;
   private fitHyper: boolean;
@@ -394,6 +396,8 @@ export class GaussianProcess {
     const yn = y.map((v) => (v - this.yMean) / this.yStd);
     // 观测噪声方差（归一化尺度）
     const noiseVar = this.noiseStd * this.noiseStd;
+    // 初始化逐维 lengthscale 覆盖当前维度（即便不拟合，也需保证核可用）
+    this.ensureLengthscales(this.X[0]?.length ?? 0);
 
     // 边际似然拟合超参数：样本太少（<6）时似然不可靠，沿用默认值
     if (this.fitHyper && n >= 6) {
@@ -427,11 +431,12 @@ export class GaussianProcess {
     this.alpha = [];
   }
 
-  /** 给定超参数下的对数边际似然；Cholesky 失败返回 -Infinity */
-  private logMarginalLikelihood(yn: number[], noiseVar: number, ls: number, catCorr: number): number {
-    const prevLs = this.lengthscale;
+  /** 给定超参数下的对数边际似然；Cholesky 失败返回 -Infinity。
+   *  lss 为逐维 lengthscale（ARD），catCorr 为类别维衰减。 */
+  private logMarginalLikelihood(yn: number[], noiseVar: number, lss: number[], catCorr: number): number {
+    const prevLss = this.lengthscales;
     const prevCat = this.catCorr;
-    this.lengthscale = ls;
+    this.lengthscales = lss;
     this.catCorr = catCorr;
     try {
       const n = yn.length;
@@ -453,7 +458,7 @@ export class GaussianProcess {
       for (let i = 0; i < n; i += 1) logDet += Math.log(L[i][i]);
       return -0.5 * quad - logDet - 0.5 * n * Math.log(2 * Math.PI);
     } finally {
-      this.lengthscale = prevLs;
+      this.lengthscales = prevLss;
       this.catCorr = prevCat;
     }
   }
@@ -482,36 +487,48 @@ export class GaussianProcess {
   /** 坐标上升最大化边际似然：先固定 catCorr 优化 ls，再反过来，重复 2 轮。
    *  在对数空间优化 ls、对 [eps,1-eps] 区间优化 catCorr，避免越界。 */
   private optimizeHyper(yn: number[], noiseVar: number): void {
-    const defaultLs = this.lengthscale;
+    const d = this.X[0]?.length ?? 0;
+    this.ensureLengthscales(d);
+    const defaultLss = this.lengthscales.slice();
     const defaultCat = this.catCorr;
-    const base = this.logMarginalLikelihood(yn, noiseVar, defaultLs, defaultCat);
+    const base = this.logMarginalLikelihood(yn, noiseVar, defaultLss, defaultCat);
 
-    let ls = defaultLs;
+    const lss = defaultLss.slice();
     let cat = defaultCat;
     const lnLo = Math.log(0.05);
-    const lnHi = Math.log(3);
+    const lnHi = Math.log(5);
     const catLo = 0.02;
     const catHi = 0.95;
     const optimizeCat = this.hasCatDims;
 
     for (let round = 0; round < 2; round += 1) {
-      // 1) 固定 catCorr，优化 ln(lengthscale)
-      const lnBest = this.goldenMax((lnLs) => this.logMarginalLikelihood(yn, noiseVar, Math.exp(lnLs), cat), lnLo, lnHi);
-      ls = Math.exp(lnBest);
+      // 1) ARD：逐维（连续/有序维）优化 ln(lengthscale)
+      for (let i = 0; i < d; i += 1) {
+        if (this.catDims[i]) continue;
+        const lnBest = this.goldenMax((lnLs) => {
+          const trial = lss.slice();
+          trial[i] = Math.exp(lnLs);
+          return this.logMarginalLikelihood(yn, noiseVar, trial, cat);
+        }, lnLo, lnHi, 16);
+        const cand = Math.exp(lnBest);
+        if (cand > 0) lss[i] = cand;
+      }
+      // 2) 优化类别维衰减 catCorr
       if (optimizeCat) {
-        // 2) 固定 ls，优化 catCorr
-        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, ls, cc), catLo, catHi);
+        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc), catLo, catHi, 20);
       }
     }
 
-    const improved = this.logMarginalLikelihood(yn, noiseVar, ls, cat);
+    const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cat);
     // 仅在确实更优时采纳（避免优化数值问题导致退化）
     if (improved > base && Number.isFinite(improved)) {
-      this.lengthscale = ls;
+      this.lengthscales = lss;
       this.catCorr = cat;
     }
     // 兜底合法性
-    if (!(this.lengthscale > 0)) this.lengthscale = defaultLs;
+    for (let i = 0; i < d; i += 1) {
+      if (!(this.lengthscales[i] > 0)) this.lengthscales[i] = defaultLss[i];
+    }
     if (!(this.catCorr > 0 && this.catCorr < 1)) this.catCorr = defaultCat;
   }
 
@@ -529,9 +546,23 @@ export class GaussianProcess {
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
   }
 
-  /** Matérn 5/2 一维核（距离为标量差） */
-  private matern52_1d(diff: number): number {
-    const s = (Math.sqrt(5) * Math.abs(diff)) / this.lengthscale;
+  /** 第 d 维的 lengthscale（ARD；缺省回退标量默认） */
+  private lsAt(d: number): number {
+    const v = this.lengthscales[d];
+    return v && v > 0 ? v : this.lengthscale;
+  }
+
+  /** 确保 lengthscales 覆盖当前维度，未初始化维填默认值 */
+  private ensureLengthscales(d: number): void {
+    if (this.lengthscales.length >= d) return;
+    const out = this.lengthscales.slice();
+    for (let i = out.length; i < d; i += 1) out.push(this.lengthscale);
+    this.lengthscales = out;
+  }
+
+  /** Matérn 5/2 一维核（距离为标量差，ls 为该维 lengthscale） */
+  private matern52_1d(diff: number, ls: number): number {
+    const s = (Math.sqrt(5) * Math.abs(diff)) / ls;
     return (1 + s + (s * s) / 3) * Math.exp(-s);
   }
 
@@ -556,7 +587,7 @@ export class GaussianProcess {
           const same = Math.abs(a[i] - b[i]) < 1e-9;
           if (!same) prod *= this.catCorr;
         } else {
-          prod *= this.matern52_1d(a[i] - b[i]);
+          prod *= this.matern52_1d(a[i] - b[i], this.lsAt(i));
         }
       }
       return prod;
@@ -572,18 +603,19 @@ export class GaussianProcess {
       return Math.exp(-(frac * frac) / (2 * ls * ls));
     }
 
-    let d2 = 0;
-    for (let i = 0; i < d; i += 1) {
-      const diff = a[i] - b[i];
-      d2 += diff * diff;
-    }
-    const r = Math.sqrt(d2);
     if (this.kernelKind === 'matern52') {
-      const s = (Math.sqrt(5) * r) / ls;
-      return (1 + s + (s * s) / 3) * Math.exp(-s);
+      // ARD：逐维 Matérn 5/2 乘积（各维独立 lengthscale）
+      let prod = 1;
+      for (let i = 0; i < d; i += 1) prod *= this.matern52_1d(a[i] - b[i], this.lsAt(i));
+      return prod;
     }
     // rbf（默认，等价旧行为）
-    return Math.exp(-d2 / (2 * ls * ls));
+    let d2 = 0;
+    for (let i = 0; i < d; i += 1) {
+      const diff = (a[i] - b[i]) / this.lsAt(i);
+      d2 += diff * diff;
+    }
+    return Math.exp(-d2 / 2);
   }
 
   private tryCholesky(A: number[][]): number[][] | null {
