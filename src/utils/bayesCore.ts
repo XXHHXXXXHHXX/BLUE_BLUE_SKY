@@ -1286,6 +1286,46 @@ export class BayesianOptimizer {
     this.surrogate.fit(X, y);
   }
 
+  /** 离散邻域候选：从分数 top-K 样本出发，随机挑 1~2 个参数跳到新档位。
+   *  返回值仍为单位坐标（与其它候选一致），调用方统一量化。
+   *  维度数少或全连续时收益有限，但仍可提供稳定的局部探索。 */
+  private discreteNeighborCandidates(seen: Set<string>): number[][] {
+    const n = this.sampleList.length;
+    if (n === 0) return [];
+    const d = this.params.length;
+    if (d === 0) return [];
+    // 取分数最高的前 K 个样本作为起点
+    const ranked = this.sampleList
+      .map((s, i) => ({ s, i }))
+      .sort((a, b) => b.s.score - a.s.score)
+      .slice(0, Math.min(n, 5));
+    const out: number[][] = [];
+    const total = 400;
+    for (let k = 0; k < total; k += 1) {
+      const anchor = ranked[k % ranked.length].s;
+      const baseVals = this.params.map((p) => anchor.values[p.key]);
+      // 随机挑 1~2 个维度做移动
+      const dimsToMove = this.rng() < 0.7 ? 1 : Math.min(2, d);
+      const moved = new Set<number>();
+      while (moved.size < dimsToMove) moved.add(Math.floor(this.rng() * d));
+      for (const di of moved) {
+        const p = this.params[di];
+        const { lo, hi } = effectiveRange(p);
+        // 在当前值附近 ±1~3 档内跳（离散），或小步扰动（连续）
+        const span = hi - lo || 1;
+        const step = Math.max(p.step > 0 ? p.step : 1, span / 16);
+        const delta = (Math.floor(this.rng() * 7) - 3) * step;
+        baseVals[di] = clamp(baseVals[di] + delta, lo, hi);
+      }
+      const candidate = this.params.map((p, di) => normalize(p, quantize(p, baseVals[di])));
+      // 去重：与已评估点相同的丢弃（用原始值判定）
+      const key = this.params.map((p, di) => quantize(p, baseVals[di])).join(',');
+      if (seen.has(key)) continue;
+      out.push(candidate);
+    }
+    return out;
+  }
+
   private propose(): { values: Record<string, number>; mu: number; sigma: number } {
     const seen = new Set(
       this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
@@ -1310,6 +1350,10 @@ export class BayesianOptimizer {
     for (let i = 0; i < 300; i += 1) {
       candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * radius, 0, 1)));
     }
+    // 离散邻域：从历史最优 top-K 样本出发，只改少数维度做局部移动。
+    // 纯连续空间里随机扰动已够，但离散寄存器空间随机跳变几乎必落到全新组合，
+    // 单维/双维移动能稳定探索「改一个寄存器」的真实效应。
+    candidates.push(...this.discreteNeighborCandidates(seen));
 
     let bestIdx = -1;
     let bestAcq = -Infinity;
