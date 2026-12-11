@@ -364,6 +364,9 @@ export class GaussianProcess {
   private lengthscales: number[] = [];
   /** 类别维「不同档」相关系数：同档=1，不同档=catCorr（拟合后为最优值） */
   private catCorr = 0.45;
+  /** 信号方差 outputscale：核的幅度。y 已标准化到方差 1，默认 1；
+   *  高噪声下由边际似然降到 <1，避免把噪声方差当作信号。 */
+  private signalVar = 1;
   private fitHyper: boolean;
   private jitter = 1e-6;
   private noiseStd: number;
@@ -404,6 +407,8 @@ export class GaussianProcess {
     const yn = y.map((v) => (v - this.yMean) / this.yStd);
     // 观测噪声方差（归一化尺度）：默认取配置值，拟合时会被边际似然估计覆盖
     this.noiseVarFit = this.noiseStd * this.noiseStd;
+    // y 每次重新标准化到方差 1，outputscale 也从 1 重新估计，避免继承上一轮残差
+    this.signalVar = 1;
     // 初始化逐维 lengthscale 覆盖当前维度（即便不拟合，也需保证核可用）
     this.ensureLengthscales(this.X[0]?.length ?? 0);
 
@@ -442,11 +447,13 @@ export class GaussianProcess {
 
   /** 给定超参数下的对数边际似然；Cholesky 失败返回 -Infinity。
    *  lss 为逐维 lengthscale（ARD），catCorr 为类别维衰减。 */
-  private logMarginalLikelihood(yn: number[], noiseVar: number, lss: number[], catCorr: number): number {
+  private logMarginalLikelihood(yn: number[], noiseVar: number, lss: number[], catCorr: number, signalVar = this.signalVar): number {
     const prevLss = this.lengthscales;
     const prevCat = this.catCorr;
+    const prevSignal = this.signalVar;
     this.lengthscales = lss;
     this.catCorr = catCorr;
+    this.signalVar = signalVar;
     try {
       const n = yn.length;
       const K: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
@@ -469,6 +476,7 @@ export class GaussianProcess {
     } finally {
       this.lengthscales = prevLss;
       this.catCorr = prevCat;
+      this.signalVar = prevSignal;
     }
   }
 
@@ -494,8 +502,9 @@ export class GaussianProcess {
   }
 
   /** 坐标上升最大化边际似然：逐维优化 ARD lengthscale、类别衰减 catCorr，
-   *  同时估计观测噪声方差 noiseVar（带噪实测的关键）。重复 2 轮。
-   *  lengthscale 在 ln 空间、noiseVar 在 ln 空间优化，catCorr 在 [0.02,0.95]。 */
+   *  信号方差 signalVar（outputscale）与观测噪声方差 noiseVar 一并估计。
+   *  重复 2 轮。lengthscale/噪声/信号方差在 ln 空间优化，catCorr 在 [0.02,0.95]。
+   *  小样本（<60）用共享 lengthscale，避免逐维 ARD 过拟合。 */
   private optimizeHyper(yn: number[]): void {
     const d = this.X[0]?.length ?? 0;
     this.ensureLengthscales(d);
@@ -506,6 +515,8 @@ export class GaussianProcess {
     const lss = defaultLss.slice();
     let cat = defaultCat;
     let noiseVar = Math.max(defaultNoiseVar, 1e-6);
+    // outputscale（信号方差）：y 已标准化到方差 1，初始 1；高噪声下会降到 <1
+    let signalVar = this.signalVar > 0 ? this.signalVar : 1;
     // lengthscale 下限随样本量调整：点少（易过拟合）时不允许过短，
     // 否则 GP 会把每个点当独立，边际似然把 ls 压到触底而失去泛化。
     const n = yn.length;
@@ -518,8 +529,11 @@ export class GaussianProcess {
     // 噪声方差搜索范围：归一化 y 的方差≈1，取 [1e-6, 1]（噪声大到几乎无信号）
     const lnNoiseLo = Math.log(1e-6);
     const lnNoiseHi = Math.log(1.0);
+    // 信号方差搜索范围：信号不可能超过 y 的总方差太多，取 [0.01, 1.5]
+    const lnSignalLo = Math.log(0.01);
+    const lnSignalHi = Math.log(1.5);
 
-    const lml = (nv: number) => this.logMarginalLikelihood(yn, nv, lss, cat);
+    const lml = (nv: number, sv = signalVar) => this.logMarginalLikelihood(yn, nv, lss, cat, sv);
     const base = lml(noiseVar);
 
     // 小样本时逐维 ARD 极易过拟合（每维单独调 ls→把每点当独立），
@@ -538,7 +552,7 @@ export class GaussianProcess {
           const lnBest = this.goldenMax((lnLs) => {
             const trial = lss.slice();
             trial[i] = Math.exp(lnLs);
-            return this.logMarginalLikelihood(yn, noiseVar, trial, cat);
+            return this.logMarginalLikelihood(yn, noiseVar, trial, cat, signalVar);
           }, lnLo, lnHi, 16);
           const cand = Math.exp(lnBest);
           if (cand > 0) lss[i] = cand;
@@ -551,26 +565,31 @@ export class GaussianProcess {
           const trial = lss.slice();
           const v = Math.exp(lnLs);
           for (const i of nonCatDims) trial[i] = v;
-          return this.logMarginalLikelihood(yn, noiseVar, trial, cat);
+          return this.logMarginalLikelihood(yn, noiseVar, trial, cat, signalVar);
         }, lnLo, lnHi, 20);
         const cand = Math.exp(lnBest);
         if (cand > 0) setSharedLs(cand);
       }
       // 2) 优化类别维衰减 catCorr
       if (optimizeCat) {
-        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc), catLo, catHi, 20);
+        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc, signalVar), catLo, catHi, 20);
       }
-      // 3) 估计观测噪声方差（ln 空间）
-      const lnNvBest = this.goldenMax((lnNv) => this.logMarginalLikelihood(yn, Math.exp(lnNv), lss, cat), lnNoiseLo, lnNoiseHi, 20);
+      // 3) outputscale（信号方差，ln 空间）：与噪声方差互补，防止把噪声当信号
+      const lnSvBest = this.goldenMax((lnSv) => this.logMarginalLikelihood(yn, noiseVar, lss, cat, Math.exp(lnSv)), lnSignalLo, lnSignalHi, 20);
+      const svCand = Math.exp(lnSvBest);
+      if (svCand > 0) signalVar = svCand;
+      // 4) 估计观测噪声方差（ln 空间）
+      const lnNvBest = this.goldenMax((lnNv) => this.logMarginalLikelihood(yn, Math.exp(lnNv), lss, cat, signalVar), lnNoiseLo, lnNoiseHi, 20);
       noiseVar = Math.exp(lnNvBest);
     }
 
-    const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cat);
+    const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cat, signalVar);
     // 仅在确实更优时采纳（避免优化数值问题导致退化）
     if (improved > base && Number.isFinite(improved)) {
       this.lengthscales = lss;
       this.catCorr = cat;
       this.noiseVarFit = noiseVar;
+      this.signalVar = signalVar;
     }
     // 兜底合法性
     for (let i = 0; i < d; i += 1) {
@@ -587,7 +606,7 @@ export class GaussianProcess {
     let mu = 0;
     for (let i = 0; i < n; i += 1) mu += k[i] * this.alpha[i];
     const z = this.solve(this.L, k);
-    let v = 1 - k.reduce((acc, ki, i) => acc + ki * z[i], 0);
+    let v = this.signalVar - k.reduce((acc, ki, i) => acc + ki * z[i], 0);
     // 预测方差含观测噪声（拟合后为边际似然估计值），避免对已观测点过度自信
     v = Math.max(v + this.noiseVarFit, 1e-8);
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
@@ -637,7 +656,7 @@ export class GaussianProcess {
           prod *= this.matern52_1d(a[i] - b[i], this.lsAt(i));
         }
       }
-      return prod;
+      return this.signalVar * prod;
     }
 
     if (this.kernelKind === 'categorical') {
@@ -647,14 +666,14 @@ export class GaussianProcess {
         if (Math.abs(a[i] - b[i]) > 1e-9) ham += 1;
       }
       const frac = d > 0 ? ham / d : 0;
-      return Math.exp(-(frac * frac) / (2 * ls * ls));
+      return this.signalVar * Math.exp(-(frac * frac) / (2 * ls * ls));
     }
 
     if (this.kernelKind === 'matern52') {
       // ARD：逐维 Matérn 5/2 乘积（各维独立 lengthscale）
       let prod = 1;
       for (let i = 0; i < d; i += 1) prod *= this.matern52_1d(a[i] - b[i], this.lsAt(i));
-      return prod;
+      return this.signalVar * prod;
     }
     // rbf（默认，等价旧行为）
     let d2 = 0;
@@ -662,7 +681,7 @@ export class GaussianProcess {
       const diff = (a[i] - b[i]) / this.lsAt(i);
       d2 += diff * diff;
     }
-    return Math.exp(-d2 / 2);
+    return this.signalVar * Math.exp(-d2 / 2);
   }
 
   private tryCholesky(A: number[][]): number[][] | null {
