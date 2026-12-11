@@ -366,6 +366,21 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         return;
       }
 
+      // 收敛早停：评估很贵时可提前结束，避免把大量轮次花在边际确认上。
+      // 只对单目标生效（多目标的帕累托前沿不适用单一标量收敛判据）。
+      if (!isMulti) {
+        const conv = singleOpt!.converged();
+        if (conv.converged) {
+          addJobLog(
+            jobId,
+            'info',
+            `已收敛，提前结束：最近 ${conv.patience} 轮去噪最优未提升（当前 ${conv.best.toFixed(2)}，` +
+            `${conv.patience} 轮前 ${conv.priorBest.toFixed(2)}），已评估 ${activeOpt.currentIteration} 轮`,
+          );
+          break;
+        }
+      }
+
       const suggestion = activeOpt.suggest();
       if (!suggestion) break;
 

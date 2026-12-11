@@ -870,6 +870,27 @@ const BayesOptimizePanel: React.FC = () => {
                     自动拟合 GP 核超参数（边际似然）
                   </Checkbox>
                 </Form.Item>
+                <Row gutter={8}>
+                  <Col span={12}>
+                    <Form.Item
+                      label="收敛早停耐心轮数"
+                      tooltip="评估很贵（如单轮数分钟）时建议开启：最优连续这么多轮不再提升就提前结束，不必跑满最大轮数。填 0 表示不早停。用去噪最优判定，噪声尖峰不会误判为仍在提升。"
+                    >
+                      <InputNumber min={0} max={100} value={bayesConfig.convergencePatience ?? 0}
+                        disabled={!!view.running}
+                        onChange={(v) => setBayesConfig((c) => ({ ...c, convergencePatience: Number(v ?? 0) }))}
+                        style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                  <Col span={12}>
+                    <Form.Item label="收敛阈值（相对提升）" tooltip="最近「耐心轮数」内去噪最优的相对提升低于该比例即判定收敛，默认 0.002（0.2%）。">
+                      <InputNumber min={0} max={0.1} step={0.001} value={bayesConfig.convergenceTol ?? 0.002}
+                        disabled={!!view.running || !((bayesConfig.convergencePatience ?? 0) > 0)}
+                        onChange={(v) => setBayesConfig((c) => ({ ...c, convergenceTol: Number(v ?? 0.002) }))}
+                        style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                </Row>
               </Form>
 
               <Space wrap>

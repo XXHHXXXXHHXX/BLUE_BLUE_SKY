@@ -122,6 +122,10 @@ export interface BayesConfig {
   trustRegion?: TrustRegionConfig;
   /** GP 是否用边际似然自动拟合超参数（lengthscale / 类别衰减），默认 true */
   fitHyper?: boolean;
+  /** 收敛早停：最优连续这么多轮不再提升即提前结束；0/缺省表示不早停，跑满 maxIterations */
+  convergencePatience?: number;
+  /** 收敛判定阈值：最近 patience 轮的去噪最优相对提升低于该比例即视为收敛，默认 0.002 */
+  convergenceTol?: number;
 }
 
 export interface Suggestion {
@@ -1391,9 +1395,14 @@ export class BayesianOptimizer {
    *  极差可达 6.7 万、而参数主效应多数 < 1σ）。用重复测量均值排序能显著降低
    *  「把幸运样本当最优」的概率；只测过一次的组合按单次分参与比较。 */
   robustBest(): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
-    if (this.sampleList.length === 0) return undefined;
+    return this.robustBestOf(this.sampleList);
+  }
+
+  /** 对任意样本子集求去噪最优（早停比较「最近 patience 轮前」用） */
+  private robustBestOf(samples: SamplePoint[]): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
+    if (samples.length === 0) return undefined;
     const groups = new Map<string, { values: Record<string, number>; sum: number; n: number; max: number }>();
-    for (const s of this.sampleList) {
+    for (const s of samples) {
       const key = this.params.map((p) => s.values[p.key]).join(',');
       const g = groups.get(key);
       if (g) { g.sum += s.score; g.n += 1; g.max = Math.max(g.max, s.score); }
@@ -1447,9 +1456,32 @@ export class BayesianOptimizer {
       .sort((a, b) => b.importance - a.importance);
   }
 
+
+  /** 收敛早停判定（可选）。
+   *
+   *  评估很贵的场景（如 SPEC 单轮 5~10 分钟）跑到 200 轮不现实，而实测通常在
+   *  第 10~30 轮就已达到最终最优的 99.5% 以上，之后大量轮次只是边际确认。
+   *  当配置了 convergencePatience(>0) 时：若「去噪最优」在最近耐心轮内相对提升
+   *  不足 convergenceTol（默认 0.2%），判定已收敛，调用方可提前结束。
+   *  用去噪最优（重复测量均值）而非单次最高，避免噪声尖峰造成虚假「仍在提升」。 */
+  converged(): { converged: boolean; best: number; priorBest: number; patience: number } {
+    const patience = this.config.convergencePatience ?? 0;
+    const n = this.sampleList.length;
+    if (patience <= 0 || n < Math.max(this.config.initSamples, 6) + patience) {
+      return { converged: false, best: -Infinity, priorBest: -Infinity, patience };
+    }
+    const tol = this.config.convergenceTol ?? 0.002;
+    const current = this.robustBestOf(this.sampleList);
+    const prior = this.robustBestOf(this.sampleList.slice(0, n - patience));
+    if (!current || !prior) return { converged: false, best: -Infinity, priorBest: -Infinity, patience };
+    // priorBest 可能为负（如最小化目标已取负），相对判据按 |prior| 缩放
+    const denom = Math.abs(prior.score) > 1e-9 ? Math.abs(prior.score) : 1;
+    const converged = current.score <= prior.score + tol * denom;
+    return { converged, best: current.score, priorBest: prior.score, patience };
+  }
+
   /** 从已有样本恢复（断点续跑） */
-  restore(samples: SamplePoint[]): void {
-    this.sampleList = samples.slice();
+  restore(samples: SamplePoint[]): void {    this.sampleList = samples.slice();
     this.iteration = samples.length;
     this.initIndex = samples.length + 1;
     // 恢复后重新生成采样矩阵，保证序号与随机流对齐

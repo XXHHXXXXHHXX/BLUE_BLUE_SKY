@@ -231,6 +231,10 @@ export interface OptimizationJobConfig {
     trustRegion?: { initRadius?: number; minRadius?: number; maxRadius?: number };
     /** GP 是否用边际似然自动拟合超参数（默认 true） */
     fitHyper?: boolean;
+    /** 收敛早停：最优连续这么多轮不再提升即提前结束；0/缺省表示跑满 maxIterations */
+    convergencePatience?: number;
+    /** 收敛判定阈值：最近 patience 轮的去噪最优相对提升低于该比例即视为收敛（默认 0.002） */
+    convergenceTol?: number;
   };
   /** 目标分数名（多分数时选一个最大化；为空取主分数） */
   scoreName?: string;
