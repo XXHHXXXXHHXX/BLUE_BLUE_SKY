@@ -390,6 +390,11 @@ export class GaussianProcess {
     return this.catDims.some((c) => c);
   }
 
+  /** 当前观测噪声方差（归一化到 y 标准差²），供上层判断噪声水平 */
+  get relativeNoiseVar(): number {
+    return this.noiseVarFit;
+  }
+
   fit(X: number[][], y: number[]): void {
     this.X = X;
     const n = y.length;
@@ -1326,7 +1331,47 @@ export class BayesianOptimizer {
     return out;
   }
 
+  /** 噪声自适应复测：当拟合噪声（相对 y 标准差）明显高于阈值时，
+   *  周期性重新评估当前最优配置，用多次测量均值降低「噪声尖峰当最优」的误判。
+   *  仅在高噪声场景触发，低噪声/确定性场景行为不变。 */
+  private maybeReplicateBest(): { values: Record<string, number>; mu: number; sigma: number } | null {
+    if (this.sampleList.length < 12) return null;
+    if (!(this.surrogate instanceof GaussianProcess)) return null;
+    const relNoise = Math.sqrt(this.surrogate.relativeNoiseVar); // 已归一化到 y 标准差
+    if (!(relNoise > 0.08)) return null;
+    // 每 ~8 轮复测一次，避免过多浪费评估
+    if (this.iteration % 8 !== 0) return null;
+    // 选「后验均值最高」的已评估点作为复测目标（去噪后的可信最优）
+    const bestIdx = this.bestByPosteriorMean();
+    if (bestIdx < 0) return null;
+    const s = this.sampleList[bestIdx];
+    const values = this.params.reduce<Record<string, number>>((acc, p) => {
+      acc[p.key] = s.values[p.key];
+      return acc;
+    }, {});
+    const norm = this.toModel(this.params.map((p) => normalize(p, values[p.key])));
+    const pred = this.surrogate.predict(norm);
+    return { values, mu: pred.mu, sigma: pred.sigma };
+  }
+
+  /** 在后验均值上找已评估样本中的最优（对噪声稳健） */
+  private bestByPosteriorMean(): number {
+    let bestIdx = -1;
+    let bestMu = -Infinity;
+    this.sampleList.forEach((s, i) => {
+      const norm = this.toModel(this.params.map((p) => normalize(p, s.values[p.key])));
+      const mu = this.surrogate.predict(norm).mu;
+      if (mu > bestMu) { bestMu = mu; bestIdx = i; }
+    });
+    return bestIdx;
+  }
+
   private propose(): { values: Record<string, number>; mu: number; sigma: number } {
+    // 高噪声场景周期性复测最优点（去噪）
+    const replicate = this.maybeReplicateBest();
+    if (replicate) return replicate;
+
+    // 复测点允许与已评估点重复，其余候选仍去重
     const seen = new Set(
       this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
     );
