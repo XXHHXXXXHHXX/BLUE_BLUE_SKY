@@ -22,6 +22,7 @@ import {
 import ReactECharts from 'echarts-for-react';
 import type { ColumnsType } from 'antd/es/table';
 import { useTestPackageStore } from '../../stores/testPackageStore';
+import RequiredEnvVarsField, { firstMissingRequiredEnv, requiredEnvEntries } from '../test/RequiredEnvVarsField';
 import {
   useTestJobStore,
   type Job,
@@ -90,6 +91,8 @@ const MultiObjectivePanel: React.FC = () => {
   const { startJob, abortJob } = useTestJobStore();
   const { sessions: bmcSessions, loadSessions: loadBmcSessions } = useBMCSessionStore();
   const [packageId, setPackageId] = useState<string | null>(null);
+  // 用例包声明的必填环境变量值
+  const [requiredEnvValues, setRequiredEnvValues] = useState<Record<string, string>>({});
   const [globalBmcSessionId, setGlobalBmcSessionId] = useState<string | null>(null);
   const [isBmcPanelOpen, setIsBmcPanelOpen] = useState(false);
 
@@ -236,6 +239,8 @@ const MultiObjectivePanel: React.FC = () => {
   const validate = (): string | null => {
     if (!ssh.host || !ssh.username || !ssh.password) return '请填写完整的目标主机连接信息';
     if (!packageId) return '请选择用例包';
+    const missingEnv = firstMissingRequiredEnv(packageId, packages, requiredEnvValues);
+    if (missingEnv) return `用例包要求填写环境变量 "${missingEnv}"`;
     if (iterationParams.length === 0) return '请至少配置一个寻优参数';
     for (const p of iterationParams) {
       if (!p.name.trim()) return '参数名称不能为空';
@@ -322,6 +327,7 @@ const MultiObjectivePanel: React.FC = () => {
           })),
           packageLibraryId: packageId || undefined,
           globalBmcSessionId,
+          envVars: requiredEnvEntries(packageId, packages, requiredEnvValues),
           monitorCommands: resolvedMonitorCommands,
           kind: 'optimization',
           optimization,
@@ -511,8 +517,11 @@ const MultiObjectivePanel: React.FC = () => {
             <Card size="small" title={<><ApartmentOutlined /> 多目标配置</>} style={{ marginBottom: 12 }}>
               <Form layout="vertical" size="small">
                 <Form.Item label="用例包" required>
-                  <Select placeholder="选择用于评估的用例包" value={packageId} onChange={setPackageId}
+                  <Select placeholder="选择用于评估的用例包" value={packageId}
+                    onChange={(v) => { setPackageId(v); setRequiredEnvValues({}); }}
                     options={packages.map((p) => ({ value: p.id, label: `${p.name}（${p.filename}）` }))} />
+                  <RequiredEnvVarsField packageId={packageId} packages={packages}
+                    values={requiredEnvValues} onChange={setRequiredEnvValues} />
                 </Form.Item>
                 <Row gutter={8}>
                   <Col span={12}>

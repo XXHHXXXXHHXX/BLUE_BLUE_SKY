@@ -46,6 +46,7 @@ import {
 import ReactECharts from 'echarts-for-react';
 import type { ColumnsType } from 'antd/es/table';
 import { useTestPackageStore } from '../../stores/testPackageStore';
+import RequiredEnvVarsField, { firstMissingRequiredEnv, requiredEnvEntries } from '../test/RequiredEnvVarsField';
 import { useTestJobStore, type Job, type FactorMiningJobConfig } from '../../stores/testJobStore';
 import { useBMCSessionStore } from '../../stores/bmcSessionStore';
 import type { IterationParameter, AdjustmentCommand } from '../../stores/testStore';
@@ -117,6 +118,8 @@ const FactorMiningPanel: React.FC = () => {
   const { startJob, abortJob } = useTestJobStore();
   const { sessions: bmcSessions, loadSessions: loadBmcSessions } = useBMCSessionStore();
   const [packageId, setPackageId] = useState<string | null>(null);
+  // 用例包声明的必填环境变量值
+  const [requiredEnvValues, setRequiredEnvValues] = useState<Record<string, string>>({});
 
   const initialPair = useMemo(() => makeParamPair(0), []);
   const [params, setParams] = useState<IterationParameter[]>([initialPair.param]);
@@ -320,6 +323,8 @@ const FactorMiningPanel: React.FC = () => {
   const validate = (): string | null => {
     if (!ssh.host || !ssh.username || !ssh.password) return '请填写完整的目标主机连接信息';
     if (!packageId) return '请选择用例包';
+    const missingEnv = firstMissingRequiredEnv(packageId, packages, requiredEnvValues);
+    if (missingEnv) return `用例包要求填写环境变量 "${missingEnv}"`;
     if (params.length === 0) return '请至少配置一个参数';
     for (const p of params) {
       if (!p.name.trim()) return '参数名称不能为空';
@@ -403,6 +408,7 @@ const FactorMiningPanel: React.FC = () => {
           })),
           packageLibraryId: packageId || undefined,
           globalBmcSessionId,
+          envVars: requiredEnvEntries(packageId, packages, requiredEnvValues),
           kind: 'factor-mining',
           factorMining,
         },
@@ -530,10 +536,12 @@ const FactorMiningPanel: React.FC = () => {
                   <Select
                     placeholder="选择用于评估的用例包"
                     value={packageId}
-                    onChange={setPackageId}
+                    onChange={(v) => { setPackageId(v); setRequiredEnvValues({}); }}
                     disabled={!!running}
                     options={packages.map((p) => ({ value: p.id, label: `${p.name}（${p.filename}）` }))}
                   />
+                  <RequiredEnvVarsField packageId={packageId} packages={packages}
+                    values={requiredEnvValues} onChange={setRequiredEnvValues} disabled={!!running} />
                 </Form.Item>
                 <Form.Item
                   label="采样设计"
