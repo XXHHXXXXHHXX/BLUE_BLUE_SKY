@@ -1738,14 +1738,6 @@ export class BayesianOptimizer {
     }
     if (!u.every((v) => Number.isFinite(v))) return null;
 
-    const toValues = (uVec: number[]): Record<string, number> => {
-      const values: Record<string, number> = {};
-      this.params.forEach((p, i) => {
-        const { lo, hi } = effectiveRange(p);
-        values[p.key] = quantize(p, lo + uVec[i] * (hi - lo));
-      });
-      return values;
-    };
     const keyOf = (values: Record<string, number>) => this.params.map((p) => values[p.key]).join(',');
 
     // 离散化后处理：对每个连续最优坐标 u*_i，枚举它两侧最近的合法档位
@@ -1784,8 +1776,13 @@ export class BayesianOptimizer {
     };
     walk(0);
 
-    // 角点全被评估过时，退回 u* 直接量化（允许与已测点重复，由上层处理）
-    const chosen = bestVals ?? toValues(u);
+    // 梯度最优点所在网格单元的所有角点都已测过：说明该离散点已被充分探索，
+    // 直接量化 u* 只会重复评估同一个点（每轮评估很贵，纯属浪费）。
+    // 返回 null 交给调用方的候选集策略：它会做全局随机 + 局部邻域 + 单坐标穷举，
+    // 并跳过已测点，从而在「已找到的峰」之外继续探索。真正的复测由
+    // maybeReplicateBest 按噪声节奏显式安排，不会在这里意外重复。
+    if (!bestVals) return null;
+    const chosen = bestVals;
 
     const norm = this.toModel(this.params.map((p) => normalize(p, chosen[p.key])));
     const pred = gp.predict(norm);
