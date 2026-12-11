@@ -66,6 +66,46 @@ export function paramPlaceholder(key: string): string {
   return key.replace(/[^A-Za-z0-9_]/g, '_');
 }
 
+/** 把「同一脚本 + 纯 k=v 参数」的多条命令合并成一次脚本调用。
+ *
+ *  典型形态：`/root/set_xxx.sh key={{k}} strict=0 || true` 重复 N 条，只是字段不同。
+ *  配置脚本常带 insmod/sleep/dmesg 固定开销，N 次调用 = N 倍固定开销，合并后只付一次。
+ *  仅当所有命令都解析为 `前缀脚本 参数... 可选|| true`，且脚本前缀一致、参数都是安全
+ *  的 `k=v`/`strict=x` 形式时才合并；任一不满足就返回 null，调用方退回逐条执行。
+ *  参数名重复时以最后一条为准（与原顺序执行语义一致）。 */
+export function mergeSameScriptCommands(commands: string[]): string | null {
+  if (commands.length < 2) return null;
+  let scriptPrefix: string | null = null;
+  const args: string[] = [];
+  const seen = new Map<string, number>();
+  for (const raw of commands) {
+    // 去掉尾部的 `|| true` / `2>&1` 等允许的兜底片段
+    const cmd = raw.trim().replace(/\s*2>&1\s*$/, '').replace(/\s*\|\|\s*(true|:)\s*$/, '').trim();
+    // 任何残留的 shell 控制符/重定向/变量展开都视为不可安全合并
+    if (!cmd || /[;&|<>`$(){}]/.test(cmd)) return null;
+    const m = cmd.match(/^(\S+)\s+(.*)$/);
+    if (!m) return null;
+    const [, script, rest] = m;
+    if (!/\.(sh|bash|py)$/.test(script)) return null; // 只在明确的脚本文件上合并
+    if (scriptPrefix === null) scriptPrefix = script;
+    else if (script !== scriptPrefix) return null;
+    const tokens = rest.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    for (const tok of tokens) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*=[^\s'"]+$/.test(tok)) return null; // 只接受无引号的安全 k=v
+      const key = tok.split('=')[0];
+      if (seen.has(key)) {
+        args[seen.get(key)!] = tok; // 同名覆盖，保留最后一条
+      } else {
+        seen.set(key, args.length);
+        args.push(tok);
+      }
+    }
+  }
+  if (!scriptPrefix || args.length === 0) return null;
+  return `${scriptPrefix} ${args.join(' ')}`;
+}
+
 /** 从已有结果恢复优化器状态（断点续跑）
  * 结果里存的是原始参数值，恢复进优化器需先编码成展开空间（无序离散→单 bit）。
  */
@@ -377,11 +417,17 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           if (!ssh.isConnected()) {
             await withTimeout(ssh.connect({ host, port: port || 22, username, password, readyTimeout: 30000 }), 45000, '调整命令 SSH 连接');
           }
+          const filledHost = hostCommands.map((c) => fillCmd(c.command));
           for (const c of hostCommands) addJobLog(jobId, 'info', `[${c.name}] ${fillCmd(c.command).substring(0, 120)}`);
-          // 每条命令包一层并打印退出码哨兵，批内逐条保留失败语义（与原逐条执行一致）
-          const batch = hostCommands
-            .map((c, i) => `( ${fillCmd(c.command)} )\necho "__ADJ_RC_${i}=$?"`)
+          // 同一脚本的 `k=v` 型命令合并成一次调用。
+          // 这类配置脚本（如 set_xxx.sh）每次执行都要 insmod + delay + dmesg 全核回读，
+          // 单次约 6s，7 个字段分开调 7 次就白付 6 倍固定开销；合并成一条命令后只剩 1 次。
+          const merged = mergeSameScriptCommands(filledHost);
+          // 无法安全合并时退回逐条；每条包一层并打印退出码哨兵，保留逐条失败语义。
+          const batch = merged ?? hostCommands
+            .map((c, i) => `( ${filledHost[i]} )\necho "__ADJ_RC_${i}=$?"`)
             .join('\n');
+          if (merged) addJobLog(jobId, 'info', `调整命令合并为单次调用（${hostCommands.length} 条）`);
           const res = await withTimeout(ssh.execCommand(batch), 120000, '调整命令批次');
           const failedNames: string[] = [];
           const visibleStdout = (res.stdout || '')
