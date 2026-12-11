@@ -1394,14 +1394,16 @@ export class BayesianOptimizer {
     if (!(this.surrogate instanceof GaussianProcess)) return null;
     const relNoise = Math.sqrt(this.surrogate.relativeNoiseVar); // 已归一化到 y 标准差
     if (!(relNoise > 0.08)) return null;
-    // 每 ~8 轮复测一次，避免过多浪费评估
-    if (this.iteration % 8 !== 0) return null;
-    // 选「后验均值最高」的已评估点作为复测目标（去噪后的可信最优）
-    const bestIdx = this.bestByPosteriorMean();
-    if (bestIdx < 0) return null;
-    const s = this.sampleList[bestIdx];
+    // 复测节奏随噪声水平自适应：噪声越大越该多测（把单次分变成可信均值）。
+    // 噪声很高时每 4 轮一次；中等噪声每 8 轮一次，避免低噪声场景浪费评估。
+    const period = relNoise > 0.25 ? 4 : 8;
+    if (this.iteration % period !== 0) return null;
+    // 复测目标用「重复测量均值冠军」而非后验均值点：
+    // 前者直接对应任务结束时要报告的 robustBest，复测它才能持续收紧该均值的标准误。
+    const robust = this.robustBest();
+    if (!robust) return null;
     const values = this.params.reduce<Record<string, number>>((acc, p) => {
-      acc[p.key] = s.values[p.key];
+      acc[p.key] = robust.values[p.key];
       return acc;
     }, {});
     const norm = this.toModel(this.params.map((p) => normalize(p, values[p.key])));
