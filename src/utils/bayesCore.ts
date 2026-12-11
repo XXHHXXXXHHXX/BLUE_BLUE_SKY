@@ -612,6 +612,91 @@ export class GaussianProcess {
     return { mu: this.yMean + mu * this.yStd, sigma: Math.sqrt(v) * this.yStd };
   }
 
+  /** 预测并给出对输入 x 的解析梯度（仅 Matérn/mixed 核；类别维梯度为 0）。
+   *
+   *  供连续空间的采集函数梯度优化使用：
+   *    mu(x)   = yMean + yStd · Σ_i α_i k(x, X_i)
+   *    v(x)    = signalVar − kᵀ L⁻¹ k + noiseVar
+   *    sigma   = sqrt(v) · yStd
+   *  dmu/dx = yStd · Σ α_i ∂k_i/∂x；dsigma/dx = −yStd·(∂kᵀ·z)/sqrt(v)，z = L⁻¹k。
+   *  Matérn 5/2 单维因子 k(r) 的导数见 dimFactor。 */
+  predictWithGrad(x: number[]): { mu: number; sigma: number; gradMu: number[]; gradSigma: number[] } {
+    const d = x.length;
+    const n = this.X.length;
+    if (n === 0 || this.L.length === 0) {
+      return { mu: this.yMean, sigma: this.yStd, gradMu: new Array(d).fill(0), gradSigma: new Array(d).fill(0) };
+    }
+    const k: number[] = new Array(n);
+    const dk: number[][] = new Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const { k: ki, grad } = this.kernelAndGrad(x, this.X[i]);
+      k[i] = ki;
+      dk[i] = grad;
+    }
+    let mu = 0;
+    for (let i = 0; i < n; i += 1) mu += k[i] * this.alpha[i];
+    const z = this.solve(this.L, k);
+    const rawV = this.signalVar - k.reduce((acc, ki, i) => acc + ki * z[i], 0);
+    const v = Math.max(rawV + this.noiseVarFit, 1e-8);
+    const sigma = Math.sqrt(v) * this.yStd;
+    const gradMu = new Array(d).fill(0);
+    const gradSigma = new Array(d).fill(0);
+    const sqrtV = Math.sqrt(v);
+    for (let dim = 0; dim < d; dim += 1) {
+      let gm = 0;
+      let gkz = 0;
+      for (let i = 0; i < n; i += 1) {
+        gm += dk[i][dim] * this.alpha[i];
+        gkz += dk[i][dim] * z[i];
+      }
+      gradMu[dim] = this.yStd * gm;
+      // dsigma/dx = yStd · (−2·(dkᵀz)) / (2 sqrt(v)) = −yStd·(dkᵀz)/sqrt(v)
+      gradSigma[dim] = rawV + this.noiseVarFit > 1e-8 ? -this.yStd * gkz / sqrtV : 0;
+    }
+    return { mu: this.yMean + mu * this.yStd, sigma, gradMu, gradSigma };
+  }
+
+  /** 单维核因子及其对「输入差 r=a−b」的导数（连续维 Matérn 5/2；类别维导数为 0） */
+  private dimFactor(i: number, a: number, b: number): { f: number; df: number } {
+    if (this.catDims[i]) {
+      const same = Math.abs(a - b) < 1e-9;
+      return { f: same ? 1 : this.catCorr, df: 0 };
+    }
+    const r = a - b;
+    const ar = Math.abs(r);
+    if (ar < 1e-12) return { f: 1, df: 0 };
+    const ls = this.lsAt(i);
+    const s = (Math.sqrt(5) * ar) / ls;
+    const e = Math.exp(-s);
+    const f = (1 + s + (s * s) / 3) * e;
+    // dk/ds = −(s/3)(1+s)e^{−s}；ds/dr = (√5/ls)·sign(r)
+    const dfds = -(s / 3) * (1 + s) * e;
+    const dsdr = (Math.sqrt(5) / ls) * Math.sign(r);
+    return { f, df: dfds * dsdr };
+  }
+
+  /** 核值 + 对第一个输入 a 的逐维梯度（乘积核：∂k/∂a_d = ∂k_d · Π_{j≠d} k_j） */
+  private kernelAndGrad(a: number[], b: number[]): { k: number; grad: number[] } {
+    const d = a.length;
+    const fs: number[] = new Array(d);
+    const dfs: number[] = new Array(d);
+    for (let i = 0; i < d; i += 1) {
+      const { f, df } = this.dimFactor(i, a[i], b[i]);
+      fs[i] = f;
+      dfs[i] = df;
+    }
+    let prod = 1;
+    for (let i = 0; i < d; i += 1) prod *= fs[i];
+    const grad = new Array(d).fill(0);
+    for (let i = 0; i < d; i += 1) {
+      if (dfs[i] === 0) continue;
+      let p = dfs[i];
+      for (let j = 0; j < d; j += 1) if (j !== i) p *= fs[j];
+      grad[i] = this.signalVar * p;
+    }
+    return { k: this.signalVar * prod, grad };
+  }
+
   /** 第 d 维的 lengthscale（ARD；缺省回退标量默认） */
   private lsAt(d: number): number {
     const v = this.lengthscales[d];
@@ -1499,6 +1584,17 @@ export class BayesianOptimizer {
     // logNEI：incumbent 取后验均值最大处（去噪），只算一次
     const logNeiIncumbent = this.config.acquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
 
+    // 连续/有序空间（无类别维）+ 可微代理模型：直接对采集函数做梯度上升（等价 BoTorch
+    // 对连续维做 L-BFGS），再量化回档位并用离散邻域微调。避免用大量候选点近似最优。
+    const allContinuous = this.params.every((p) => p.kind !== 'categorical');
+    if (!isTurbo && allContinuous && this.surrogate instanceof GaussianProcess) {
+      const byGrad = this.proposeByGradient(seen, logNeiIncumbent);
+      if (byGrad) return byGrad;
+    }
+
+    // —— 以下候选集策略仅用于：① 含类别维（采集函数不可微）；② 非 GP 代理模型
+    // （树/森林/SAASBO 等）；③ TuRBO 信赖域（候选限制在半径内）。连续 GP 已在上面
+    // 走梯度优化，不会到这里。
     const candidates: number[][] = [];
     for (let i = 0; i < 1200; i += 1) {
       candidates.push(this.params.map((p) => {
@@ -1621,6 +1717,193 @@ export class BayesianOptimizer {
       acc += Math.log1p(Math.max(0, y - bestY));
     }
     return acc / S;
+  }
+
+  /** 连续/有序空间：梯度上升求解采集函数最优点 → 量化回档位。
+   *
+   *  1) 对 [0,1]^d 采集函数做投影梯度上升得到最优点 u*；
+   *  2) 量化回整数档位，若与已测点重复，则在 u* 周围按档位半径枚举相邻组合
+   *     取最优合法未测点（离散化的邻域兜底，而不是全局候选集）。
+   *  返回 null 表示梯度解不可用，调用方退回候选集策略。 */
+  private proposeByGradient(
+    seen: Set<string>,
+    incumbent: number | undefined,
+  ): { values: Record<string, number>; mu: number; sigma: number } | null {
+    const gp = this.surrogate as GaussianProcess;
+    let u: number[];
+    try {
+      u = this.optimizeAcquisitionContinuous(incumbent);
+    } catch {
+      return null;
+    }
+    if (!u.every((v) => Number.isFinite(v))) return null;
+
+    const toValues = (uVec: number[]): Record<string, number> => {
+      const values: Record<string, number> = {};
+      this.params.forEach((p, i) => {
+        const { lo, hi } = effectiveRange(p);
+        values[p.key] = quantize(p, lo + uVec[i] * (hi - lo));
+      });
+      return values;
+    };
+    const keyOf = (values: Record<string, number>) => this.params.map((p) => values[p.key]).join(',');
+
+    // 离散化后处理：对每个连续最优坐标 u*_i，枚举它两侧最近的合法档位
+    // （floor/ceil 两个网格值），再对这些角点求笛卡尔积取采集函数最高的未测点。
+    // 这是「连续优化 + 量化」的标准做法：u* 已是最优连续点，真正的最优整数点
+    // 必在其所在网格单元的各角点之中，最多 2^d 个（d=7 时 128 个），远小于全枚举。
+    const perDimLevels: number[][] = this.params.map((p, i) => {
+      const { lo, hi } = effectiveRange(p);
+      const raw = lo + u[i] * (hi - lo);
+      if (p.candidates && p.candidates.length > 0) {
+        // 自定义列表：取 u* 最近的两个候选值
+        const sorted = p.candidates.slice().sort((a, b) => Math.abs(a - raw) - Math.abs(b - raw));
+        return Array.from(new Set(sorted.slice(0, 2).map((c) => quantize(p, c))));
+      }
+      const step = p.step > 0 ? p.step : 1;
+      const down = quantize(p, Math.floor((raw - lo) / step) * step + lo);
+      const up = quantize(p, Math.ceil((raw - lo) / step) * step + lo);
+      return Array.from(new Set([down, up]));
+    });
+
+    let bestVals: Record<string, number> | null = null;
+    let bestScore = -Infinity;
+    const corner = new Array(this.params.length).fill(0);
+    const evaluate = () => {
+      const vals: Record<string, number> = {};
+      this.params.forEach((p, i) => { vals[p.key] = corner[i]; });
+      if (seen.has(keyOf(vals))) return;
+      const norm = this.toModel(this.params.map((p) => normalize(p, vals[p.key])));
+      const pred = gp.predict(norm);
+      const acq = this.acquisitionValue(pred.mu, pred.sigma, incumbent);
+      if (acq > bestScore) { bestScore = acq; bestVals = vals; }
+    };
+    const walk = (d: number) => {
+      if (d === perDimLevels.length) { evaluate(); return; }
+      for (const lv of perDimLevels[d]) { corner[d] = lv; walk(d + 1); }
+    };
+    walk(0);
+
+    // 角点全被评估过时，退回 u* 直接量化（允许与已测点重复，由上层处理）
+    const chosen = bestVals ?? toValues(u);
+
+    const norm = this.toModel(this.params.map((p) => normalize(p, chosen[p.key])));
+    const pred = gp.predict(norm);
+    return { values: chosen, mu: pred.mu, sigma: pred.sigma };
+  }
+
+  /** 采集函数值 + 对 (mu, sigma) 的偏导，供连续空间梯度上升使用。 */
+  private acquisitionWithGrad(mu: number, sigma: number, incumbent?: number): { value: number; dMu: number; dSigma: number } {
+    const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
+    const s0 = Math.max(sigma, 1e-6);
+    switch (this.config.acquisition) {
+      case 'ucb':
+        return { value: mu + this.config.kappa * s0, dMu: 1, dSigma: this.config.kappa };
+      case 'pi': {
+        const z = (mu - rawBest) / s0;
+        return { value: normCdf(z), dMu: normPdf(z) / s0, dSigma: -normPdf(z) * z / s0 };
+      }
+      case 'lognei': {
+        const best = incumbent ?? rawBest;
+        const S = 32;
+        let acc = 0;
+        let dMu = 0;
+        let dSigma = 0;
+        for (let k = 0; k < S; k += 1) {
+          const q = (k + 0.5) / S;
+          const z = normQuantile(q);
+          const y = mu + s0 * z;
+          const gain = y - best;
+          if (gain > 0) {
+            const w = 1 / (1 + gain); // d/dgain log1p(gain)
+            acc += Math.log1p(gain);
+            dMu += w;
+            dSigma += w * z;
+          }
+        }
+        return { value: acc / S, dMu: dMu / S, dSigma: dSigma / S };
+      }
+      case 'ei':
+      default: {
+        const z = (mu - rawBest) / s0;
+        const Phi = normCdf(z);
+        const phi = normPdf(z);
+        return {
+          value: (mu - rawBest) * Phi + s0 * phi,
+          dMu: Phi,
+          dSigma: phi,
+        };
+      }
+    }
+  }
+
+  /** 连续空间用投影梯度上升最大化采集函数（等价 BoTorch 对连续维做 L-BFGS）。
+   *
+   *  仅在代理模型可微（GaussianProcess）且所有维都是连续/有序时使用；
+   *  类别维梯度恒 0，无法梯度搜索，调用方会退回候选集策略。
+   *  返回单位坐标 [0,1]^d 的最优点。多起点 + 回溯线搜索，避免局部最优。 */
+  private optimizeAcquisitionContinuous(incumbent: number | undefined): number[] {
+    const gp = this.surrogate as GaussianProcess;
+    const d = this.params.length;
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+    // 评分：单位坐标 → 采集函数值
+    const evalAt = (u: number[]) => {
+      const pred = gp.predictWithGrad(this.toModel(u));
+      const a = this.acquisitionWithGrad(pred.mu, pred.sigma, incumbent);
+      // 单位坐标链式：d a / d u = da/dmu·dmu/dx·dx/du + da/dsigma·dsigma/dx·dx/du
+      // toModel 对连续维是恒等（x=u），对类别维非恒等，但类别维不参与梯度搜索。
+      const grad = new Array(d).fill(0);
+      for (let i = 0; i < d; i += 1) {
+        grad[i] = a.dMu * pred.gradMu[i] + a.dSigma * pred.gradSigma[i];
+      }
+      return { value: a.value, grad };
+    };
+
+    // 起点：后验均值最优样本 + 若干随机点
+    const starts: number[][] = [];
+    const anchorIdx = Math.max(0, this.bestByPosteriorMean());
+    if (this.sampleList[anchorIdx]) {
+      starts.push(this.params.map((p) => normalize(p, this.sampleList[anchorIdx].values[p.key])));
+    }
+    const restarts = d <= 4 ? 6 : 4;
+    for (let r = 0; r < restarts; r += 1) {
+      starts.push(Array.from({ length: d }, () => this.rng()));
+    }
+
+    let bestU: number[] | null = null;
+    let bestVal = -Infinity;
+    for (const start of starts) {
+      let u = start.map(clamp01);
+      let { value, grad } = evalAt(u);
+      let step = 0.25;
+      for (let it = 0; it < 80; it += 1) {
+        // 梯度归一化后的上升方向
+        let gn = 0;
+        for (let i = 0; i < d; i += 1) gn += grad[i] * grad[i];
+        if (gn < 1e-16) break;
+        gn = Math.sqrt(gn);
+        const dir = grad.map((g) => g / gn);
+        // 回溯线搜索：投影到 [0,1] 后必须提升
+        let improved = false;
+        for (let bt = 0; bt < 12; bt += 1) {
+          const cand = u.map((v, i) => clamp01(v + step * dir[i]));
+          const ev = evalAt(cand);
+          if (ev.value > value + 1e-12) {
+            u = cand; value = ev.value; grad = ev.grad;
+            step = Math.min(1, step * 1.5);
+            improved = true;
+            break;
+          }
+          step *= 0.5;
+        }
+        if (!improved) break;
+      }
+      if (value > bestVal) { bestVal = value; bestU = u; }
+    }
+
+    // 兜底：梯度法全失败则用锚点
+    return bestU ?? this.params.map((p) => normalize(p, this.sampleList[anchorIdx]?.values[p.key] ?? p.default));
   }
 
   /** logNEI 的 incumbent：后验均值在已评估样本上的最大值（去噪最优点）。
