@@ -850,6 +850,13 @@ const BayesOptimizePanel: React.FC = () => {
                   <InputNumber min={1} max={99999999} value={bayesConfig.seed} disabled={!!view.running}
                     onChange={(v) => setBayesConfig((c) => ({ ...c, seed: Number(v ?? 1) }))} style={{ width: '100%' }} />
                 </Form.Item>
+                <Form.Item style={{ marginBottom: 4 }}
+                  tooltip="开启后用对数边际似然自动学习 lengthscale 与类别维衰减系数，免手动调参（推荐）。样本过少或拟合失败会自动回退默认值。">
+                  <Checkbox checked={bayesConfig.fitHyper !== false} disabled={!!view.running}
+                    onChange={(e) => setBayesConfig((c) => ({ ...c, fitHyper: e.target.checked }))}>
+                    自动拟合 GP 核超参数（边际似然）
+                  </Checkbox>
+                </Form.Item>
               </Form>
 
               <Space wrap>

@@ -283,6 +283,7 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           q: opt.multi.q,
           categoricalKernel: opt.multi.categoricalKernel,
           mcSamples: opt.multi.mcSamples,
+          fitHyper: opt.multi.fitHyper,
         },
         params,
         constraints,

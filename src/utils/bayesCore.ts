@@ -120,6 +120,8 @@ export interface BayesConfig {
   initSampler?: InitSamplerKind;
   /** 局部信赖域参数（仅 turbo 使用） */
   trustRegion?: TrustRegionConfig;
+  /** GP 是否用边际似然自动拟合超参数（lengthscale / 类别衰减），默认 true */
+  fitHyper?: boolean;
 }
 
 export interface Suggestion {
@@ -160,6 +162,8 @@ export const DEFAULT_BAYES_CONFIG: BayesConfig = {
   seed: 20261203,
   surrogate: 'gp',
   initSampler: 'halton',
+  // 默认用边际似然自动拟合核超参数
+  fitHyper: true,
 };
 
 /** mulberry32 可复现随机数 */
@@ -340,6 +344,12 @@ export interface GpOptions {
   kernel?: GpKernelKind;
   /** mixed 模式下每列的维度类型；长度应与输入维度一致，缺省视为 continuous */
   dimKinds?: ParamKind[];
+  /** 是否用边际似然自动拟合 lengthscale / 类别衰减系数（默认 true） */
+  fitHyper?: boolean;
+  /** 连续/有序维 lengthscale 初值 */
+  lengthscale?: number;
+  /** 类别维「不同档」相关系数初值（0~1） */
+  catCorr?: number;
 }
 
 export class GaussianProcess {
@@ -348,7 +358,11 @@ export class GaussianProcess {
   private yStd = 1;
   private alpha: number[] = [];
   private L: number[][] = [];
-  private lengthscale = 0.28;
+  /** 连续/有序维 lengthscale（拟合后为最优值） */
+  private lengthscale = 0.5;
+  /** 类别维「不同档」相关系数：同档=1，不同档=catCorr（拟合后为最优值） */
+  private catCorr = 0.45;
+  private fitHyper: boolean;
   private jitter = 1e-6;
   private noiseStd: number;
   private kernelKind: GpKernelKind;
@@ -358,9 +372,17 @@ export class GaussianProcess {
   constructor(noiseStd = 0, options: GpOptions = {}) {
     this.noiseStd = Math.max(0, noiseStd);
     this.kernelKind = options.kernel ?? 'rbf';
+    this.fitHyper = options.fitHyper !== false;
+    if (options.lengthscale && options.lengthscale > 0) this.lengthscale = options.lengthscale;
+    if (options.catCorr && options.catCorr > 0 && options.catCorr < 1) this.catCorr = options.catCorr;
     if (options.dimKinds) {
       this.catDims = options.dimKinds.map((k) => k === 'categorical');
     }
+  }
+
+  /** 是否存在类别维（决定是否拟合 catCorr） */
+  private get hasCatDims(): boolean {
+    return this.catDims.some((c) => c);
   }
 
   fit(X: number[][], y: number[]): void {
@@ -372,6 +394,15 @@ export class GaussianProcess {
     const yn = y.map((v) => (v - this.yMean) / this.yStd);
     // 观测噪声方差（归一化尺度）
     const noiseVar = this.noiseStd * this.noiseStd;
+
+    // 边际似然拟合超参数：样本太少（<6）时似然不可靠，沿用默认值
+    if (this.fitHyper && n >= 6) {
+      try {
+        this.optimizeHyper(yn, noiseVar);
+      } catch {
+        /* 拟合失败保留默认值，不影响主流程 */
+      }
+    }
 
     let jitter = this.jitter;
     for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -396,6 +427,94 @@ export class GaussianProcess {
     this.alpha = [];
   }
 
+  /** 给定超参数下的对数边际似然；Cholesky 失败返回 -Infinity */
+  private logMarginalLikelihood(yn: number[], noiseVar: number, ls: number, catCorr: number): number {
+    const prevLs = this.lengthscale;
+    const prevCat = this.catCorr;
+    this.lengthscale = ls;
+    this.catCorr = catCorr;
+    try {
+      const n = yn.length;
+      const K: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i; j < n; j += 1) {
+          const k = this.kernel(this.X[i], this.X[j]);
+          K[i][j] = k;
+          K[j][i] = k;
+        }
+        K[i][i] += noiseVar + this.jitter;
+      }
+      const L = this.tryCholesky(K);
+      if (!L) return -Infinity;
+      const alpha = this.solve(L, yn);
+      let quad = 0;
+      for (let i = 0; i < n; i += 1) quad += yn[i] * alpha[i];
+      let logDet = 0;
+      for (let i = 0; i < n; i += 1) logDet += Math.log(L[i][i]);
+      return -0.5 * quad - logDet - 0.5 * n * Math.log(2 * Math.PI);
+    } finally {
+      this.lengthscale = prevLs;
+      this.catCorr = prevCat;
+    }
+  }
+
+  /** 黄金分割在 [lo,hi] 上最大化一维目标 */
+  private goldenMax(f: (v: number) => number, lo: number, hi: number, iters = 24): number {
+    const gr = (Math.sqrt(5) - 1) / 2;
+    let a = lo;
+    let b = hi;
+    let c = b - gr * (b - a);
+    let d = a + gr * (b - a);
+    let fc = f(c);
+    let fd = f(d);
+    for (let i = 0; i < iters; i += 1) {
+      if (fc > fd) {
+        b = d; d = c; fd = fc;
+        c = b - gr * (b - a); fc = f(c);
+      } else {
+        a = c; c = d; fc = fd;
+        d = a + gr * (b - a); fd = f(d);
+      }
+    }
+    return (a + b) / 2;
+  }
+
+  /** 坐标上升最大化边际似然：先固定 catCorr 优化 ls，再反过来，重复 2 轮。
+   *  在对数空间优化 ls、对 [eps,1-eps] 区间优化 catCorr，避免越界。 */
+  private optimizeHyper(yn: number[], noiseVar: number): void {
+    const defaultLs = this.lengthscale;
+    const defaultCat = this.catCorr;
+    const base = this.logMarginalLikelihood(yn, noiseVar, defaultLs, defaultCat);
+
+    let ls = defaultLs;
+    let cat = defaultCat;
+    const lnLo = Math.log(0.05);
+    const lnHi = Math.log(3);
+    const catLo = 0.02;
+    const catHi = 0.95;
+    const optimizeCat = this.hasCatDims;
+
+    for (let round = 0; round < 2; round += 1) {
+      // 1) 固定 catCorr，优化 ln(lengthscale)
+      const lnBest = this.goldenMax((lnLs) => this.logMarginalLikelihood(yn, noiseVar, Math.exp(lnLs), cat), lnLo, lnHi);
+      ls = Math.exp(lnBest);
+      if (optimizeCat) {
+        // 2) 固定 ls，优化 catCorr
+        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, ls, cc), catLo, catHi);
+      }
+    }
+
+    const improved = this.logMarginalLikelihood(yn, noiseVar, ls, cat);
+    // 仅在确实更优时采纳（避免优化数值问题导致退化）
+    if (improved > base && Number.isFinite(improved)) {
+      this.lengthscale = ls;
+      this.catCorr = cat;
+    }
+    // 兜底合法性
+    if (!(this.lengthscale > 0)) this.lengthscale = defaultLs;
+    if (!(this.catCorr > 0 && this.catCorr < 1)) this.catCorr = defaultCat;
+  }
+
   predict(x: number[]): { mu: number; sigma: number } {
     const n = this.X.length;
     if (n === 0 || this.L.length === 0) return { mu: this.yMean, sigma: this.yStd };
@@ -416,11 +535,10 @@ export class GaussianProcess {
     return (1 + s + (s * s) / 3) * Math.exp(-s);
   }
 
-  /** 类别核（一维）：相等=1，不等=exp(-1/(2ls²))，即用「相等与否」作为距离 */
+  /** 类别核（一维）：相等=1，不等=catCorr（独立于连续维 lengthscale） */
   private categorical_1d(diff: number): number {
-    // 归一化空间里不同档位差 > 一个小阈值即视为「不同类别」
-    const different = Math.abs(diff) > 0.5; // 1-bit 场景；多档时调用方已用相等判等
-    return different ? Math.exp(-1 / (2 * this.lengthscale * this.lengthscale)) : 1;
+    const different = Math.abs(diff) > 1e-9;
+    return different ? this.catCorr : 1;
   }
 
   private kernel(a: number[], b: number[]): number {
@@ -430,12 +548,13 @@ export class GaussianProcess {
     if (this.kernelKind === 'mixed') {
       // 混合核：逐维乘积。类别维用相等判等（无序档位按是否同档），
       // 连续/有序维用 Matérn 5/2。等价 BoTorch MixedSingleTaskGP 的乘积核。
+      // 类别维衰减用独立的 catCorr，不再复用连续维的 lengthscale。
       let prod = 1;
       for (let i = 0; i < d; i += 1) {
         if (this.catDims[i]) {
-          // 类别维：在归一化输入下，只有「完全同一个档位」才判为相等
+          // 类别维：只有「完全同一个档位」才判为相等，不同档按 catCorr 衰减
           const same = Math.abs(a[i] - b[i]) < 1e-9;
-          if (!same) prod *= Math.exp(-1 / (2 * ls * ls));
+          if (!same) prod *= this.catCorr;
         } else {
           prod *= this.matern52_1d(a[i] - b[i]);
         }
@@ -861,6 +980,7 @@ function createSurrogate(
   seed: number,
   noiseStd: number,
   params: ParamSpec[],
+  fitHyper = true,
 ): SurrogateModel {
   // 维度类型：未标注默认 continuous；离散参数若是 1-bit 或自定义列表，用户可显式标 categorical
   const dimKinds: ParamKind[] = params.map((p) => p.kind ?? 'continuous');
@@ -883,7 +1003,7 @@ function createSurrogate(
     case 'turbo':
     case 'gp':
     default:
-      return new GaussianProcess(noiseStd, { kernel: mixedKernel, dimKinds });
+      return new GaussianProcess(noiseStd, { kernel: mixedKernel, dimKinds, fitHyper });
   }
 }
 
@@ -930,7 +1050,9 @@ export class BayesianOptimizer {
     // 冷启动随机流与主随机流分开，避免相互消耗影响复现
     this.initRng = makeRng((config.seed ^ 0x5bd1e995) >>> 0);
     // noise 为「分数标准差的比例」：0.01 表示抖动约为分数标准差的 1%
-    this.surrogate = createSurrogate(config.surrogate, config.seed, config.noise ?? 0, params);
+    this.surrogate = createSurrogate(
+      config.surrogate, config.seed, config.noise ?? 0, params, config.fitHyper !== false,
+    );
     const tr = config.trustRegion || {};
     this.trInitRadius = tr.initRadius ?? 0.3;
     this.trMinRadius = tr.minRadius ?? 0.02;

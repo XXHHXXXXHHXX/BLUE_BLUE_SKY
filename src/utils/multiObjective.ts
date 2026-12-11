@@ -47,6 +47,8 @@ export interface MultiObjectiveConfig {
   categoricalKernel?: boolean;
   /** 蒙特卡洛采样数（后验积分精度，默认 64） */
   mcSamples?: number;
+  /** 每个目标 GP 是否用边际似然自动拟合超参数，默认 true */
+  fitHyper?: boolean;
 }
 
 export const DEFAULT_MULTI_CONFIG: MultiObjectiveConfig = {
@@ -57,6 +59,7 @@ export const DEFAULT_MULTI_CONFIG: MultiObjectiveConfig = {
   q: 1,
   categoricalKernel: true,
   mcSamples: 24,
+  fitHyper: true,
 };
 
 /** 一条多目标样本：参数取值 + 各目标原始值 */
@@ -232,7 +235,7 @@ export class MultiObjectiveOptimizer {
     const kernel = hasCat ? 'mixed' : 'matern52';
     this.gps = this.terms.map(() => new GaussianProcess(
       this.config.noise ?? 0,
-      { kernel, dimKinds },
+      { kernel, dimKinds, fitHyper: this.config.fitHyper !== false },
     ));
   }
 

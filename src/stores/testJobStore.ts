@@ -212,6 +212,8 @@ export interface OptimizationJobConfig {
     initSampler?: 'halton' | 'lhs' | 'sobol' | 'stratified';
     /** 局部信赖域参数（仅 turbo 使用） */
     trustRegion?: { initRadius?: number; minRadius?: number; maxRadius?: number };
+    /** GP 是否用边际似然自动拟合超参数（默认 true） */
+    fitHyper?: boolean;
   };
   /** 目标分数名（多分数时选一个最大化；为空取主分数） */
   scoreName?: string;
@@ -258,6 +260,8 @@ export interface MultiObjectiveJobConfig {
   q?: number;
   categoricalKernel?: boolean;
   mcSamples?: number;
+  /** 每个目标 GP 是否用边际似然自动拟合超参数（默认 true） */
+  fitHyper?: boolean;
 }
 
 /** 流水线阶段配置 */

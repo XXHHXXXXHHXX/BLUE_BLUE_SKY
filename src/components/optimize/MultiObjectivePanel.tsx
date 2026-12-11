@@ -546,6 +546,13 @@ const MultiObjectivePanel: React.FC = () => {
                   <Slider min={0} max={0.3} step={0.01} value={multiConfig.noise}
                     onChange={(v) => setMultiConfig((c) => ({ ...c, noise: v }))} />
                 </Form.Item>
+                <Form.Item style={{ marginBottom: 4 }}
+                  tooltip="开启后每个目标 GP 用对数边际似然自动学习 lengthscale 与类别维衰减系数，免手动调参（推荐）。样本过少或拟合失败会自动回退默认值。">
+                  <Checkbox checked={multiConfig.fitHyper !== false}
+                    onChange={(e) => setMultiConfig((c) => ({ ...c, fitHyper: e.target.checked }))}>
+                    自动拟合 GP 核超参数（边际似然）
+                  </Checkbox>
+                </Form.Item>
               </Form>
             </Card>
 
