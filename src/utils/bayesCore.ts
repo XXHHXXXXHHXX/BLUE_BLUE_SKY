@@ -1244,6 +1244,30 @@ export class BayesianOptimizer {
     );
   }
 
+  /** 去噪最优：按参数组合聚合所有重复测量取均值，再挑均值最高者。
+   *
+   *  噪声远大于参数真实效应时，单次最高分常是噪声尖峰（实测同配置重复测量
+   *  极差可达 6.7 万、而参数主效应多数 < 1σ）。用重复测量均值排序能显著降低
+   *  「把幸运样本当最优」的概率；只测过一次的组合按单次分参与比较。 */
+  robustBest(): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
+    if (this.sampleList.length === 0) return undefined;
+    const groups = new Map<string, { values: Record<string, number>; sum: number; n: number; max: number }>();
+    for (const s of this.sampleList) {
+      const key = this.params.map((p) => s.values[p.key]).join(',');
+      const g = groups.get(key);
+      if (g) { g.sum += s.score; g.n += 1; g.max = Math.max(g.max, s.score); }
+      else groups.set(key, { values: { ...s.values }, sum: s.score, n: 1, max: s.score });
+    }
+    let bestKey = '';
+    let bestMean = -Infinity;
+    for (const [key, g] of groups) {
+      const m = g.sum / g.n;
+      if (m > bestMean) { bestMean = m; bestKey = key; }
+    }
+    const g = groups.get(bestKey)!;
+    return { values: g.values, score: g.sum / g.n, count: g.n, rawBest: g.max };
+  }
+
   convergence(): ConvergencePoint[] {
     const out: ConvergencePoint[] = [];
     let best = -Infinity;

@@ -679,14 +679,21 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       );
       addJobLog(jobId, 'complete', `多目标寻优完成，帕累托前沿 ${front.length} 个非支配解`);
     } else {
-      const best = singleOpt!.best();
-      addJobLog(
-        jobId,
-        'complete',
-        best
-          ? `寻优完成，最优目标值 ${best.score}（第 ${best.iteration} 轮）`
-          : '寻优完成',
-      );
+      const rawBest = singleOpt!.best();
+      const robust = singleOpt!.robustBest();
+      // 报告去噪最优（重复测量均值最高），并附原始单次最高分作对照：
+      // 两者接近说明最优可信；差距大说明参数效应被噪声淹没，需更多重复测量。
+      if (robust && rawBest) {
+        addJobLog(
+          jobId,
+          'complete',
+          `寻优完成，去噪最优目标值 ${robust.score.toFixed(1)}（该组合重复测量 ${robust.count} 次；` +
+          `参数 ${Object.entries(robust.values).map(([k, v]) => `${k}=${v}`).join(', ')}）；` +
+          `原始单次最高 ${rawBest.score}（第 ${rawBest.iteration} 轮）`,
+        );
+      } else {
+        addJobLog(jobId, 'complete', '寻优完成');
+      }
     }
     updateJob(jobId, { status: 'completed' });
   } catch (error) {
