@@ -654,10 +654,9 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           addJobLog(jobId, 'warning', '已跳过该点（多目标模型不学习无效样本）');
           continue;
         }
-        // 单目标：用当前最优分数回填，避免模型学习到错误的低分
-        const fallback = singleOpt!.best()?.score ?? 0;
-        singleOpt!.observe(suggestion, fallback);
-        addJobLog(jobId, 'warning', `已跳过该点（以当前最优 ${fallback.toFixed(1)} 回填，避免污染模型）`);
+        // 单目标：该点评估无效，不喂给模型（避免把非法配置当成"像最优一样好"而反复推荐）
+        singleOpt!.discard();
+        addJobLog(jobId, 'warning', '已跳过该点（无效配置不参与模型训练，避免污染后验）');
         continue;
       }
 

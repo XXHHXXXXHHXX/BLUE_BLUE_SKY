@@ -156,7 +156,7 @@ export const DEFAULT_BAYES_CONFIG: BayesConfig = {
   maxIterations: 60,
   initSamples: 12,
   kappa: 2.0,
-  // 单目标混合核默认 qLogNEI：带噪实测更稳，后期精调梯度平滑
+  // 单目标混合核默认 qLogNEI：对后验期望取 log，带噪实测更稳
   acquisition: 'lognei',
   noise: 0.01,
   seed: 20261203,
@@ -1115,6 +1115,37 @@ function normPdf(z: number): number {
   return Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI);
 }
 
+/** 标准正态分位函数（Acklam 有理逼近，|误差|<1.15e-9），用于 qLogNEI 的分位点求积 */
+function normQuantile(p: number): number {
+  const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2,
+    1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2,
+    6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838,
+    -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996,
+    3.754408661907416];
+  const plow = 0.02425;
+  const phigh = 1 - plow;
+  let x: number;
+  if (q < plow) {
+    const r = Math.sqrt(-2 * Math.log(q));
+    x = (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5])
+      / ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+  } else if (q <= phigh) {
+    const r = q - 0.5;
+    const s = r * r;
+    x = (((((a[0] * s + a[1]) * s + a[2]) * s + a[3]) * s + a[4]) * s + a[5]) * r
+      / (((((b[0] * s + b[1]) * s + b[2]) * s + b[3]) * s + b[4]) * s + 1);
+  } else {
+    const r = Math.sqrt(-2 * Math.log(1 - q));
+    x = -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5])
+      / ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+  }
+  return x;
+}
+
 /** 贝叶斯优化器：suggest 产出建议，observe 回填实际执行结果 */
 export class BayesianOptimizer {
   private params: ParamSpec[];
@@ -1238,6 +1269,12 @@ export class BayesianOptimizer {
     this.pending = null;
     this.updateTrustRegion(score);
     return record;
+  }
+
+  /** 丢弃当前建议点：评估无效（脚本失败/非法配置）时调用，不写入样本、
+   *  不参与后验训练。此前用「当前最优分回填」会让模型误以为非法配置很优而反复推荐。 */
+  discard(): void {
+    this.pending = null;
   }
 
   /** 信赖域自适应：有改进则扩张，连续多轮无改进则收缩 */
@@ -1566,20 +1603,24 @@ export class BayesianOptimizer {
     }
   }
 
-  /** 解析式 NEI：高斯后验下 E[max(0, Y−best)] 的闭式解（即 EI 公式）。
-   * 与 EI 唯一的实质区别是 incumbent 用「去噪后的最优点」（后验均值最大处），
-   * 而不是含噪观测里的最大值，避免被某一次噪声尖峰抬高的假最优带偏。
-   */
-  private neiValue(mu: number, sigma: number, bestY: number): number {
-    const s = Math.max(sigma, 1e-6);
-    const z = (mu - bestY) / s;
-    return (mu - bestY) * normCdf(z) + s * normPdf(z);
-  }
-
-  /** qLogNEI：对去噪 NEI 取 log1p。对数尺度在后期精调（提升量很小）时数值更稳、
-   * 跨数量级时梯度更平滑（对齐 BoTorch qLogNEI 的 log 变换）。 */
+  /** qLogNEI：对「带噪 NEI」取对数期望，对齐 BoTorch 的 qLogNEI。
+   *
+   *  BoTorch 是 E[log1p(max(0, Y − best))]，Y 从含噪后验抽样；旧实现用
+   *  log1p(E[max(0, Y − best)])（log1p 解析 EI）。因 log1p 非线性，期望与 log
+   *  不可交换：噪声越大、提升越小时偏差越大（真实场景相对噪声≈0.43）。
+   *  这里改为后验确定性分位点求积（等价 MC、可复现）：z_k 取标准正态 (k+0.5)/S 分位，
+   *  Y_k = mu + sigma·z_k，返回 mean log1p(max(0, Y_k − best))。
+   *  sigma 用 GP 预测方差（已含观测噪声），故为「带噪」期望。 */
   private logNeiValue(mu: number, sigma: number, bestY: number): number {
-    return Math.log1p(this.neiValue(mu, sigma, bestY));
+    const s = Math.max(sigma, 1e-6);
+    const S = 32;
+    let acc = 0;
+    for (let k = 0; k < S; k += 1) {
+      const q = (k + 0.5) / S;
+      const y = mu + s * normQuantile(q);
+      acc += Math.log1p(Math.max(0, y - bestY));
+    }
+    return acc / S;
   }
 
   /** logNEI 的 incumbent：后验均值在已评估样本上的最大值（去噪最优点）。

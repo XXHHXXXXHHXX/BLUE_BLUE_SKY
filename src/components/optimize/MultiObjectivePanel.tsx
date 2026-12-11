@@ -654,11 +654,12 @@ const MultiObjectivePanel: React.FC = () => {
                                 value={param.splitBits ? 'split' : 'single'}
                                 onChange={(e) => updateParam(param.id, { splitBits: e.target.value === 'split' })}>
                                 <Radio value="single">不拆（整列作为一个类别维度）</Radio>
-                                <Radio value="split">拆成单 bit 搜索</Radio>
+                                <Radio value="split" disabled>拆成单 bit 搜索（暂不可用）</Radio>
                               </Radio.Group>
                               <div style={{ fontSize: 11, color: '#888', marginTop: 2 }}>
                                 {param.splitBits
-                                  ? '按位拆分：适合各 bit 物理语义独立的位标志参数。'
+                                  ? '按位拆分暂不可用：当前实现是按「档位索引」拆二进制位，并非按寄存器真实位域拆分，'
+                                    + '档位数非 2 的幂时与物理位不对应，请改用「不拆」。'
                                   : '不拆：用相等核建模，适合 00/01/10/11 这类整体枚举，避免虚假的按位共性。'}
                               </div>
                             </div>
