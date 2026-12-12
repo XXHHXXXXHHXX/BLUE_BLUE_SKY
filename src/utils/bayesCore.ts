@@ -1472,16 +1472,17 @@ export class BayesianOptimizer {
     const scores = this.sampleList.map((s) => s.score);
     const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
     const sd = Math.sqrt(scores.reduce((a, b) => a + (b - mean) ** 2, 0) / scores.length) || 0;
+    // 噪声 sd 估计：优先用「同配置重复测量」的组内残差——这是真实测量抖动的
+    // 无偏估计，不依赖 GP 对噪声的拟合。GP 边际似然在低噪声、y 被归一化时
+    // 常把噪声压小，会高估显著性（实测 SPEC2026 上 GP 噪声给出 z≈9，而重复
+    // 测量残差对应的 z 仅约 3）。没有重复测量时才退回 GP 拟合噪声。
     let noiseSd = 0;
-    if (this.surrogate instanceof GaussianProcess) {
-      noiseSd = Math.sqrt(this.surrogate.relativeNoiseVar) * sd;
-    }
-    if (!(noiseSd > 0)) {
-      // 退回重复测量的组内残差
+    {
       const groups = new Map<string, number[]>();
       for (const s of this.sampleList) {
         const k = this.params.map((p) => s.values[p.key]).join(',');
-        (groups.get(k) ?? groups.set(k, []).get(k)!).push(s.score);
+        const arr = groups.get(k);
+        if (arr) arr.push(s.score); else groups.set(k, [s.score]);
       }
       let ss = 0;
       let df = 0;
@@ -1492,6 +1493,9 @@ export class BayesianOptimizer {
         df += arr.length - 1;
       }
       if (df > 0) noiseSd = Math.sqrt(ss / df);
+    }
+    if (!(noiseSd > 0) && this.surrogate instanceof GaussianProcess) {
+      noiseSd = Math.sqrt(this.surrogate.relativeNoiseVar) * sd;
     }
     const gain = robust.score - defaultSample.score;
     // z 用噪声 sd 做尺度；噪声过小（确定性测试）时任何提升都算显著
