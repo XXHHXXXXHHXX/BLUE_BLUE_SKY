@@ -1457,6 +1457,48 @@ export class BayesianOptimizer {
   }
 
 
+  /** 最优相对默认基线的提升是否统计显著。
+   *
+   *  某些负载对参数几乎不敏感（实测 SPEC2026 的 729 子项：最优仅比默认高约 1%，
+   *  而重复测量抖动与之同量级）。此时「最优」很可能只是噪声涨落，照此改动寄存器
+   *  没有收益甚至有害。用「提升量 / 观测噪声 sd」得到 z 值，z 过小即判为不显著。
+   *  噪声 sd 取自 GP 拟合的观测噪声（相对 y 标准差）乘以样本 sd；无 GP 时退回
+   *  重复测量残差，仍不可得则不判负。 */
+  bestIsSignificant(): { significant: boolean; gain: number; noiseSd: number; z: number; defaultScore: number } | null {
+    if (this.sampleList.length < 4) return null;
+    const defaultSample = this.sampleList.find((s) => s.source === 'default') ?? this.sampleList[0];
+    const robust = this.robustBest();
+    if (!defaultSample || !robust) return null;
+    const scores = this.sampleList.map((s) => s.score);
+    const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
+    const sd = Math.sqrt(scores.reduce((a, b) => a + (b - mean) ** 2, 0) / scores.length) || 0;
+    let noiseSd = 0;
+    if (this.surrogate instanceof GaussianProcess) {
+      noiseSd = Math.sqrt(this.surrogate.relativeNoiseVar) * sd;
+    }
+    if (!(noiseSd > 0)) {
+      // 退回重复测量的组内残差
+      const groups = new Map<string, number[]>();
+      for (const s of this.sampleList) {
+        const k = this.params.map((p) => s.values[p.key]).join(',');
+        (groups.get(k) ?? groups.set(k, []).get(k)!).push(s.score);
+      }
+      let ss = 0;
+      let df = 0;
+      for (const arr of groups.values()) {
+        if (arr.length < 2) continue;
+        const m = arr.reduce((a, b) => a + b, 0) / arr.length;
+        for (const v of arr) ss += (v - m) ** 2;
+        df += arr.length - 1;
+      }
+      if (df > 0) noiseSd = Math.sqrt(ss / df);
+    }
+    const gain = robust.score - defaultSample.score;
+    // z 用噪声 sd 做尺度；噪声过小（确定性测试）时任何提升都算显著
+    const z = noiseSd > 1e-9 ? gain / noiseSd : Number.POSITIVE_INFINITY;
+    return { significant: gain > 0 && (noiseSd <= 1e-9 || z >= 2), gain, noiseSd, z, defaultScore: defaultSample.score };
+  }
+
   /** 收敛早停判定（可选）。
    *
    *  评估很贵的场景（如 SPEC 单轮 5~10 分钟）跑到 200 轮不现实，而实测通常在

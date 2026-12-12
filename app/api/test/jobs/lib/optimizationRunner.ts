@@ -705,6 +705,24 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           `参数 ${Object.entries(robust.values).map(([k, v]) => `${k}=${v}`).join(', ')}）；` +
           `原始单次最高 ${rawBest.score}（第 ${rawBest.iteration} 轮）`,
         );
+        // 准确性守卫：最优相对默认基线的提升若未超过观测噪声，明确提示不要据此改动，
+        // 避免把噪声涨落当成真实优化收益（对参数不敏感的负载尤其常见）。
+        const sig = singleOpt!.bestIsSignificant();
+        if (sig && !sig.significant) {
+          addJobLog(
+            jobId,
+            'warning',
+            `最优提升未超过观测噪声（提升 ${sig.gain.toFixed(2)} vs 噪声 sd ${sig.noiseSd.toFixed(2)}，` +
+            `z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）：该负载可能对参数不敏感，` +
+            `不建议据此改动寄存器；可增大迭代轮数或改用更具区分度的子项。`,
+          );
+        } else if (sig && sig.significant) {
+          addJobLog(
+            jobId,
+            'complete',
+            `最优较默认基线提升显著（+${sig.gain.toFixed(2)}，z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）`,
+          );
+        }
       } else {
         addJobLog(jobId, 'complete', '寻优完成');
       }
