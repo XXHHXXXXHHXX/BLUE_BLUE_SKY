@@ -1462,8 +1462,14 @@ export class BayesianOptimizer {
    *  某些负载对参数几乎不敏感（实测 SPEC2026 的 729 子项：最优仅比默认高约 1%，
    *  而重复测量抖动与之同量级）。此时「最优」很可能只是噪声涨落，照此改动寄存器
    *  没有收益甚至有害。用「提升量 / 观测噪声 sd」得到 z 值，z 过小即判为不显著。
-   *  噪声 sd 取自 GP 拟合的观测噪声（相对 y 标准差）乘以样本 sd；无 GP 时退回
-   *  重复测量残差，仍不可得则不判负。 */
+   *  噪声 sd 优先取同配置重复测量的组内残差（无偏，不受 GP 噪声拟合偏小影响）；
+   *  无重复测量时才退回 GP 拟合噪声。
+   *
+   *  还要扣「选择偏差（winner's curse）」：从 N 个各测一次的配置里挑「最高」，
+   *  即便这些配置真实等价，其最高值也会系统性比真均值高约 E[max_N] 个噪声 sd。
+   *  实测 CoreMark（相对噪声 ~4%、最优仅单次测量）：单次挑出的「最优」比默认高
+   *  16.9%、z=3.8 看似显著，但 6 次重复复测后 winner 与 default 完全重叠，
+   *  增益实为噪声。故当最优配置仅测过少数几次时，从增益里扣除该选择虚高。 */
   bestIsSignificant(): { significant: boolean; gain: number; noiseSd: number; z: number; defaultScore: number } | null {
     if (this.sampleList.length < 4) return null;
     const defaultSample = this.sampleList.find((s) => s.source === 'default') ?? this.sampleList[0];
@@ -1477,13 +1483,14 @@ export class BayesianOptimizer {
     // 常把噪声压小，会高估显著性（实测 SPEC2026 上 GP 噪声给出 z≈9，而重复
     // 测量残差对应的 z 仅约 3）。没有重复测量时才退回 GP 拟合噪声。
     let noiseSd = 0;
+    // 每个配置（键＝参数组合）的测量次数，用于评估「最优」是否只是单次挑选。
+    const groups = new Map<string, number[]>();
+    for (const s of this.sampleList) {
+      const k = this.params.map((p) => s.values[p.key]).join(',');
+      const arr = groups.get(k);
+      if (arr) arr.push(s.score); else groups.set(k, [s.score]);
+    }
     {
-      const groups = new Map<string, number[]>();
-      for (const s of this.sampleList) {
-        const k = this.params.map((p) => s.values[p.key]).join(',');
-        const arr = groups.get(k);
-        if (arr) arr.push(s.score); else groups.set(k, [s.score]);
-      }
       let ss = 0;
       let df = 0;
       for (const arr of groups.values()) {
@@ -1497,10 +1504,31 @@ export class BayesianOptimizer {
     if (!(noiseSd > 0) && this.surrogate instanceof GaussianProcess) {
       noiseSd = Math.sqrt(this.surrogate.relativeNoiseVar) * sd;
     }
-    const gain = robust.score - defaultSample.score;
-    // z 用噪声 sd 做尺度；噪声过小（确定性测试）时任何提升都算显著
-    const z = noiseSd > 1e-9 ? gain / noiseSd : Number.POSITIVE_INFINITY;
-    return { significant: gain > 0 && (noiseSd <= 1e-9 || z >= 2), gain, noiseSd, z, defaultScore: defaultSample.score };
+    const rawGain = robust.score - defaultSample.score;
+
+    // 选择偏差（winner's curse）校正：从 Nc 个候选里挑「最高」，即便它们真实等价，
+    // 最高值的期望也会比真均值高约 E[max_Nc] 个噪声 sd。这是从多个各测一次的
+    // 配置里挑冠军的固有偏差。若最优配置已被 k 次重复测量取均值（robust=均值），
+    // 偏差按 1/√k 收缩。默认基线也是单次测量，故两点比较的尺度用 √2·noiseSd。
+    let selectionBias = 0;
+    if (noiseSd > 1e-9) {
+      const configCount = Math.max(1, groups.size);
+      const bestCount = Math.max(1, robust.count);
+      // E[max of ~Nc iid N(0,1)] 近似
+      const emax = configCount > 1 ? Math.sqrt(2 * Math.log(configCount)) : 0;
+      selectionBias = noiseSd * emax / Math.sqrt(bestCount);
+    }
+    const denomSd = noiseSd * Math.SQRT2;
+    const adjGain = rawGain - selectionBias;
+    // z 用校正后增益 / 两点尺度；噪声过小（确定性测试）时任何提升都算显著
+    const z = denomSd > 1e-9 ? adjGain / denomSd : Number.POSITIVE_INFINITY;
+    return {
+      significant: rawGain > 0 && adjGain > 0 && (denomSd <= 1e-9 || z >= 2),
+      gain: rawGain,
+      noiseSd,
+      z,
+      defaultScore: defaultSample.score,
+    };
   }
 
   /** 收敛早停判定（可选）。

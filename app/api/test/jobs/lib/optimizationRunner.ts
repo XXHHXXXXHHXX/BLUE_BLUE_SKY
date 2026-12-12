@@ -713,14 +713,15 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
             jobId,
             'warning',
             `最优提升未超过观测噪声（提升 ${sig.gain.toFixed(2)} vs 噪声 sd ${sig.noiseSd.toFixed(2)}，` +
-            `z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）：该负载可能对参数不敏感，` +
-            `不建议据此改动寄存器；可增大迭代轮数或改用更具区分度的子项。`,
+            `校正选择偏差后 z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）：该负载可能对参数不敏感，` +
+            `或最优配置尚未重复测量（单次挑出的最高分含「最大值偏差」，会系统性偏高）。` +
+            `不建议据此改动寄存器；可增大迭代轮数、增加重复测量或改用更具区分度的子项。`,
           );
         } else if (sig && sig.significant) {
           addJobLog(
             jobId,
             'complete',
-            `最优较默认基线提升显著（+${sig.gain.toFixed(2)}，z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）`,
+            `最优较默认基线提升显著（+${sig.gain.toFixed(2)}，校正选择偏差后 z=${Number.isFinite(sig.z) ? sig.z.toFixed(2) : '∞'}）`,
           );
         }
       } else {
