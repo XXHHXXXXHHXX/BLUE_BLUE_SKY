@@ -17,6 +17,8 @@ export interface TestPackageMeta {
   updatedAt: string;
   /** 上传时强制指定的必填环境变量名列表 */
   requiredEnvVars?: string[];
+  /** 必填环境变量的默认值（变量名 → 默认值），运行时可覆盖 */
+  envVarDefaults?: Record<string, string>;
 }
 
 /** 确保目录存在 */

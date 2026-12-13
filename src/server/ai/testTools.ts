@@ -54,6 +54,7 @@ export function listTestPackages(): Array<Record<string, unknown>> {
     filename: pkg.filename,
     size: pkg.size,
     requiredEnvVars: pkg.requiredEnvVars ?? [],
+    envVarDefaults: pkg.envVarDefaults ?? {},
     updatedAt: pkg.updatedAt,
   }));
 }

@@ -885,7 +885,8 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
       if (pkg?.requiredEnvVars && pkg.requiredEnvVars.length > 0) {
         for (const envKey of pkg.requiredEnvVars) {
           const envValue = tab.powerTestConfig.envVars.find(e => e.key === envKey)?.value;
-          if (!envValue?.trim()) {
+          // 用户未填写时回退用例包声明的默认值
+          if (!envValue?.trim() && !pkg.envVarDefaults?.[envKey]?.trim()) {
             failValidation(`用例包要求填写环境变量 "${envKey}"`, ['package', 'envVars']);
             return;
           }
@@ -913,6 +914,20 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
     addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 测试包: ${selectedLibraryPackageId ? (getPackageById(selectedLibraryPackageId)?.name || selectedLibraryPackageId) : packageFile!.name}`);
 
     const envVars = tab.powerTestConfig.envVars.filter(e => e.key.trim());
+    // 必填环境变量：用户未填写的补上用例包默认值
+    if (selectedLibraryPackageId) {
+      const pkg = getPackageById(selectedLibraryPackageId);
+      for (const envKey of pkg?.requiredEnvVars ?? []) {
+        const defaultValue = pkg?.envVarDefaults?.[envKey]?.trim();
+        if (!defaultValue) continue;
+        const existing = envVars.find(e => e.key === envKey);
+        if (!existing) {
+          envVars.push({ key: envKey, value: defaultValue });
+        } else if (!existing.value.trim()) {
+          existing.value = defaultValue;
+        }
+      }
+    }
     if (envVars.length > 0) {
       addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 自定义环境变量:`);
       envVars.forEach(e => {
@@ -1114,7 +1129,8 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         const pkg = searchedPackages.find((p) => p.id === stage.packageLibraryId);
         if (pkg?.requiredEnvVars && pkg.requiredEnvVars.length > 0) {
           for (const envKey of pkg.requiredEnvVars) {
-            if (!stage.requiredEnvVarValues?.[envKey]?.trim()) {
+            // 用户未填写时回退用例包声明的默认值
+            if (!stage.requiredEnvVarValues?.[envKey]?.trim() && !pkg.envVarDefaults?.[envKey]?.trim()) {
               failValidation(`阶段 [${stage.name}] 的用例包要求填写环境变量 "${envKey}"`, stageKey);
               return;
             }
@@ -1239,8 +1255,23 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           : null;
         const template = mergedStageTemplate ?? singleTemplate;
         const baseEnvVars = stage.envVars ?? template?.envVars ?? tab.powerTestConfig.envVars;
-        const requiredEnvVarEntries = Object.entries(stage.requiredEnvVarValues || {}).filter(([, v]) => v.trim());
-        const mergedEnvVars = [...baseEnvVars, ...requiredEnvVarEntries.map(([key, value]) => ({ key, value }))];
+        // 必填环境变量：用户填写优先，未填写时回退用例包声明的默认值
+        const stagePkg = stage.packageLibraryId
+          ? searchedPackages.find((p) => p.id === stage.packageLibraryId)
+          : undefined;
+        const requiredEnvVarEntries = (stagePkg?.requiredEnvVars ?? [])
+          .map((key) => {
+            const typed = stage.requiredEnvVarValues?.[key]?.trim();
+            const value = typed || stagePkg?.envVarDefaults?.[key]?.trim() || '';
+            return [key, value] as const;
+          })
+          .filter(([, v]) => v);
+        // 合并时必填变量覆盖同名的模板变量，避免默认值/填写值被旧模板值盖掉
+        const requiredKeys = new Set(requiredEnvVarEntries.map(([key]) => key));
+        const mergedEnvVars = [
+          ...baseEnvVars.filter((e) => !requiredKeys.has(e.key)),
+          ...requiredEnvVarEntries.map(([key, value]) => ({ key, value })),
+        ];
         const baseConfig = {
           iterationParams: template?.iterationParams ?? tab.powerTestConfig.iterationParams,
           adjustmentCommands: template?.adjustmentCommands ?? tab.powerTestConfig.adjustmentCommands,
@@ -3052,7 +3083,11 @@ echo "{\"score\": \${SCORE}}"
                                     <span style={{ width: 100, fontSize: 12 }}>{envKey}:</span>
                                     <Input
                                       size="small"
-                                      placeholder={`请填写 ${envKey}`}
+                                      placeholder={
+                                        selectedPkg?.envVarDefaults?.[envKey]?.trim()
+                                          ? `默认: ${selectedPkg.envVarDefaults[envKey]}`
+                                          : `请填写 ${envKey}`
+                                      }
                                       value={stage.requiredEnvVarValues?.[envKey] || ''}
                                       onChange={(e) => {
                                         updatePipelineStage(tab.id, stage.id, {
@@ -3338,7 +3373,7 @@ echo "{\"score\": \${SCORE}}"
                     return (
                       <div style={{ marginBottom: 12, padding: '8px', background: '#fffbe6', borderRadius: 4, border: '1px solid #ffe58f' }}>
                         <div style={{ fontWeight: 500, marginBottom: 8, fontSize: 12 }}>
-                          <ExclamationCircleOutlined /> 用例包要求配置以下环境变量：
+                          <ExclamationCircleOutlined /> 用例包要求配置以下环境变量（可留空使用默认值）：
                         </div>
                         {requiredEnvVars.map((envKey) => (
                           <div key={envKey} style={{ marginBottom: 6 }}>
@@ -3346,7 +3381,11 @@ echo "{\"score\": \${SCORE}}"
                               <span style={{ width: 100, fontSize: 12 }}>{envKey}:</span>
                               <Input
                                 size="small"
-                                placeholder={`请填写 ${envKey}`}
+                                placeholder={
+                                  selectedPkg?.envVarDefaults?.[envKey]?.trim()
+                                    ? `默认: ${selectedPkg.envVarDefaults[envKey]}`
+                                    : `请填写 ${envKey}`
+                                }
                                 value={tab.powerTestConfig.envVars.find(e => e.key === envKey)?.value || ''}
                                 onChange={(e) => {
                                   const existing = tab.powerTestConfig.envVars.find(existing => existing.key === envKey);

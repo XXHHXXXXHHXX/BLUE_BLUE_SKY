@@ -59,6 +59,8 @@ interface TestPackageMeta {
   updatedAt: string;
   /** 上传时强制指定的必填环境变量名列表 */
   requiredEnvVars?: string[];
+  /** 必填环境变量的默认值（变量名 → 默认值），运行时可覆盖 */
+  envVarDefaults?: Record<string, string>;
   /** 所属分组 ID；为空表示未分组 */
   groupId?: string | null;
   // 旧数据兼容字段
@@ -385,6 +387,36 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: true, updated: ids.length });
     }
 
+    // 更新用例包的必填环境变量与默认值（内置包不支持）
+    if (body.envConfig !== undefined) {
+      const id = (body as { id?: string }).id;
+      if (!id) {
+        return NextResponse.json({ success: false, message: '缺少包ID' }, { status: 400 });
+      }
+      const index = loadIndex();
+      const pkg = index.find((p) => p.id === id);
+      if (!pkg) {
+        return NextResponse.json({ success: false, message: '内置用例包不支持修改环境变量配置' }, { status: 400 });
+      }
+      const requiredEnvVars = Array.isArray(body.envConfig?.requiredEnvVars)
+        ? (body.envConfig.requiredEnvVars as string[]).map((s) => String(s).trim()).filter(Boolean)
+        : [];
+      const rawDefaults = body.envConfig?.envVarDefaults;
+      // 只保留仍在必填列表中的变量，避免删除变量后残留默认值
+      const envVarDefaults: Record<string, string> = {};
+      if (rawDefaults && typeof rawDefaults === 'object') {
+        for (const key of requiredEnvVars) {
+          const value = (rawDefaults as Record<string, unknown>)[key];
+          if (typeof value === 'string' && value.trim()) envVarDefaults[key] = value;
+        }
+      }
+      pkg.requiredEnvVars = requiredEnvVars;
+      pkg.envVarDefaults = envVarDefaults;
+      pkg.updatedAt = new Date().toISOString();
+      saveIndex(index);
+      return NextResponse.json({ success: true, package: pkg });
+    }
+
     // 重命名用例包
     if (name !== undefined && groupId === undefined) {
       const id = (body as { id?: string }).id;
@@ -432,6 +464,23 @@ export async function POST(request: NextRequest) {
       ? requiredEnvVarsStr.split(',').map((s) => s.trim()).filter(Boolean)
       : [];
 
+    // 环境变量默认值：JSON 字符串 { KEY: value }，只保留已声明的必填变量
+    const envVarDefaultsStr = (formData.get('envVarDefaults') as string) || '';
+    const envVarDefaults: Record<string, string> = {};
+    if (envVarDefaultsStr) {
+      try {
+        const parsed = JSON.parse(envVarDefaultsStr);
+        if (parsed && typeof parsed === 'object') {
+          for (const key of requiredEnvVars) {
+            const value = (parsed as Record<string, unknown>)[key];
+            if (typeof value === 'string' && value.trim()) envVarDefaults[key] = value;
+          }
+        }
+      } catch {
+        // 解析失败按无默认值处理
+      }
+    }
+
     const id = `pkg-${Date.now()}`;
     const now = new Date().toISOString();
 
@@ -462,6 +511,7 @@ export async function POST(request: NextRequest) {
       createdAt: now,
       updatedAt: now,
       requiredEnvVars,
+      envVarDefaults,
     };
     index.push(newPackage);
     saveIndex(index);

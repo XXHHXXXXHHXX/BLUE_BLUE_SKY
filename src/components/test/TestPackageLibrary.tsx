@@ -14,6 +14,8 @@ import {
   message,
   Descriptions,
   Empty,
+  Row,
+  Col,
 } from 'antd';
 import {
   PlusOutlined,
@@ -23,6 +25,8 @@ import {
   SearchOutlined,
   DownloadOutlined,
   EditOutlined,
+  SettingOutlined,
+  MinusCircleOutlined,
 } from '@ant-design/icons';
 import type { UploadFile } from 'antd/es/upload';
 import {
@@ -56,6 +60,7 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
     searchPackages,
     downloadPackage,
     fetchPackages,
+    updatePackageEnvVars,
   } = useTestPackageStore();
   const [searchKeyword, setSearchKeyword] = useState('');
   const [uploadForm] = Form.useForm();
@@ -64,6 +69,10 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
   const [showUploadForm, setShowUploadForm] = useState(false);
   /** 正在在线编辑的包（null 表示编辑器关闭） */
   const [editingPackage, setEditingPackage] = useState<{ id: string; name: string } | null>(null);
+  /** 正在配置环境变量的包（null 表示弹窗关闭） */
+  const [envConfigPackage, setEnvConfigPackage] = useState<TestPackage | null>(null);
+  const [envConfigForm] = Form.useForm();
+  const [envConfigSaving, setEnvConfigSaving] = useState(false);
 
   const mainModal = useMaximizableModal({ minWidth: 1200, minPageSize: 5, maxPageSize: 25 });
 
@@ -90,6 +99,19 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
       return;
     }
 
+    const requiredEnvVars: string[] = values.requiredEnvVars
+      ? values.requiredEnvVars.split(',').map((s: string) => s.trim()).filter(Boolean)
+      : [];
+    // 默认值按「KEY=value」每行一条解析，只保留已声明的必填变量
+    const envVarDefaults: Record<string, string> = {};
+    for (const line of String(values.envVarDefaults || '').split('\n')) {
+      const idx = line.indexOf('=');
+      if (idx <= 0) continue;
+      const key = line.slice(0, idx).trim();
+      const value = line.slice(idx + 1).trim();
+      if (key && value && requiredEnvVars.includes(key)) envVarDefaults[key] = value;
+    }
+
     setIsUploading(true);
     try {
       await addPackage({
@@ -98,9 +120,8 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
         filename: file.name,
         size: formatFileSize(file.size),
         file,
-        requiredEnvVars: values.requiredEnvVars
-          ? values.requiredEnvVars.split(',').map((s: string) => s.trim()).filter(Boolean)
-          : [],
+        requiredEnvVars,
+        envVarDefaults,
       });
 
       message.success('用例包上传成功');
@@ -111,6 +132,40 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
       message.error('上传失败');
     } finally {
       setIsUploading(false);
+    }
+  };
+
+  /** 打开某个包的动态环境变量配置：把 requiredEnvVars/envVarDefaults 展平成表单字段 */
+  const openEnvConfig = (pkg: TestPackage) => {
+    const entries = (pkg.requiredEnvVars || []).map((key) => ({
+      key,
+      defaultValue: pkg.envVarDefaults?.[key] || '',
+    }));
+    envConfigForm.setFieldsValue({ entries });
+    setEnvConfigPackage(pkg);
+  };
+
+  const handleSaveEnvConfig = async () => {
+    if (!envConfigPackage) return;
+    const values = await envConfigForm.validateFields();
+    const entries = (values.entries || []) as Array<{ key?: string; defaultValue?: string }>;
+    const requiredEnvVars: string[] = [];
+    const envVarDefaults: Record<string, string> = {};
+    for (const entry of entries) {
+      const key = entry.key?.trim();
+      if (!key || requiredEnvVars.includes(key)) continue;
+      requiredEnvVars.push(key);
+      if (entry.defaultValue?.trim()) envVarDefaults[key] = entry.defaultValue;
+    }
+    setEnvConfigSaving(true);
+    try {
+      await updatePackageEnvVars(envConfigPackage.id, requiredEnvVars, envVarDefaults);
+      message.success('环境变量配置已更新');
+      setEnvConfigPackage(null);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setEnvConfigSaving(false);
     }
   };
 
@@ -171,7 +226,7 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
     {
       title: '操作',
       key: 'action',
-      width: 140,
+      width: 180,
       render: (_: unknown, record: TestPackage) => (
         <Space>
           <Button
@@ -188,6 +243,15 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
               size="small"
               onClick={() => setEditingPackage({ id: record.id, name: record.name })}
               title="在线编辑包内文件"
+            />
+          )}
+          {!record.builtin && (
+            <Button
+              type="text"
+              icon={<SettingOutlined />}
+              size="small"
+              onClick={() => openEnvConfig(record)}
+              title="配置环境变量与默认值"
             />
           )}
           {!record.builtin && (
@@ -256,6 +320,12 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
               <Form.Item name="requiredEnvVars" label="必填环境变量" style={{ flex: 1 }}>
                 <Input placeholder="多个用逗号分隔，如: SERVER_IP,PORT" />
               </Form.Item>
+              <Form.Item name="envVarDefaults" label="变量默认值" style={{ flex: 1 }}>
+                <Input.TextArea
+                  autoSize={{ minRows: 1, maxRows: 3 }}
+                  placeholder="每行一条：KEY=默认值"
+                />
+              </Form.Item>
               <Form.Item label="文件" required>
                 <Upload
                   fileList={fileList}
@@ -318,6 +388,18 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
                       <Descriptions.Item label="描述" span={2}>
                         {record.description || '无'}
                       </Descriptions.Item>
+                      <Descriptions.Item label="必填环境变量" span={2}>
+                        {record.requiredEnvVars && record.requiredEnvVars.length > 0 ? (
+                          <Space size={[4, 4]} wrap>
+                            {record.requiredEnvVars.map((key) => (
+                              <Tag key={key}>
+                                {key}
+                                {record.envVarDefaults?.[key] ? ` = ${record.envVarDefaults[key]}` : ''}
+                              </Tag>
+                            ))}
+                          </Space>
+                        ) : '无'}
+                      </Descriptions.Item>
                     </Descriptions>
                     {BUILTIN_TEMPLATES[record.id] && (
                       <div>
@@ -355,6 +437,62 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
         onClose={() => setEditingPackage(null)}
         onChanged={() => fetchPackages()}
       />
+
+      <Modal
+        title={`环境变量配置 - ${envConfigPackage?.name ?? ''}`}
+        open={!!envConfigPackage}
+        onCancel={() => setEnvConfigPackage(null)}
+        onOk={handleSaveEnvConfig}
+        confirmLoading={envConfigSaving}
+        okText="保存"
+        cancelText="取消"
+        destroyOnClose
+      >
+        <div style={{ color: '#666', fontSize: 12, marginBottom: 12 }}>
+          声明用例包运行所需的环境变量及默认值。运行时可在执行面板中覆盖默认值；未覆盖时使用这里的默认值。
+        </div>
+        <Form form={envConfigForm} layout="vertical" preserve={false}>
+          <Form.List name="entries">
+            {(fields, { add, remove }) => (
+              <>
+                {fields.length === 0 && (
+                  <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无环境变量，点击下方按钮添加" />
+                )}
+                {fields.map((field) => (
+                  <Row key={field.key} gutter={8} style={{ marginBottom: 8 }}>
+                    <Col span={9}>
+                      <Form.Item
+                        {...field}
+                        name={[field.name, 'key']}
+                        rules={[{ required: true, message: '请输入变量名' }]}
+                        style={{ marginBottom: 0 }}
+                      >
+                        <Input placeholder="变量名，如 BENCH_CPUS" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item {...field} name={[field.name, 'defaultValue']} style={{ marginBottom: 0 }}>
+                        <Input placeholder="默认值（可留空）" />
+                      </Form.Item>
+                    </Col>
+                    <Col span={3}>
+                      <Button
+                        type="text"
+                        danger
+                        icon={<MinusCircleOutlined />}
+                        onClick={() => remove(field.name)}
+                      />
+                    </Col>
+                  </Row>
+                ))}
+                <Button type="dashed" onClick={() => add({ key: '', defaultValue: '' })} block icon={<PlusOutlined />}>
+                  添加环境变量
+                </Button>
+              </>
+            )}
+          </Form.List>
+        </Form>
+      </Modal>
     </>
   );
 };

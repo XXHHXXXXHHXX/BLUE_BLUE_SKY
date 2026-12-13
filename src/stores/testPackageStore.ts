@@ -14,6 +14,8 @@ export interface TestPackage {
   builtin?: boolean;
   /** 上传时强制指定的必填环境变量名列表 */
   requiredEnvVars?: string[];
+  /** 必填环境变量的默认值（变量名 → 默认值），运行时可覆盖 */
+  envVarDefaults?: Record<string, string>;
   /** 所属分组 ID；为空表示未分组 */
   groupId?: string | null;
 }
@@ -39,6 +41,7 @@ interface TestPackageState {
   downloadPackage: (id: string) => Promise<void>;
   searchPackages: (keyword: string) => TestPackage[];
   renamePackage: (id: string, name: string) => Promise<void>;
+  updatePackageEnvVars: (id: string, requiredEnvVars: string[], envVarDefaults: Record<string, string>) => Promise<void>;
   addGroup: (name: string) => Promise<TestPackageGroup>;
   renameGroup: (id: string, name: string) => Promise<void>;
   removeGroup: (id: string) => Promise<void>;
@@ -79,6 +82,9 @@ export const useTestPackageStore = create<TestPackageState>()(
       formData.append('file', file);
       if (pkgData.requiredEnvVars && pkgData.requiredEnvVars.length > 0) {
         formData.append('requiredEnvVars', pkgData.requiredEnvVars.join(','));
+      }
+      if (pkgData.envVarDefaults && Object.keys(pkgData.envVarDefaults).length > 0) {
+        formData.append('envVarDefaults', JSON.stringify(pkgData.envVarDefaults));
       }
 
       const response = await fetch('/api/test/packages', {
@@ -164,6 +170,17 @@ export const useTestPackageStore = create<TestPackageState>()(
       });
       const data = await response.json();
       if (!data.success) throw new Error(data.message || '重命名失败');
+      await get().fetchPackages();
+    },
+
+    updatePackageEnvVars: async (id, requiredEnvVars, envVarDefaults) => {
+      const response = await fetch('/api/test/packages', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, envConfig: { requiredEnvVars, envVarDefaults } }),
+      });
+      const data = await response.json();
+      if (!data.success) throw new Error(data.message || '更新环境变量配置失败');
       await get().fetchPackages();
     },
 
