@@ -62,6 +62,35 @@ function isFilterEmpty(f: JobFilters): boolean {
   return !f.keyword.trim() && !f.host.trim() && !f.dateRange;
 }
 
+/** 任务中心列表状态在 sessionStorage 的键：进详情再返回时用于定位回原位置 */
+const LIST_STATE_KEY = 'blue_sky_jobs_list_state';
+
+interface SavedListState {
+  category: JobCategory;
+  archive: string;
+  filterDraft: { keyword: string; host: string; dateRange: [string, string] | null };
+  filters: { keyword: string; host: string; dateRange: [string, string] | null };
+  page: number;
+}
+
+function serializeFilters(f: JobFilters): SavedListState['filters'] {
+  return {
+    keyword: f.keyword,
+    host: f.host,
+    dateRange: f.dateRange ? [f.dateRange[0].toISOString(), f.dateRange[1].toISOString()] : null,
+  };
+}
+
+function deserializeFilters(f?: SavedListState['filters'] | null): JobFilters {
+  if (!f) return EMPTY_FILTERS;
+  const range = f.dateRange;
+  return {
+    keyword: f.keyword || '',
+    host: f.host || '',
+    dateRange: range && range[0] && range[1] ? [dayjs(range[0]), dayjs(range[1])] : null,
+  };
+}
+
 export default function JobListPage() {
   const router = useRouter();
   const { jobs, totalJobs, archives, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByStatus } = useTestJobStore();
@@ -86,6 +115,35 @@ export default function JobListPage() {
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveForm] = Form.useForm();
   const [page, setPage] = useState(1);
+  // 首次挂载时从 sessionStorage 恢复上次列表位置（从详情页返回时定位回原页面）
+  const [stateRestored, setStateRestored] = useState(false);
+
+  useEffect(() => {
+    // 仅「从详情页返回」时恢复列表位置（?from=detail），从侧边栏等入口进入则用默认状态
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('from') !== 'detail') {
+      setStateRestored(true);
+      return;
+    }
+    try {
+      const raw = sessionStorage.getItem(LIST_STATE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<SavedListState>;
+        if (saved.category === 'test' || saved.category === 'optimize') setCategory(saved.category);
+        if (typeof saved.archive === 'string') setArchive(saved.archive);
+        setFilterDraft(deserializeFilters(saved.filterDraft));
+        setFilters(deserializeFilters(saved.filters));
+        if (typeof saved.page === 'number' && saved.page > 0) setPage(saved.page);
+      }
+    } catch {
+      // 忽略损坏的缓存，按默认状态展示
+    }
+    // 去掉 from 标记，避免之后刷新页面再次套用旧的列表位置
+    params.delete('from');
+    const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+    window.history.replaceState(null, '', nextUrl);
+    setStateRestored(true);
+  }, []);
 
   const saveModal = useMaximizableModal({ minWidth: 700 });
 
@@ -109,13 +167,31 @@ export default function JobListPage() {
   );
 
   useEffect(() => {
+    if (!stateRestored) return;
     loadPage(page, category, archive, filters);
     // 自动刷新（只刷新当前页）
     const interval = setInterval(() => {
       loadPage(page, category, archive, filters);
     }, 3000);
     return () => clearInterval(interval);
-  }, [loadPage, page, category, archive, filters]);
+  }, [loadPage, page, category, archive, filters, stateRestored]);
+
+  // 进入详情前记录当前列表位置，返回任务中心时据此恢复
+  const goToDetail = (id: string) => {
+    try {
+      const state: SavedListState = {
+        category,
+        archive,
+        filterDraft: serializeFilters(filterDraft),
+        filters: serializeFilters(filters),
+        page,
+      };
+      sessionStorage.setItem(LIST_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // 忽略存储失败，仍可正常跳转
+    }
+    router.push(`/test/jobs/${id}`);
+  };
 
   // 切换分类时回到第一页并清空选择，同时同步 URL 便于刷新保持
   const handleCategoryChange = (next: string) => {
@@ -147,11 +223,12 @@ export default function JobListPage() {
     setSelectedRowKeys([]);
   };
 
-  // 总数变化导致当前页越界时回到最后一页
+  // 总数变化导致当前页越界时回到最后一页（totalJobs 为 0 说明数据尚未加载，避免把恢复的页码重置为 1）
   useEffect(() => {
+    if (!stateRestored || totalJobs <= 0) return;
     const maxPage = Math.max(1, Math.ceil(totalJobs / PAGE_SIZE));
     if (page > maxPage) setPage(maxPage);
-  }, [totalJobs, page]);
+  }, [totalJobs, page, stateRestored]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -452,7 +529,7 @@ export default function JobListPage() {
               ghost
               size="small"
               icon={<EyeOutlined />}
-              onClick={() => router.push(`/test/jobs/${record.id}`)}
+              onClick={() => goToDetail(record.id)}
             >
               查看
             </Button>

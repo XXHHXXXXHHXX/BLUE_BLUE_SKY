@@ -493,10 +493,10 @@ export default function JobDetailPage() {
           <Button
             icon={<ArrowLeftOutlined />}
             onClick={() => router.push(
-              isFactorMiningJob ? '/optimize/factor-mining' : isOptimizationJob ? '/optimize/bayesian' : '/test',
+              `/test/jobs?from=detail&category=${isSpecialOptimizeJob ? 'optimize' : 'test'}`,
             )}
           >
-            {isSpecialOptimizeJob ? '返回自动寻优' : '返回测试页面'}
+            返回任务中心
           </Button>
           <ExperimentOutlined />
           <Title level={5} style={{ margin: 0 }}>{job.name}</Title>
