@@ -28,6 +28,22 @@ export interface JobResult {
   iterationLabel?: string;
   /** 寻优轮次来源：default=默认值基准，random=冷启动采样，model=模型建议 */
   source?: 'default' | 'random' | 'model';
+  /** 模型对本轮参数点的预测均值/标准差（仅模型阶段有） */
+  predictedMean?: number;
+  predictedStd?: number;
+  /** 本轮模型诊断快照（GP 超参数/噪声），供寻优过程可视化；冷启动阶段无 */
+  diagnostics?: {
+    surrogate: string;
+    paramKeys?: string[];
+    lengthscales: number[];
+    catCorr: number;
+    signalVar: number;
+    noiseVar: number;
+    noiseSd: number;
+    relNoise: number;
+    trainSize: number;
+    trRadius?: number;
+  };
   /** 组合目标明细：目标项显示名 → 原始值（监控均值/用例分数） */
   objectiveValues?: Record<string, number>;
   monitorResults?: Record<string, {

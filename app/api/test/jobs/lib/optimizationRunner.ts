@@ -384,6 +384,11 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       const suggestion = activeOpt.suggest();
       if (!suggestion) break;
 
+      // 本轮模型诊断快照（仅单目标 GP 有；多目标/非 GP 返回 undefined）。
+      // 必须在 suggest 之后取：模型阶段 suggest 内部已完成 fitModel，超参数是最新的；
+      // 冷启动阶段未拟合，返回 null，本轮结果不记录 diagnostics。
+      const diagnostics = (!isMulti && singleOpt ? singleOpt.diagnostics() : null) ?? undefined;
+
       const iteration = activeOpt.currentIteration;
       // 展开空间（含单 bit 维度）→ 原始参数值（还原为可写入的整数档位）
       const origValues = encoding.decode(suggestion.values);
@@ -650,6 +655,11 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         iterationValues: Object.fromEntries(origParams.map((p) => [p.key, String(origValues[p.key])])),
         iterationLabel,
         source: suggestion.source,
+        ...(diagnostics ? { diagnostics } : {}),
+        // 模型对本轮点的预测（仅模型阶段 source=model 有）：用于「预测 vs 实测」核对模型准不准
+        ...(typeof suggestion.predictedMean === 'number'
+          ? { predictedMean: suggestion.predictedMean, predictedStd: suggestion.predictedStd }
+          : {}),
         message: invalid ? (adjustFailed || `脚本退出码 ${exitCode} / 目标值无效`) : undefined,
         timestamp: new Date().toISOString(),
         stageId: 'optimization',

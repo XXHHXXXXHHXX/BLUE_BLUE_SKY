@@ -143,6 +143,32 @@ export interface SamplePoint extends Suggestion {
   score: number;
 }
 
+/** 单轮模型诊断快照（落库到 JobResult.diagnostics，供过程可视化）。
+ *  数值均为归一化尺度：y 已标准化到均值 0、方差 1，因此 noiseSd 即「相对噪声」
+ *  （噪声标准差占 y 标准差的比例）。lengthscales 按参数原始维度顺序排列，
+ *  类别维固定为 1（不参与），连续/有序维为拟合出的 ARD/共享长度尺度。 */
+export interface OptimizationDiagnostics {
+  surrogate: string;
+  /** lengthscales 对应的模型维度 key（编码展开后，顺序与 lengthscales 一致）。
+   *  拆 bit 的离散参数会出现 `key#0`、`key#1`… 等展开名。 */
+  paramKeys: string[];
+  lengthscales: number[];
+  /** 类别维「不同档」相关系数 */
+  catCorr: number;
+  /** 信号方差 outputscale（归一化尺度） */
+  signalVar: number;
+  /** 观测噪声方差（归一化尺度） */
+  noiseVar: number;
+  /** 观测噪声标准差（归一化尺度），即相对噪声 */
+  noiseSd: number;
+  /** 相对噪声（= noiseSd，冗余字段便于前端直接读） */
+  relNoise: number;
+  /** 参与本轮拟合的样本数 */
+  trainSize: number;
+  /** TuRBO 信赖域半径（仅 turbo） */
+  trRadius?: number;
+}
+
 export interface ConvergencePoint {
   iteration: number;
   best: number;
@@ -400,6 +426,26 @@ export class GaussianProcess {
   /** 当前观测噪声方差（归一化到 y 标准差²），供上层判断噪声水平 */
   get relativeNoiseVar(): number {
     return this.noiseVarFit;
+  }
+
+  /** 当前拟合得到的 GP 超参数快照，供寻优过程可视化（每轮拟合后读取）。
+   *  长度尺度/信号方差/噪声方差都是归一化尺度（y 标准化后方差为 1）。 */
+  diagnostics(): {
+    lengthscales: number[];
+    catCorr: number;
+    signalVar: number;
+    noiseVar: number;
+    noiseSd: number;
+    trainSize: number;
+  } {
+    return {
+      lengthscales: this.lengthscales.slice(),
+      catCorr: this.catCorr,
+      signalVar: this.signalVar,
+      noiseVar: this.noiseVarFit,
+      noiseSd: Math.sqrt(Math.max(0, this.noiseVarFit)),
+      trainSize: this.X.length,
+    };
   }
 
   fit(X: number[][], y: number[]): void {
@@ -1281,6 +1327,26 @@ export class BayesianOptimizer {
   /** 当前代理模型种类 */
   get surrogateKind(): SurrogateKind {
     return this.config.surrogate || 'gp';
+  }
+
+  /** 当前一轮的模型诊断快照（超参数 / 噪声），供寻优过程可视化。
+   *  仅 GP 代理模型有超参数；其它模型返回 null。必须在 fitModel 之后调用
+   *  （即模型阶段每轮 suggest 之后），冷启动阶段尚未拟合返回 null。 */
+  diagnostics(): OptimizationDiagnostics | null {
+    if (!(this.surrogate instanceof GaussianProcess)) return null;
+    const d = this.surrogate.diagnostics();
+    return {
+      surrogate: this.surrogateKind,
+      paramKeys: this.params.map((p) => p.key),
+      lengthscales: d.lengthscales,
+      catCorr: d.catCorr,
+      signalVar: d.signalVar,
+      noiseVar: d.noiseVar,
+      noiseSd: d.noiseSd,
+      relNoise: d.noiseSd, // y 已归一化到方差 1，噪声 sd 即相对噪声
+      trainSize: d.trainSize,
+      trRadius: this.surrogateKind === 'turbo' ? this.trRadius : undefined,
+    };
   }
 
   /** 当前信赖域半径（仅 turbo 有意义） */
