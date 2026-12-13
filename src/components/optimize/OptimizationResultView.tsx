@@ -14,12 +14,11 @@ import {
   ThunderboltOutlined,
   ExperimentOutlined,
   LineChartOutlined,
-  DashboardOutlined,
-  DotChartOutlined,
 } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import type { ColumnsType } from 'antd/es/table';
 import type { Job } from '../../stores/testJobStore';
+import OptimizeProcessCharts from './OptimizeProcessCharts';
 
 const { Text } = Typography;
 
@@ -48,28 +47,6 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     })),
     [job.results, params],
   );
-
-  // 有诊断数据的轮次（模型阶段）。冷启动轮次没有 diagnostics。
-  const diagSamples = useMemo(
-    () => samples.filter((s) => !!s.diagnostics),
-    [samples],
-  );
-
-  // 参数 key → 显示名（拆 bit 的展开维 key 形如 `key#0`，映射回原参数名并标注 bit）
-  const paramLabelOf = useMemo(() => {
-    const m = new Map<string, string>();
-    params.forEach((p) => m.set(p.key, p.label));
-    return (k: string) => {
-      if (m.has(k)) return m.get(k)!;
-      const sep = k.indexOf('#');
-      if (sep > 0) {
-        const base = k.slice(0, sep);
-        const bit = k.slice(sep + 1);
-        return `${m.get(base) ?? base}·bit${bit}`;
-      }
-      return k;
-    };
-  }, [params]);
 
   const convergence = useMemo(() => {
     const out: Array<{ iteration: number; best: number; mean: number }> = [];
@@ -201,126 +178,6 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
     };
   }, [importance]);
 
-  // —— 过程可视化：来源构成 / 噪声趋势 / 超参数趋势 / 预测 vs 实测 ——
-
-  // 1) 来源构成：default/random/model 各多少轮
-  const sourceCounts = useMemo(() => {
-    const c = { default: 0, random: 0, model: 0 } as Record<string, number>;
-    samples.forEach((s) => { c[s.source] = (c[s.source] ?? 0) + 1; });
-    return c;
-  }, [samples]);
-
-  const sourceOption = useMemo(() => ({
-    animation: false,
-    tooltip: { trigger: 'item', formatter: '{b}: {c} 轮 ({d}%)' },
-    legend: { bottom: 0, textStyle: { fontSize: 11 } },
-    series: [{
-      type: 'pie', radius: ['45%', '70%'], center: ['50%', '45%'], avoidLabelOverlap: true,
-      label: { show: true, fontSize: 11, formatter: '{b}\n{c}' },
-      data: [
-        { name: '默认值基准', value: sourceCounts.default ?? 0, itemStyle: { color: '#faad14' } },
-        { name: '随机探索', value: sourceCounts.random ?? 0, itemStyle: { color: '#8c8c8c' } },
-        { name: '模型建议', value: sourceCounts.model ?? 0, itemStyle: { color: '#1677ff' } },
-      ].filter((d) => d.value > 0),
-    }],
-  }), [sourceCounts]);
-
-  // 2) 噪声趋势：每轮拟合的相对噪声（噪声 sd / y 标准差），带噪声触发复测的阈值参考线
-  const noiseOption = useMemo(() => ({
-    animation: false,
-    grid: { top: 30, right: 30, bottom: 30, left: 56 },
-    tooltip: { trigger: 'axis', formatter: (l: Array<{ axisValue: number; value: [number, number] }>) => `迭代 ${Math.round(l[0]?.axisValue ?? 0)}<br/>相对噪声: ${(Number(l[0]?.value?.[1] ?? 0) * 100).toFixed(2)}%` },
-    xAxis: { type: 'value', name: '迭代', minInterval: 1, axisLabel: { formatter: (v: number) => String(Math.round(v)) } },
-    yAxis: { type: 'value', name: '相对噪声', axisLabel: { formatter: (v: number) => `${(v * 100).toFixed(1)}%` }, splitLine: { lineStyle: { type: 'dashed' } } },
-    series: [{
-      name: '相对噪声', type: 'line', smooth: true, symbol: 'circle', symbolSize: 4,
-      data: diagSamples.map((s) => [s.iteration, s.diagnostics?.relNoise ?? 0]),
-      lineStyle: { color: '#fa8c16', width: 2 }, itemStyle: { color: '#fa8c16' },
-      markLine: {
-        silent: true, symbol: 'none', lineStyle: { type: 'dashed', color: '#bfbfbf' },
-        data: [
-          { yAxis: 0.08, label: { formatter: '触发复测 8%', fontSize: 10, color: '#8c8c8c' } },
-          { yAxis: 0.25, label: { formatter: '高频复测 25%', fontSize: 10, color: '#8c8c8c' } },
-        ],
-      },
-    }],
-  }), [diagSamples]);
-
-  // 3) 超参数趋势：每维 lengthscale（归一化尺度）随迭代变化。ARD 时会明显分叉——
-  //    越小说明该参数越敏感。同时用双轴叠加 signalVar（信号占比）。
-  const hyperOption = useMemo(() => {
-    const first = diagSamples[0]?.diagnostics;
-    const keys = first?.paramKeys ?? [];
-    const colors = ['#1677ff', '#52c41a', '#faad14', '#eb2f96', '#722ed1', '#13c2c2', '#fa541c', '#2f54eb'];
-    const lsSeries = keys.map((k, i) => ({
-      name: paramLabelOf(k),
-      type: 'line',
-      smooth: true,
-      symbol: 'none',
-      yAxisIndex: 0,
-      data: diagSamples.map((s) => [s.iteration, s.diagnostics?.lengthscales?.[i] ?? null]),
-      lineStyle: { width: 1.6, color: colors[i % colors.length] },
-      itemStyle: { color: colors[i % colors.length] },
-    }));
-    const svSeries = {
-      name: '信号方差占比', type: 'line', smooth: true, symbol: 'none', yAxisIndex: 1,
-      data: diagSamples.map((s) => [s.iteration, s.diagnostics?.signalVar ?? null]),
-      lineStyle: { width: 2, color: '#00000033', type: 'dashed' }, itemStyle: { color: '#999' },
-    };
-    return {
-      animation: false,
-      grid: { top: 34, right: 56, bottom: 30, left: 56 },
-      tooltip: { trigger: 'axis' },
-      legend: { type: 'scroll', top: 4, textStyle: { fontSize: 10 } },
-      xAxis: { type: 'value', name: '迭代', minInterval: 1, axisLabel: { formatter: (v: number) => String(Math.round(v)) } },
-      yAxis: [
-        { type: 'value', name: 'lengthscale', scale: true, axisLabel: { fontSize: 10 }, splitLine: { lineStyle: { type: 'dashed' } } },
-        { type: 'value', name: '信号占比', min: 0, max: 1.5, axisLabel: { fontSize: 10, formatter: (v: number) => v.toFixed(2) }, splitLine: { show: false } },
-      ],
-      series: [...lsSeries, svSeries],
-    };
-  }, [diagSamples, paramLabelOf]);
-
-  // 4) 预测 vs 实测：模型阶段每轮的 预测均值 vs 实际分数。点越贴近 y=x 说明模型越准。
-  const predSamples = useMemo(
-    () => samples.filter((s) => s.source === 'model' && typeof s.predictedMean === 'number'),
-    [samples],
-  );
-  const predOption = useMemo(() => {
-    const pts = predSamples.map((s) => [s.predictedMean as number, s.score]);
-    const all = pts.flat();
-    const lo = all.length ? Math.min(...all) : 0;
-    const hi = all.length ? Math.max(...all) : 1;
-    // 拟合一条最小二乘线，给出斜率（接近 1 = 模型校准良好）
-    let slope = NaN; let intercept = NaN;
-    if (pts.length >= 2) {
-      const xs = pts.map((p) => p[0]); const ys = pts.map((p) => p[1]);
-      const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
-      const my = ys.reduce((a, b) => a + b, 0) / ys.length;
-      let sxx = 0, sxy = 0;
-      for (let i = 0; i < xs.length; i += 1) { sxx += (xs[i] - mx) ** 2; sxy += (xs[i] - mx) * (ys[i] - my); }
-      if (sxx > 1e-9) { slope = sxy / sxx; intercept = my - slope * mx; }
-    }
-    return {
-      animation: false,
-      grid: { top: 30, right: 30, bottom: 40, left: 56 },
-      tooltip: { formatter: (p: { value: [number, number] }) => `预测 ${p.value[0].toFixed(2)}<br/>实测 ${p.value[1].toFixed(2)}` },
-      xAxis: { type: 'value', name: '模型预测', min: lo, max: hi, splitLine: { lineStyle: { type: 'dashed' } } },
-      yAxis: { type: 'value', name: '实测', min: lo, max: hi, splitLine: { lineStyle: { type: 'dashed' } } },
-      series: [
-        { name: '预测vs实测', type: 'scatter', data: pts, symbolSize: 7, itemStyle: { color: '#1677ff', opacity: 0.75 } },
-        {
-          name: 'y=x（理想）', type: 'line', data: [[lo, lo], [hi, hi]], symbol: 'none',
-          lineStyle: { color: '#52c41a', type: 'dashed', width: 1 }, tooltip: { show: false },
-        },
-        ...(Number.isFinite(slope) ? [{
-          name: `拟合斜率 ${slope.toFixed(2)}`, type: 'line' as const, symbol: 'none',
-          data: [[lo, slope * lo + intercept], [hi, slope * hi + intercept]],
-          lineStyle: { color: '#fa8c16', width: 1 }, tooltip: { show: false },
-        }] : []),
-      ],
-    };
-  }, [predSamples]);
 
   // 默认配置基准：优先取首轮默认值评估结果，缺失时回退到第一条样本
   const defaultSample = useMemo(
@@ -409,38 +266,8 @@ const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) 
           : <Empty description="暂无采样数据" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
       </Card>
 
-      {/* —— 搜索过程可视化：它每轮在做什么、是否真在朝更优收敛 —— */}
-      <Card size="small" title={<><DashboardOutlined /> 搜索过程（模型状态）</>} style={{ marginBottom: 12 }}
-        extra={<Text type="secondary" style={{ fontSize: 12 }}>仅模型阶段有超参/噪声记录；旧任务（加此功能前）为空</Text>}>
-        {diagSamples.length === 0
-          ? <Empty description="暂无模型诊断数据（旧任务或冷启动阶段）" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 40 }} />
-          : (
-            <Row gutter={12}>
-              <Col span={7}>
-                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>探索来源构成</div>
-                <ReactECharts option={sourceOption} style={{ height: 240 }} notMerge />
-              </Col>
-              <Col span={17}>
-                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>噪声趋势（相对噪声 = 测量抖动 / 分数标准差）</div>
-                <ReactECharts option={noiseOption} style={{ height: 240 }} notMerge />
-              </Col>
-            </Row>
-          )}
-      </Card>
-
-      {diagSamples.length > 0 && (
-        <Card size="small" title={<><DotChartOutlined /> 超参数趋势（每维 lengthscale，归一化尺度）</>} style={{ marginBottom: 12 }}
-          extra={<Text type="secondary" style={{ fontSize: 12 }}>曲线越低=该参数越敏感；虚线=信号方差占比（越接近1越可信）</Text>}>
-          <ReactECharts option={hyperOption} style={{ height: 320 }} notMerge />
-        </Card>
-      )}
-
-      {predSamples.length > 0 && (
-        <Card size="small" title={<><AimOutlined /> 模型预测 vs 实测（检验模型是否在正确指路）</>} style={{ marginBottom: 12 }}
-          extra={<Text type="secondary" style={{ fontSize: 12 }}>点越贴近绿虚线 y=x、橙线斜率越接近 1，说明模型越准</Text>}>
-          <ReactECharts option={predOption} style={{ height: 320 }} notMerge />
-        </Card>
-      )}
+      {/* —— 搜索过程可视化（共享组件）：它每轮在做什么、是否真在朝更优收敛 —— */}
+      <OptimizeProcessCharts results={job.results} params={params} />
 
       <Row gutter={12}>
         <Col span={14}>

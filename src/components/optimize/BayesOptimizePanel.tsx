@@ -70,6 +70,7 @@ import type { SavedTestConfig } from '../../stores/testIterationConfigStore';
 import { mergeIterationConfigs, describeMerge } from '../../utils/configTemplateMerge';
 import { getClientId } from '../../utils/clientId';
 import SSHConfigForm, { type SSHConfigValue } from './SSHConfigForm';
+import OptimizeProcessCharts from './OptimizeProcessCharts';
 import ConfigTemplateSelect from '../test/ConfigTemplateSelect';
 import BMCConfigPanel from '../monitor/BMCConfigPanel';
 import {
@@ -1174,6 +1175,16 @@ const BayesOptimizePanel: React.FC = () => {
                 ? <ReactECharts option={scoreTrendOption} style={{ height: 300 }} notMerge />
                 : <Empty description="启动后展示分数趋势" image={Empty.PRESENTED_IMAGE_SIMPLE} style={{ padding: 60 }} />}
             </Card>
+
+            {/* 过程可视化（运行中即可看）：来源构成/噪声趋势/超参趋势/预测vs实测。
+                demo 模式无真实诊断数据，不渲染。 */}
+            {mode !== 'demo' && activeJob && (
+              <OptimizeProcessCharts
+                results={activeJob.results}
+                params={view.params}
+                compact
+              />
+            )}
 
             <Row gutter={12}>
               <Col span={14}>
