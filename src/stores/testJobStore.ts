@@ -37,6 +37,8 @@ export interface JobResult {
     paramKeys?: string[];
     lengthscales: number[];
     catCorr: number;
+    /** 逐维类别相关系数（categorical ARD），低=该维重要 */
+    catCorrs?: number[];
     signalVar: number;
     noiseVar: number;
     noiseSd: number;

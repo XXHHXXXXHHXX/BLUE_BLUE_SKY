@@ -176,8 +176,10 @@ export interface OptimizationDiagnostics {
    *  拆 bit 的离散参数会出现 `key#0`、`key#1`… 等展开名。 */
   paramKeys: string[];
   lengthscales: number[];
-  /** 类别维「不同档」相关系数 */
+  /** 类别维「不同档」相关系数均值（逐维见 catCorrs） */
   catCorr: number;
+  /** 逐维类别相关系数（categorical ARD）：数值低=该维越重要（换档立刻变），接近1=无关维 */
+  catCorrs?: number[];
   /** 信号方差 outputscale（归一化尺度） */
   signalVar: number;
   /** 观测噪声方差（归一化尺度） */
@@ -415,8 +417,13 @@ export class GaussianProcess {
   private lengthscale = 0.5;
   /** ARD：每维独立 lengthscale（连续/有序维；类别维不适用） */
   private lengthscales: number[] = [];
-  /** 类别维「不同档」相关系数：同档=1，不同档=catCorr（拟合后为最优值） */
+  /** 类别维「不同档」相关系数的共享默认值：同档=1，不同档=catCorr。<br>
+   *  逐维值存于 catCorrs（categorical ARD），catCorr 作为缺省与诊断用均值。 */
   private catCorr = 0.45;
+  /** 逐维类别相关（categorical ARD）：catCorrs[i] 仅对类别维 i 生效。
+   *  全离散空间下让 GP 学到「哪些 bit 真正影响目标」——重要维相关低（变一档就变），
+   *  无关维相关接近 1（换档几乎不改变预测）。非类别维此值不参与核计算。 */
+  private catCorrs: number[] = [];
   /** 信号方差 outputscale：核的幅度。y 已标准化到方差 1，默认 1；
    *  高噪声下由边际似然降到 <1，避免把噪声方差当作信号。 */
   private signalVar = 1;
@@ -438,7 +445,29 @@ export class GaussianProcess {
     if (options.catCorr && options.catCorr > 0 && options.catCorr < 1) this.catCorr = options.catCorr;
     if (options.dimKinds) {
       this.catDims = options.dimKinds.map((k) => k === 'categorical');
+      this.catCorrs = this.catDims.map(() => this.catCorr);
     }
+  }
+
+  /** 第 i 维当前生效的类别相关系数（类别维）；非类别维调用方不会用到 */
+  private catAt(i: number): number {
+    const v = this.catCorrs[i];
+    return v && v > 0 && v < 1 ? v : this.catCorr;
+  }
+
+  /** 确保 catCorrs 长度覆盖当前维度，未初始化维填共享默认值 */
+  private ensureCatCorrs(d: number): void {
+    if (this.catCorrs.length >= d) return;
+    const out = this.catCorrs.slice();
+    for (let i = out.length; i < d; i += 1) out.push(this.catCorr);
+    this.catCorrs = out;
+  }
+
+  /** 类别维相关系数均值（供诊断/可视化；无类别维返回共享默认值） */
+  private get catCorrMean(): number {
+    const catVals = this.catCorrs.filter((v) => v > 0 && v < 1);
+    if (catVals.length === 0) return this.catCorr;
+    return catVals.reduce((a, b) => a + b, 0) / catVals.length;
   }
 
   /** 是否存在类别维（决定是否拟合 catCorr） */
@@ -455,7 +484,10 @@ export class GaussianProcess {
    *  长度尺度/信号方差/噪声方差都是归一化尺度（y 标准化后方差为 1）。 */
   diagnostics(): {
     lengthscales: number[];
+    /** 类别维相关系数均值（categorical ARD 的概览；逐维见 catCorrs） */
     catCorr: number;
+    /** 逐维类别相关系数（非类别维为共享默认值，不参与核；全离散空间下即每维重要性） */
+    catCorrs: number[];
     signalVar: number;
     noiseVar: number;
     noiseSd: number;
@@ -463,7 +495,8 @@ export class GaussianProcess {
   } {
     return {
       lengthscales: this.lengthscales.slice(),
-      catCorr: this.catCorr,
+      catCorr: this.catCorrMean,
+      catCorrs: this.catCorrs.slice(),
       signalVar: this.signalVar,
       noiseVar: this.noiseVarFit,
       noiseSd: Math.sqrt(Math.max(0, this.noiseVarFit)),
@@ -519,13 +552,21 @@ export class GaussianProcess {
   }
 
   /** 给定超参数下的对数边际似然；Cholesky 失败返回 -Infinity。
-   *  lss 为逐维 lengthscale（ARD），catCorr 为类别维衰减。 */
-  private logMarginalLikelihood(yn: number[], noiseVar: number, lss: number[], catCorr: number, signalVar = this.signalVar): number {
+   *  lss 为逐维 lengthscale（ARD），catCorrs 为逐维类别衰减（传标量则广播到所有类别维）。 */
+  private logMarginalLikelihood(
+    yn: number[],
+    noiseVar: number,
+    lss: number[],
+    catCorrs: number[] | number,
+    signalVar = this.signalVar,
+  ): number {
     const prevLss = this.lengthscales;
-    const prevCat = this.catCorr;
+    const prevCats = this.catCorrs;
     const prevSignal = this.signalVar;
     this.lengthscales = lss;
-    this.catCorr = catCorr;
+    this.catCorrs = typeof catCorrs === 'number'
+      ? (this.catDims.length ? this.catDims.map(() => catCorrs) : prevCats)
+      : catCorrs;
     this.signalVar = signalVar;
     try {
       const n = yn.length;
@@ -548,7 +589,7 @@ export class GaussianProcess {
       return -0.5 * quad - logDet - 0.5 * n * Math.log(2 * Math.PI);
     } finally {
       this.lengthscales = prevLss;
-      this.catCorr = prevCat;
+      this.catCorrs = prevCats;
       this.signalVar = prevSignal;
     }
   }
@@ -574,19 +615,24 @@ export class GaussianProcess {
     return (a + b) / 2;
   }
 
-  /** 坐标上升最大化边际似然：逐维优化 ARD lengthscale、类别衰减 catCorr，
+  /** 坐标上升最大化边际似然：逐维优化 ARD lengthscale、逐维类别衰减 catCorrs，
    *  信号方差 signalVar（outputscale）与观测噪声方差 noiseVar 一并估计。
    *  重复 2 轮。lengthscale/噪声/信号方差在 ln 空间优化，catCorr 在 [0.02,0.95]。
-   *  小样本（<60）用共享 lengthscale，避免逐维 ARD 过拟合。 */
+   *  小样本（<60）用共享 lengthscale，避免逐维 ARD 过拟合。
+   *
+   *  全离散空间（所有参数都是 categorical）时，类别维是全部信息来源，此时即使样本少
+   *  也拟合逐维 catCorrs（categorical ARD）——否则所有 bit 共用一个衰减，GP 无法分辨
+   *  哪个 bit 重要，只能在噪声里瞎猜。 */
   private optimizeHyper(yn: number[]): void {
     const d = this.X[0]?.length ?? 0;
     this.ensureLengthscales(d);
+    this.ensureCatCorrs(d);
     const defaultLss = this.lengthscales.slice();
-    const defaultCat = this.catCorr;
+    const defaultCats = this.catCorrs.slice();
     const defaultNoiseVar = this.noiseVarFit;
 
     const lss = defaultLss.slice();
-    let cat = defaultCat;
+    const cats = defaultCats.slice();
     let noiseVar = Math.max(defaultNoiseVar, 1e-6);
     // outputscale（信号方差）：y 已标准化到方差 1，初始 1；高噪声下会降到 <1
     let signalVar = this.signalVar > 0 ? this.signalVar : 1;
@@ -598,7 +644,6 @@ export class GaussianProcess {
     const lnHi = Math.log(5);
     const catLo = 0.02;
     const catHi = 0.95;
-    const optimizeCat = this.hasCatDims;
     // 噪声方差搜索范围：归一化 y 的方差≈1，取 [1e-6, 1]（噪声大到几乎无信号）
     const lnNoiseLo = Math.log(1e-6);
     const lnNoiseHi = Math.log(1.0);
@@ -606,14 +651,20 @@ export class GaussianProcess {
     const lnSignalLo = Math.log(0.01);
     const lnSignalHi = Math.log(1.5);
 
-    const lml = (nv: number, sv = signalVar) => this.logMarginalLikelihood(yn, nv, lss, cat, sv);
+    const lml = (nv: number, sv = signalVar) => this.logMarginalLikelihood(yn, nv, lss, cats, sv);
     const base = lml(noiseVar);
 
     // 小样本时逐维 ARD 极易过拟合（每维单独调 ls→把每点当独立），
     // 改用单一共享 lengthscale，泛化显著更好（真实数据 LOO 2.65 vs ARD 11.7）。
     const useArd = n >= 60;
     const nonCatDims: number[] = [];
-    for (let i = 0; i < d; i += 1) if (!this.catDims[i]) nonCatDims.push(i);
+    const catDims: number[] = [];
+    for (let i = 0; i < d; i += 1) {
+      if (this.catDims[i]) catDims.push(i); else nonCatDims.push(i);
+    }
+    // 类别维逐维拟合的启用条件：有类别维，且（样本足够 或 空间全离散）。
+    // 全离散时参数全部是类别维，类别相关是唯一可学的结构，必须逐维学。
+    const fitCatArd = catDims.length > 0 && (n >= 25 || nonCatDims.length === 0);
     const setSharedLs = (value: number) => {
       for (const i of nonCatDims) lss[i] = value;
     };
@@ -625,7 +676,7 @@ export class GaussianProcess {
           const lnBest = this.goldenMax((lnLs) => {
             const trial = lss.slice();
             trial[i] = Math.exp(lnLs);
-            return this.logMarginalLikelihood(yn, noiseVar, trial, cat, signalVar);
+            return this.logMarginalLikelihood(yn, noiseVar, trial, cats, signalVar);
           }, lnLo, lnHi, 16);
           const cand = Math.exp(lnBest);
           if (cand > 0) lss[i] = cand;
@@ -638,29 +689,43 @@ export class GaussianProcess {
           const trial = lss.slice();
           const v = Math.exp(lnLs);
           for (const i of nonCatDims) trial[i] = v;
-          return this.logMarginalLikelihood(yn, noiseVar, trial, cat, signalVar);
+          return this.logMarginalLikelihood(yn, noiseVar, trial, cats, signalVar);
         }, lnLo, lnHi, 20);
         const cand = Math.exp(lnBest);
         if (cand > 0) setSharedLs(cand);
       }
-      // 2) 优化类别维衰减 catCorr
-      if (optimizeCat) {
-        cat = this.goldenMax((cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc, signalVar), catLo, catHi, 20);
+      // 2) 类别维衰减：逐维（categorical ARD）或共享一个值
+      if (catDims.length > 0) {
+        if (fitCatArd) {
+          for (const i of catDims) {
+            const best = this.goldenMax((cc) => {
+              const trial = cats.slice();
+              trial[i] = cc;
+              return this.logMarginalLikelihood(yn, noiseVar, lss, trial, signalVar);
+            }, catLo, catHi, 16);
+            if (best > 0 && best < 1) cats[i] = best;
+          }
+        } else {
+          const shared = this.goldenMax(
+            (cc) => this.logMarginalLikelihood(yn, noiseVar, lss, cc, signalVar), catLo, catHi, 20,
+          );
+          for (const i of catDims) cats[i] = shared;
+        }
       }
       // 3) outputscale（信号方差，ln 空间）：与噪声方差互补，防止把噪声当信号
-      const lnSvBest = this.goldenMax((lnSv) => this.logMarginalLikelihood(yn, noiseVar, lss, cat, Math.exp(lnSv)), lnSignalLo, lnSignalHi, 20);
+      const lnSvBest = this.goldenMax((lnSv) => this.logMarginalLikelihood(yn, noiseVar, lss, cats, Math.exp(lnSv)), lnSignalLo, lnSignalHi, 20);
       const svCand = Math.exp(lnSvBest);
       if (svCand > 0) signalVar = svCand;
       // 4) 估计观测噪声方差（ln 空间）
-      const lnNvBest = this.goldenMax((lnNv) => this.logMarginalLikelihood(yn, Math.exp(lnNv), lss, cat, signalVar), lnNoiseLo, lnNoiseHi, 20);
+      const lnNvBest = this.goldenMax((lnNv) => this.logMarginalLikelihood(yn, Math.exp(lnNv), lss, cats, signalVar), lnNoiseLo, lnNoiseHi, 20);
       noiseVar = Math.exp(lnNvBest);
     }
 
-    const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cat, signalVar);
+    const improved = this.logMarginalLikelihood(yn, noiseVar, lss, cats, signalVar);
     // 仅在确实更优时采纳（避免优化数值问题导致退化）
     if (improved > base && Number.isFinite(improved)) {
       this.lengthscales = lss;
-      this.catCorr = cat;
+      this.catCorrs = cats;
       this.noiseVarFit = noiseVar;
       this.signalVar = signalVar;
     }
@@ -668,7 +733,10 @@ export class GaussianProcess {
     for (let i = 0; i < d; i += 1) {
       if (!(this.lengthscales[i] > 0)) this.lengthscales[i] = defaultLss[i];
     }
-    if (!(this.catCorr > 0 && this.catCorr < 1)) this.catCorr = defaultCat;
+    this.ensureCatCorrs(d);
+    for (let i = 0; i < d; i += 1) {
+      if (!(this.catCorrs[i] > 0 && this.catCorrs[i] < 1)) this.catCorrs[i] = defaultCats[i] ?? this.catCorr;
+    }
   }
 
   predict(x: number[]): { mu: number; sigma: number } {
@@ -733,7 +801,7 @@ export class GaussianProcess {
   private dimFactor(i: number, a: number, b: number): { f: number; df: number } {
     if (this.catDims[i]) {
       const same = Math.abs(a - b) < 1e-9;
-      return { f: same ? 1 : this.catCorr, df: 0 };
+      return { f: same ? 1 : this.catAt(i), df: 0 };
     }
     const r = a - b;
     const ar = Math.abs(r);
@@ -790,10 +858,10 @@ export class GaussianProcess {
     return (1 + s + (s * s) / 3) * Math.exp(-s);
   }
 
-  /** 类别核（一维）：相等=1，不等=catCorr（独立于连续维 lengthscale） */
-  private categorical_1d(diff: number): number {
+  /** 类别核（一维）：相等=1，不等=该维 catCorr（独立于连续维 lengthscale） */
+  private categorical_1d(diff: number, i = 0): number {
     const different = Math.abs(diff) > 1e-9;
-    return different ? this.catCorr : 1;
+    return different ? this.catAt(i) : 1;
   }
 
   private kernel(a: number[], b: number[]): number {
@@ -807,9 +875,9 @@ export class GaussianProcess {
       let prod = 1;
       for (let i = 0; i < d; i += 1) {
         if (this.catDims[i]) {
-          // 类别维：只有「完全同一个档位」才判为相等，不同档按 catCorr 衰减
+          // 类别维：只有「完全同一个档位」才判为相等，不同档按该维 catCorr 衰减
           const same = Math.abs(a[i] - b[i]) < 1e-9;
-          if (!same) prod *= this.catCorr;
+          if (!same) prod *= this.catAt(i);
         } else {
           prod *= this.matern52_1d(a[i] - b[i], this.lsAt(i));
         }
@@ -1433,6 +1501,7 @@ export class BayesianOptimizer {
       paramKeys: this.params.map((p) => p.key),
       lengthscales: d.lengthscales,
       catCorr: d.catCorr,
+      catCorrs: d.catCorrs,
       signalVar: d.signalVar,
       noiseVar: d.noiseVar,
       noiseSd: d.noiseSd,
@@ -1457,6 +1526,70 @@ export class BayesianOptimizer {
 
   get finished(): boolean {
     return this.iteration >= this.config.maxIterations;
+  }
+
+  /** 离散空间可枚举性：当所有参数都是离散（categorical/ordinal 且取值有限）时，
+   *  计算总组合数；含连续参数或组合过大时返回 null（视为不可枚举）。
+   *  用于「空间已被采样穷尽」的判定：例如 6 个二值 bit = 64 个组合，配 200 轮时
+   *  一旦所有 64 个组合都评估过，继续跑只是重复测量，应停止而不是空转到 200。 */
+  private enumerableSpaceSize(): number | null {
+    let total = 1;
+    const CAP = 200000;
+    for (const p of this.params) {
+      const { lo, hi } = effectiveRange(p);
+      // 连续参数（非分类且步长把区间切成很多档）视为不可枚举
+      const isDiscrete = p.kind === 'categorical' || (p.step > 0 && hi > lo && (hi - lo) / p.step <= 64);
+      if (!isDiscrete) return null;
+      const step = p.candidates && p.candidates.length > 0 ? 1 : (p.step > 0 ? p.step : 1);
+      const count = p.candidates && p.candidates.length > 0
+        ? p.candidates.length
+        : Math.floor((hi - lo) / step + 1e-9) + 1;
+      total *= Math.max(1, count);
+      if (total > CAP) return null;
+    }
+    return total;
+  }
+
+  /** 若整个空间可枚举且组合数不超过 cap，返回全部组合的单位坐标；否则 null。
+   *  全离散小空间用完整枚举，让采集函数在真实候选集上取最优（而非随机近似）。 */
+  private enumerateAllCombos(cap: number): number[][] | null {
+    const total = this.enumerableSpaceSize();
+    if (total == null || total > cap) return null;
+    // 逐维合法档位（原始值）→ 笛卡尔积
+    const levelsPerDim: number[][] = this.params.map((p) => {
+      const { lo, hi } = effectiveRange(p);
+      if (p.candidates && p.candidates.length > 0) {
+        return p.candidates.slice().sort((a, b) => a - b);
+      }
+      const step = p.step > 0 ? p.step : 1;
+      const count = Math.floor((hi - lo) / step + 1e-9) + 1;
+      const out: number[] = [];
+      for (let k = 0; k < count; k += 1) out.push(quantize(p, lo + k * step));
+      return out;
+    });
+    const combos: number[][] = [];
+    const cur: number[] = new Array(this.params.length).fill(0);
+    const walk = (d: number) => {
+      if (d === this.params.length) {
+        combos.push(this.params.map((p, i) => normalize(p, cur[i])));
+        return;
+      }
+      for (const v of levelsPerDim[d]) {
+        cur[d] = v;
+        walk(d + 1);
+      }
+    };
+    walk(0);
+    return combos;
+  }
+
+  /** 是否已穷尽离散空间（所有合法组合都至少评估过一次）。
+   *  仅当空间可枚举时为 true；用于离散小空间的提前结束提示。 */
+  spaceExhausted(): { exhausted: boolean; evaluated: number; total: number } | null {
+    const total = this.enumerableSpaceSize();
+    if (total == null) return null;
+    const seen = new Set(this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')));
+    return { exhausted: seen.size >= total, evaluated: seen.size, total };
   }
 
   /** 产出下一个建议；已完成返回 null
@@ -1931,12 +2064,20 @@ export class BayesianOptimizer {
     // （树/森林/SAASBO 等）；③ TuRBO 信赖域（候选限制在半径内）。连续 GP 已在上面
     // 走梯度优化，不会到这里。
     const candidates: number[][] = [];
-    for (let i = 0; i < 1200; i += 1) {
-      candidates.push(this.params.map((p) => {
-        const { lo, hi } = effectiveRange(p);
-        const v = lo + this.rng() * (hi - lo);
-        return normalize(p, quantize(p, v));
-      }));
+
+    // 全离散小空间（如 6 个二值 bit = 64 组合）：直接枚举全部合法组合参与打分，
+    // 采集函数最优点必在完整候选集中，比用上千个随机点近似更精确、更可复现。
+    const fullEnum = this.enumerateAllCombos(4096);
+    if (fullEnum) {
+      candidates.push(...fullEnum);
+    } else {
+      for (let i = 0; i < 1200; i += 1) {
+        candidates.push(this.params.map((p) => {
+          const { lo, hi } = effectiveRange(p);
+          const v = lo + this.rng() * (hi - lo);
+          return normalize(p, quantize(p, v));
+        }));
+      }
     }
     for (let i = 0; i < 300; i += 1) {
       candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * radius, 0, 1)));

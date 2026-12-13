@@ -372,6 +372,20 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         return;
       }
 
+      // 空间穷尽早停：全离散小空间（如 6 个二值 bit=64 组合）若已评估过所有组合，
+      // 继续跑只是重复测量，直接结束而非空转到 maxIterations。
+      if (!isMulti) {
+        const exhausted = singleOpt!.spaceExhausted();
+        if (exhausted?.exhausted) {
+          addJobLog(
+            jobId,
+            'info',
+            `枚举空间已全部评估（${exhausted.evaluated}/${exhausted.total} 个合法组合），提前结束`,
+          );
+          break;
+        }
+      }
+
       // 收敛早停：评估很贵时可提前结束，避免把大量轮次花在边际确认上。
       // 只对单目标生效（多目标的帕累托前沿不适用单一标量收敛判据）。
       if (!isMulti) {
