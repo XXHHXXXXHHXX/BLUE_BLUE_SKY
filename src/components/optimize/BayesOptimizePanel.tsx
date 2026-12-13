@@ -97,6 +97,7 @@ const acquisitionOptions = [
   { value: 'ei', label: 'EI 期望改进' },
   { value: 'pi', label: 'PI 改进概率' },
   { value: 'ucb', label: 'UCB 置信上界' },
+  { value: 'ai', label: 'AI 自主决策（与代理模型联动）' },
 ];
 
 let idSeq = 0;
@@ -819,7 +820,12 @@ const BayesOptimizePanel: React.FC = () => {
                   <Select
                     value={bayesConfig.surrogate || 'gp'}
                     disabled={!!view.running}
-                    onChange={(v: SurrogateKind) => setBayesConfig((c) => ({ ...c, surrogate: v }))}
+                    onChange={(v: SurrogateKind) => setBayesConfig((c) => ({
+                      ...c,
+                      surrogate: v,
+                      // 代理模型选 AI 时，采集函数联动切到 AI；从 AI 切回具体模型时，采集函数若是 AI 则回落默认
+                      acquisition: v === 'ai' ? 'ai' : (c.acquisition === 'ai' ? 'lognei' : c.acquisition),
+                    }))}
                     options={SURROGATE_OPTIONS.map((o) => ({
                       value: o.value,
                       label: (
@@ -845,9 +851,14 @@ const BayesOptimizePanel: React.FC = () => {
                       }))} />
                   </Form.Item>
                 )}
-                <Form.Item label="采集函数">
+                <Form.Item label="采集函数" tooltip="选 AI 时，代理模型也会联动切到 AI 自主决策">
                   <Select value={bayesConfig.acquisition} disabled={!!view.running}
-                    onChange={(v) => setBayesConfig((c) => ({ ...c, acquisition: v }))} options={acquisitionOptions} />
+                    onChange={(v) => setBayesConfig((c) => ({
+                      ...c,
+                      acquisition: v,
+                      // 采集函数选 AI 时，代理模型联动切到 AI；切回具体采集函数时，代理模型若是 AI 则回落 gp
+                      surrogate: v === 'ai' ? 'ai' : (c.surrogate === 'ai' ? 'gp' : c.surrogate),
+                    }))} options={acquisitionOptions} />
                 </Form.Item>
                 <Form.Item label={`探索系数 kappa：${bayesConfig.kappa}`} tooltip="仅 UCB 使用">
                   <Slider min={0.5} max={5} step={0.1} value={bayesConfig.kappa} disabled={!!view.running}

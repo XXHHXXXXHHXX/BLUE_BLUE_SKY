@@ -47,7 +47,7 @@ export interface ConstraintSpec {
   label: string;
 }
 
-export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei';
+export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei' | 'ai';
 
 /** 代理模型种类
  * - gp：高斯过程（无无序离散参数时用 Matérn 5/2；勾选无序离散后用混合核：
@@ -60,7 +60,7 @@ export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei';
  * - et：极端随机树 ExtraTrees（随机切分阈值）
  * - gbdt：梯度提升树（XGBoost/LightGBM 风格，逐轮拟合残差）
  */
-export type SurrogateKind = 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt';
+export type SurrogateKind = 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
 
 export interface SurrogateOption {
   value: SurrogateKind;
@@ -77,7 +77,21 @@ export const SURROGATE_OPTIONS: SurrogateOption[] = [
   { value: 'rf', label: '随机森林 RandomForest', description: '多棵决策树 bagging 平均，抗噪声、方差小' },
   { value: 'et', label: '极端随机树 ExtraTrees', description: '随机切分阈值，比随机森林更随机、偏差略高方差更低' },
   { value: 'gbdt', label: '梯度提升 GBDT', description: 'XGBoost/LightGBM 风格逐轮拟合残差，拟合能力强' },
+  { value: 'ai', label: 'AI 自主决策（代理模型+采集函数）', description: '由大模型每轮根据历史数据自行选择代理模型与采集函数，完全交由 AI 决策' },
 ];
+
+/** AI 决策模式下，AI 实际可选的代理模型（不含 ai 本身，避免自引用） */
+export const AI_SURROGATE_CHOICES: SurrogateKind[] = ['gp', 'turbo', 'saasbo', 'spbopt', 'tree', 'rf', 'et', 'gbdt'];
+/** AI 决策模式下，AI 实际可选的采集函数 */
+export const AI_ACQUISITION_CHOICES: AcquisitionKind[] = ['lognei', 'ei', 'pi', 'ucb'];
+
+/** 单轮 AI 决策结果（由服务端调用大模型得到，再喂给优化器） */
+export interface AiDecision {
+  surrogate: SurrogateKind;
+  acquisition: AcquisitionKind;
+  /** AI 给出的选择理由（写入日志，便于人工复核） */
+  reason?: string;
+}
 
 /** 冷启动采样方案
  * - halton：Halton 低差异序列（默认）
@@ -1305,6 +1319,8 @@ export class BayesianOptimizer {
   /** 信赖域连续未改进轮数，用于收缩 */
   private trFails = 0;
   private trBestScore = -Infinity;
+  /** AI 自主决策模式下本轮选定的模型/采集函数（每轮由执行器写入） */
+  private aiDecision?: AiDecision;
 
   constructor(config: BayesConfig, params: ParamSpec[], constraints: ConstraintSpec[]) {
     this.config = config;
@@ -1324,9 +1340,42 @@ export class BayesianOptimizer {
     this.trRadius = this.trInitRadius;
   }
 
-  /** 当前代理模型种类 */
+  /** 当前「生效」的代理模型种类。
+   *  AI 模式（config.surrogate==='ai'）下返回本轮 AI 实际选定的模型，
+   *  尚未收到决策时退回 gp。 */
   get surrogateKind(): SurrogateKind {
+    if (this.config.surrogate === 'ai') return this.aiDecision?.surrogate ?? 'gp';
     return this.config.surrogate || 'gp';
+  }
+
+  /** 当前「生效」的采集函数。AI 模式下返回本轮 AI 选定项，否则用配置值。 */
+  get effectiveAcquisition(): AcquisitionKind {
+    if (this.config.acquisition === 'ai') return this.aiDecision?.acquisition ?? 'lognei';
+    return this.config.acquisition;
+  }
+
+  /** 是否处于 AI 自主决策模式（模型或采集函数任一选了 ai 即视为 AI 模式） */
+  get aiMode(): boolean {
+    return this.config.surrogate === 'ai' || this.config.acquisition === 'ai';
+  }
+
+  /** 应用本轮 AI 决策：重建代理模型并切换采集函数。
+   *  每轮模型阶段、suggest 之前调用。代理模型实例重建会丢弃旧拟合，
+   *  但下一轮 suggest 内部会重新 fitModel，因此无副作用。 */
+  applyAiDecision(decision: AiDecision): void {
+    this.aiDecision = {
+      surrogate: decision.surrogate === 'ai' ? 'gp' : decision.surrogate,
+      acquisition: decision.acquisition === 'ai' ? 'lognei' : decision.acquisition,
+      reason: decision.reason,
+    };
+    this.surrogate = createSurrogate(
+      this.aiDecision.surrogate, this.config.seed, this.config.noise ?? 0,
+      this.params, this.config.fitHyper !== false,
+    );
+    // 切换模型后 TuRBO 等状态重置到初始半径，避免沿用旧模型残留
+    this.trRadius = this.trInitRadius;
+    this.trFails = 0;
+    this.trBestScore = -Infinity;
   }
 
   /** 当前一轮的模型诊断快照（超参数 / 噪声），供寻优过程可视化。
@@ -1754,7 +1803,7 @@ export class BayesianOptimizer {
     const radius = isTurbo ? this.trRadius : 1;
 
     // logNEI：incumbent 取后验均值最大处（去噪），只算一次
-    const logNeiIncumbent = this.config.acquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
+    const logNeiIncumbent = this.effectiveAcquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
 
     // 连续/有序空间（无类别维）+ 可微代理模型：直接对采集函数做梯度上升（等价 BoTorch
     // 对连续维做 L-BFGS），再量化回档位并用离散邻域微调。避免用大量候选点近似最优。
@@ -1852,7 +1901,7 @@ export class BayesianOptimizer {
 
   private acquisitionValue(mu: number, sigma: number, incumbent?: number): number {
     const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
-    switch (this.config.acquisition) {
+    switch (this.effectiveAcquisition) {
       case 'ucb':
         return mu + this.config.kappa * Math.max(sigma, 1e-6);
       case 'pi': {
@@ -1965,7 +2014,7 @@ export class BayesianOptimizer {
   private acquisitionWithGrad(mu: number, sigma: number, incumbent?: number): { value: number; dMu: number; dSigma: number } {
     const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
     const s0 = Math.max(sigma, 1e-6);
-    switch (this.config.acquisition) {
+    switch (this.effectiveAcquisition) {
       case 'ucb':
         return { value: mu + this.config.kappa * s0, dMu: 1, dSigma: this.config.kappa };
       case 'pi': {

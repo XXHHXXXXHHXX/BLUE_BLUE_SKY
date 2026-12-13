@@ -219,11 +219,12 @@ export interface OptimizationJobConfig {
     maxIterations: number;
     initSamples: number;
     kappa: number;
-    acquisition: 'ei' | 'pi' | 'ucb' | 'lognei';
+    /** 采集函数；ai=由大模型每轮自主选择 */
+    acquisition: 'ei' | 'pi' | 'ucb' | 'lognei' | 'ai';
     noise: number;
     seed: number;
-    /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt */
-    surrogate?: 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt';
+    /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt；ai=由大模型每轮自主选择 */
+    surrogate?: 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
     /** 冷启动采样：halton / lhs / sobol / stratified */
     initSampler?: 'halton' | 'lhs' | 'sobol' | 'stratified';
     /** 局部信赖域参数（仅 turbo 使用） */

@@ -39,6 +39,7 @@ import {
   type MultiSamplePoint,
 } from '../../../../../src/utils/multiObjective';
 import { buildParamEncoding } from '../../../../../src/utils/paramEncoding';
+import { planOptimizationStep } from '../../../../../src/server/ai/optimizePlanner';
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -330,7 +331,12 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         multiTerms,
       )
       : null;
-    if (singleOpt) addJobLog(jobId, 'info', `代理模型: ${singleOpt.surrogateKind}`);
+    if (singleOpt) {
+      addJobLog(jobId, 'info', `代理模型: ${singleOpt.surrogateKind}`);
+      if (singleOpt.aiMode) {
+        addJobLog(jobId, 'info', 'AI 自主决策已开启：每轮把历史数据交给大模型选择代理模型与采集函数');
+      }
+    }
     if (multiOpt) {
       addJobLog(
         jobId,
@@ -378,6 +384,51 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
             `${conv.patience} 轮前 ${conv.priorBest.toFixed(2)}），已评估 ${activeOpt.currentIteration} 轮`,
           );
           break;
+        }
+      }
+
+      // ========== AI 自主决策（仅单目标；模型阶段） ==========
+      // 把「在做什么 + 参数空间 + 迄今全部历史 + 当前模型状态」交给大模型，由它挑选本轮的
+      // 代理模型与采集函数；失败则沿用上一轮（或默认）的选择，绝不让整轮失败。
+      if (!isMulti && singleOpt && singleOpt.aiMode && singleOpt.samples.length >= opt.bayes.initSamples) {
+        const diag = singleOpt.diagnostics();
+        const robust = singleOpt.robustBest();
+        const defaultSample = singleOpt.samples.find((s) => s.source === 'default');
+        const decision = await planOptimizationStep({
+          jobName: job.name,
+          params: origParams.map((p) => ({
+            key: p.key,
+            label: p.label,
+            kind: p.kind === 'categorical' ? 'categorical' : p.kind === 'ordinal' ? 'ordinal' : 'continuous',
+            min: p.min,
+            max: p.max,
+            step: p.step,
+            candidates: p.candidates,
+          })),
+          samples: singleOpt.samples.map((s) => ({
+            iteration: s.iteration,
+            values: encoding.decode(s.values),
+            score: s.score,
+            source: s.source,
+          })),
+          current: { surrogate: singleOpt.surrogateKind, acquisition: singleOpt.effectiveAcquisition },
+          modelState: diag
+            ? { relNoise: diag.relNoise, signalVar: diag.signalVar, best: robust?.score, defaultScore: defaultSample?.score }
+            : undefined,
+          maxIterations: opt.bayes.maxIterations,
+        });
+        if (decision) {
+          const prev = `${singleOpt.surrogateKind}+${singleOpt.effectiveAcquisition}`;
+          singleOpt.applyAiDecision(decision);
+          addJobLog(
+            jobId,
+            'info',
+            `AI 决策：代理模型=${singleOpt.surrogateKind}，采集函数=${singleOpt.effectiveAcquisition}` +
+            `${prev !== `${singleOpt.surrogateKind}+${singleOpt.effectiveAcquisition}` ? `（上一轮 ${prev}）` : '（保持不变）'}` +
+            `${decision.reason ? `，理由: ${decision.reason}` : ''}`,
+          );
+        } else {
+          addJobLog(jobId, 'info', 'AI 决策不可用，沿用上一轮模型/采集函数');
         }
       }
 
