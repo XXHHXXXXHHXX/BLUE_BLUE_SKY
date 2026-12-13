@@ -237,16 +237,24 @@ export async function planOptimizationStep(input: PlannerInput): Promise<AiDecis
   const modelName = input.modelName || process.env.AI_MODEL_NAME || 'gpt-4o-mini';
   const { system, prompt } = buildPrompt(input);
   try {
-    const { text } = await generateText({
+    const { text, finishReason, usage } = await generateText({
       model: aiProvider.chat(modelName),
       system,
       prompt,
-      // 决策含 5~10 个候选组合，放宽到 800；温度低保证稳定
-      maxOutputTokens: 800,
+      // 决策含 5~10 个候选组合；推理型模型还会消耗 reasoning tokens（同样计入该上限），
+      // 留足余量，避免 JSON 被截断。
+      maxOutputTokens: 4000,
       temperature: 0.2,
       abortSignal: AbortSignal.timeout(DECISION_TIMEOUT_MS),
     });
-    return parseDecision(text, input.params.map((p) => p.key));
+    const decision = parseDecision(text, input.params.map((p) => p.key));
+    if (!decision) {
+      console.warn(
+        `[OptimizePlanner] AI 输出无法解析（finish=${finishReason}, ` +
+        `tokens=${usage?.totalTokens ?? '?'}, textLen=${text?.length ?? 0}）：${(text ?? '').slice(0, 300)}`,
+      );
+    }
+    return decision;
   } catch (err) {
     console.warn('[OptimizePlanner] AI 决策失败:', err instanceof Error ? err.message : err);
     return null;
