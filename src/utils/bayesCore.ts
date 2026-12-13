@@ -1388,6 +1388,8 @@ export class BayesianOptimizer {
   private initRng: () => number;
   /** LHS / 分层随机预生成的采样矩阵 */
   private initPlan: number[][] | null = null;
+  /** 全离散最大最小冷启动中已选组合（原始值 join），避免批次内撞点 */
+  private initChosen: string[] = [];
   /** 局部信赖域（turbo）：归一化空间中的半径 */
   private trRadius: number;
   private trInitRadius: number;
@@ -1852,6 +1854,7 @@ export class BayesianOptimizer {
     this.initIndex = samples.length + 1;
     // 恢复后重新生成采样矩阵，保证序号与随机流对齐
     this.initPlan = null;
+    this.initChosen = [];
     this.trBestScore = samples.reduce((m, s) => Math.max(m, s.score), -Infinity);
   }
 
@@ -2394,12 +2397,21 @@ export class BayesianOptimizer {
     return Number.isFinite(best) ? best : 0;
   }
 
-  /** 冷启动采样：按配置方案产出第 initIndex 个点 */
+  /** 冷启动采样：按配置方案产出第 initIndex 个点。
+   *  全离散空间优先用「最大最小距离」填充：Halton/Sobol 先采 [0,1] 再量化，在离散
+   *  小空间里会聚簇/撞点；按已选组合的汉明距离最远者挑，5 个样本就能铺满各 bit 取值。 */
   private initSample(): Record<string, number> {
     const idx = this.initIndex;
     this.initIndex += 1;
     const kind = this.config.initSampler || 'halton';
     const d = this.params.length;
+
+    // 全离散 → 最大最小汉明距离填充（仅当空间可枚举，避免连续维无意义）
+    const allDiscrete = this.params.every((p) => p.kind === 'categorical');
+    if (allDiscrete && this.enumerableSpaceSize() != null) {
+      const spread = this.maximinDiscreteSample(idx, d);
+      if (spread) return spread;
+    }
 
     let unit: number[];
     if (kind === 'halton') {
@@ -2416,6 +2428,59 @@ export class BayesianOptimizer {
     this.params.forEach((p, i) => {
       const { lo, hi } = effectiveRange(p);
       values[p.key] = quantize(p, lo + unit[i] * (hi - lo));
+    });
+    return values;
+  }
+
+  /** 全离散冷启动：从全部合法组合中挑「与已选样本最大最小汉明距离」最远的点。
+   *  idx 为第几个冷启动样本（1 起）；第一个取离默认值最远的组合，之后逐步铺满。
+   *  已评估样本（restore 恢复的场景）也纳入「已选」，避免与历史撞车。
+   *  组合数超过 4096 时返回 null，退回序列采样。 */
+  private maximinDiscreteSample(_idx: number, _d: number): Record<string, number> | null {
+    // 仅对小空间启用（组合数 <= 1024）：每加一个冷启动点都要遍历全部组合×已选点，
+    // 空间过大时退化为序列采样更划算。
+    const combos = this.enumerateAllCombos(1024);
+    if (!combos || combos.length === 0) return null;
+    const keyOf = (norm: number[]) => norm.map((u, i) => {
+      const p = this.params[i];
+      const { lo, hi } = effectiveRange(p);
+      return quantize(p, lo + u * (hi - lo));
+    }).join(',');
+    const keyedCombos = combos.map((c) => ({ norm: c, key: keyOf(c) }));
+    const keyToNorm = new Map(keyedCombos.map((x) => [x.key, x.norm]));
+
+    // 已选组合（历史样本 + 本批次此前冷启动点，只保留能在组合集中找到的）
+    const chosen: number[][] = [];
+    const pushChosen = (key: string) => { const n = keyToNorm.get(key); if (n) chosen.push(n); };
+    for (const s of this.sampleList) pushChosen(this.params.map((p) => s.values[p.key]).join(','));
+    for (const k of this.initChosen) pushChosen(k);
+    const chosenKeySet = new Set(keyedCombos.filter((x) => chosen.some((n) => n === x.norm)).map((x) => x.key));
+    for (const s of this.sampleList) chosenKeySet.add(this.params.map((p) => s.values[p.key]).join(','));
+    for (const k of this.initChosen) chosenKeySet.add(k);
+
+    const dist = (a: number[], b: number[]) => a.reduce((acc, x, i) => acc + (Math.abs(x - b[i]) > 1e-9 ? 1 : 0), 0);
+    const defaultNorm = this.params.map((p) => normalize(p, p.default));
+    let best: number[] | null = null;
+    let bestKey = '';
+    let bestScore = -Infinity;
+    for (const { norm, key } of keyedCombos) {
+      if (chosenKeySet.has(key)) continue;
+      let score: number;
+      if (chosen.length === 0) {
+        score = dist(norm, defaultNorm); // 第一个：离默认值最远
+      } else {
+        let minD = Infinity;
+        for (const other of chosen) minD = Math.min(minD, dist(norm, other));
+        score = Number.isFinite(minD) ? minD : 0;
+      }
+      if (score > bestScore) { bestScore = score; best = norm; bestKey = key; }
+    }
+    if (!best) return null;
+    this.initChosen.push(bestKey);
+    const values: Record<string, number> = {};
+    this.params.forEach((p, i) => {
+      const { lo, hi } = effectiveRange(p);
+      values[p.key] = quantize(p, lo + best![i] * (hi - lo));
     });
     return values;
   }
