@@ -419,12 +419,20 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         });
         if (decision) {
           const prev = `${singleOpt.surrogateKind}+${singleOpt.effectiveAcquisition}`;
-          singleOpt.applyAiDecision(decision);
+          // AI 候选以原始参数 key 给出，优化器工作在编码展开空间：先 encode 再交给它打分
+          const encoded = decision.proposals?.map((p) => encoding.encode(p));
+          singleOpt.applyAiDecision({ ...decision, proposals: encoded });
+          const hp: string[] = [];
+          if (decision.kappa != null) hp.push(`kappa=${decision.kappa}`);
+          if (decision.noise != null) hp.push(`noise=${decision.noise}`);
+          if (decision.trustRadius != null) hp.push(`trustRadius=${decision.trustRadius}`);
           addJobLog(
             jobId,
             'info',
             `AI 决策：代理模型=${singleOpt.surrogateKind}，采集函数=${singleOpt.effectiveAcquisition}` +
             `${prev !== `${singleOpt.surrogateKind}+${singleOpt.effectiveAcquisition}` ? `（上一轮 ${prev}）` : '（保持不变）'}` +
+            (hp.length ? `，超参 ${hp.join(' ')}` : '') +
+            (encoded?.length ? `，给出 ${encoded.length} 个候选点交由 GP/采集函数择优` : '') +
             `${decision.reason ? `，理由: ${decision.reason}` : ''}`,
           );
         } else {
@@ -449,7 +457,8 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       });
       const sourceLabel = suggestion.source === 'default'
         ? '默认值基准'
-        : suggestion.source === 'random' ? '随机探索' : '模型建议';
+        : suggestion.source === 'random' ? '随机探索'
+          : (!isMulti && singleOpt?.aiProposalAdopted) ? 'AI 候选（GP 择优）' : '模型建议';
       addJobLog(
         jobId,
         'iteration_start',

@@ -106,19 +106,26 @@ function buildPrompt(input: PlannerInput): { system: string; prompt: string } {
   ].join('\n');
 
   const system = [
-    '你是一个贝叶斯优化的「策略决策器」。你的任务：根据当前的负载、参数空间和历史测量数据，',
-    '从给定的代理模型与采集函数中，为「下一轮」挑选最合适的一个组合，以尽快、且稳定地找到最大化目标。',
-    '你只做选择，不设计具体参数取值（取值由优化器根据你选的模型/采集函数自动生成）。',
+    '你是贝叶斯优化的「策略决策器 + 候选提议器」。基于负载、参数空间与迄今的测量数据，为「下一轮」做三件事：',
+    '1) 从给定的代理模型与采集函数中选一个组合；',
+    '2) 给出 5~10 个你认为值得下一轮尝试的候选参数组合（不要与已测过的点重复）；',
+    '3) 给出采集函数超参数建议（随轮次与噪声水平调整）。',
     '请只用一行 JSON 回答，不要有多余文字，格式：',
-    '{"surrogate":"<见下方可选值>","acquisition":"<见下方可选值>","reason":"<20字内中文理由>"}',
+    '{"surrogate":"<见下方可选值>","acquisition":"<见下方可选值>",' +
+      '"kappa":<0.5~5，仅ucb有意义>,"noise":<0~0.5，相对噪声>,"trustRadius":<0.02~0.8，仅turbo有意义>,' +
+      '"proposals":[{"<参数key>":<取值>,...}, ...],"reason":"<30字内中文理由>"}',
+    '注意：proposals 里的每个键必须是下方参数空间给出的 key，取值必须是合法档位（离散参数只能取列出的值）。',
+    '蓝天不会直接采用你的候选点：它会用 GP/采集函数给你的每个候选打分，与它自己算出的点比较后择优。',
     '',
     '选择原则（供参考，可结合数据自行判断）：',
-    '- 数据少 / 噪声大：优先 GP + lognei（抗噪、稳健）；',
+    '- 数据少 / 噪声大：优先 GP + lognei（抗噪、稳健）；noise 可给大一些；',
     '- 响应明显非线性、有交互或类别参数：可考虑 tree/rf/et/gbdt；',
-    '- 最优点很窄、后期收敛慢：可考虑 turbo（局部信赖域）；',
+    '- 最优点很窄、后期收敛慢：可考虑 turbo（局部信赖域）；trustRadius 随收敛逐步调小；',
     '- 高维但只有少数参数重要：可考虑 saasbo；',
     '- 多峰/分段：可考虑 spbopt；',
-    '- 想更快收敛、风险可接受：ei；想更保守利用：pi；想多探索：ucb；',
+    '- 想更快收敛、风险可接受：ei；想更保守利用：pi；想多探索：ucb（kappa 大）；',
+    '- 超参数随轮次调整：早期（已完成轮次少）可多探索、noise 略大；后期（接近总轮次上限）应收敛利用、',
+    '  减小 noise 与 trustRadius，UCB 的 kappa 调小；若相对噪声很高则提高 kappa 与 noise 以抗噪。',
     '- 如果当前组合表现良好，不必频繁更换（频繁切换会浪费已积累的模型信息）。',
   ].join('\n');
 
@@ -147,14 +154,23 @@ function buildPrompt(input: PlannerInput): { system: string; prompt: string } {
     '可选采集函数：',
     acqList,
     '',
-    '请给出下一轮的 JSON 选择。',
+    input.maxIterations
+      ? `进度提示：已完成 ${sorted.length}/${input.maxIterations} 轮，` +
+        (sorted.length / input.maxIterations < 0.3 ? '处于早期，可偏探索（候选可更分散）。'
+          : sorted.length / input.maxIterations < 0.7 ? '处于中期，探索与利用平衡。'
+          : '已进入后期，应收敛到最优附近（候选更集中、超参更保守）。')
+      : '',
+    '',
+    '请给出下一轮的 JSON（含代理模型/采集函数、超参数、5~10 个候选组合与理由）。',
   ].filter(Boolean).join('\n');
 
   return { system, prompt };
 }
 
-/** 从模型输出里宽松解析出 decision；失败返回 null */
-function parseDecision(text: string): AiDecision | null {
+/** 从模型输出里宽松解析出 decision；失败返回 null。
+ *  `allowedKeys` 为参数空间里合法的 key（原始键）——用于过滤 AI 候选组合，
+ *  丢弃含未知 key 的候选。缺省则不做 key 校验（单测/离线场景）。 */
+function parseDecision(text: string, allowedKeys?: string[]): AiDecision | null {
   if (!text) return null;
   // 1) 优先提取 ```json ... ``` 或第一个 {...}
   let jsonStr = '';
@@ -176,10 +192,39 @@ function parseDecision(text: string): AiDecision | null {
   const acquisition = String(obj.acquisition ?? '').toLowerCase().trim();
   if (!AI_SURROGATE_CHOICES.includes(surrogate as SurrogateKind)) return null;
   if (!AI_ACQUISITION_CHOICES.includes(acquisition as AcquisitionKind)) return null;
+
+  // 候选组合：只接受数值、且 key 属于参数空间的项；丢弃空/含未知 key 的候选
+  const allow = allowedKeys ? new Set(allowedKeys) : null;
+  const proposals: Array<Record<string, number>> = [];
+  if (Array.isArray(obj.proposals)) {
+    for (const raw of obj.proposals) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec: Record<string, number> = {};
+      let ok = true;
+      for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+        if (allow && !allow.has(k)) { ok = false; break; }
+        const n = Number(v);
+        if (!Number.isFinite(n)) { ok = false; break; }
+        rec[k] = n;
+      }
+      // 允许缺省个别参数（优化器会用参数默认值补齐），但至少要有 1 个合法键
+      if (ok && Object.keys(rec).length > 0) proposals.push(rec);
+    }
+  }
+
+  const num = (v: unknown): number | undefined => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+
   return {
     surrogate: surrogate as SurrogateKind,
     acquisition: acquisition as AcquisitionKind,
     reason: typeof obj.reason === 'string' ? obj.reason.slice(0, 80) : undefined,
+    proposals: proposals.length ? proposals : undefined,
+    kappa: num(obj.kappa),
+    noise: num(obj.noise),
+    trustRadius: num(obj.trustRadius),
   };
 }
 
@@ -196,12 +241,12 @@ export async function planOptimizationStep(input: PlannerInput): Promise<AiDecis
       model: aiProvider.chat(modelName),
       system,
       prompt,
-      // 决策很短，限制长度降低延迟与成本；温度低保证稳定
-      maxOutputTokens: 200,
+      // 决策含 5~10 个候选组合，放宽到 800；温度低保证稳定
+      maxOutputTokens: 800,
       temperature: 0.2,
       abortSignal: AbortSignal.timeout(DECISION_TIMEOUT_MS),
     });
-    return parseDecision(text);
+    return parseDecision(text, input.params.map((p) => p.key));
   } catch (err) {
     console.warn('[OptimizePlanner] AI 决策失败:', err instanceof Error ? err.message : err);
     return null;

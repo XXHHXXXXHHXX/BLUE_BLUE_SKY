@@ -91,6 +91,15 @@ export interface AiDecision {
   acquisition: AcquisitionKind;
   /** AI 给出的选择理由（写入日志，便于人工复核） */
   reason?: string;
+  /** AI 依据历史给出的候选参数组合（键为「编码展开后」的参数 key，值已量化）。
+   *  执行器会把它交给优化器，由代理模型 + 采集函数打分后择优，而非直接采用。 */
+  proposals?: Array<Record<string, number>>;
+  /** AI 建议的采集函数超参：UCB 探索系数 kappa（0.5~5），可选 */
+  kappa?: number;
+  /** AI 建议的观测噪声（相对 y 标准差，0~0.5），可选 */
+  noise?: number;
+  /** AI 建议的 TuRBO 信赖域半径（0.02~0.8，仅 turbo 生效），可选 */
+  trustRadius?: number;
 }
 
 /** 冷启动采样方案
@@ -1321,6 +1330,10 @@ export class BayesianOptimizer {
   private trBestScore = -Infinity;
   /** AI 自主决策模式下本轮选定的模型/采集函数（每轮由执行器写入） */
   private aiDecision?: AiDecision;
+  /** AI 给出的候选点（单位坐标，编码展开空间）；由代理模型+采集函数打分择优 */
+  private aiProposalNorm: number[][] = [];
+  /** 上一轮建议是否真的采用了 AI 候选（true）还是优化器自算点（false），供日志展示 */
+  private lastAiProposalUsed = false;
 
   constructor(config: BayesConfig, params: ParamSpec[], constraints: ConstraintSpec[]) {
     this.config = config;
@@ -1359,23 +1372,54 @@ export class BayesianOptimizer {
     return this.config.surrogate === 'ai' || this.config.acquisition === 'ai';
   }
 
-  /** 应用本轮 AI 决策：重建代理模型并切换采集函数。
+  /** 当前生效的 UCB 探索系数：AI 模式下取 AI 建议值（夹到合法区间），否则用配置值 */
+  private get effectiveKappa(): number {
+    if (this.aiMode && this.aiDecision?.kappa != null) {
+      return clamp(this.aiDecision.kappa, 0.5, 5);
+    }
+    return this.config.kappa;
+  }
+
+  /** 应用本轮 AI 决策：重建代理模型、切换采集函数与超参数，并注入 AI 候选点。
    *  每轮模型阶段、suggest 之前调用。代理模型实例重建会丢弃旧拟合，
-   *  但下一轮 suggest 内部会重新 fitModel，因此无副作用。 */
+   *  但下一轮 suggest 内部会重新 fitModel，因此无副作用。
+   *  `decision.proposals` 的键必须是「编码展开后」的参数 key（执行器负责 encode），
+   *  值会被量化到合法档位后再交给采集函数打分。 */
   applyAiDecision(decision: AiDecision): void {
     this.aiDecision = {
       surrogate: decision.surrogate === 'ai' ? 'gp' : decision.surrogate,
       acquisition: decision.acquisition === 'ai' ? 'lognei' : decision.acquisition,
       reason: decision.reason,
+      kappa: decision.kappa,
+      noise: decision.noise,
+      trustRadius: decision.trustRadius,
     };
+    // AI 建议的噪声：作为 GP 初始噪声（fitHyper 开启时会再按边际似然覆盖）
+    const noiseStd = decision.noise != null
+      ? clamp(decision.noise, 0, 0.5)
+      : (this.config.noise ?? 0);
     this.surrogate = createSurrogate(
-      this.aiDecision.surrogate, this.config.seed, this.config.noise ?? 0,
+      this.aiDecision.surrogate, this.config.seed, noiseStd,
       this.params, this.config.fitHyper !== false,
     );
-    // 切换模型后 TuRBO 等状态重置到初始半径，避免沿用旧模型残留
-    this.trRadius = this.trInitRadius;
+    // 切换模型后 TuRBO 等状态重置；AI 给了半径则本轮用 AI 建议值（夹到合法区间），
+    // 否则回到配置的初始半径。不改写 trInitRadius，避免建议值在后续轮次「粘住」。
+    this.trRadius = decision.trustRadius != null
+      ? clamp(decision.trustRadius, this.trMinRadius, this.trMaxRadius)
+      : this.trInitRadius;
     this.trFails = 0;
     this.trBestScore = -Infinity;
+    // 候选点：量化到合法档位后转成单位坐标（与其它候选同一坐标系）。
+    // 缺失的参数 key 用该参数「当前最优样本」的取值补齐（比默认值更贴近已学到的信息）。
+    const bestVals = this.robustBest()?.values;
+    this.aiProposalNorm = (decision.proposals ?? []).map((proposal) => {
+      const values = this.params.map((p) => {
+        const raw = Number(proposal[p.key]);
+        if (Number.isFinite(raw)) return quantize(p, raw);
+        return bestVals?.[p.key] ?? p.default;
+      });
+      return values.map((v, d) => normalize(this.params[d], v));
+    });
   }
 
   /** 当前一轮的模型诊断快照（超参数 / 噪声），供寻优过程可视化。
@@ -1785,11 +1829,84 @@ export class BayesianOptimizer {
     return bestIdx;
   }
 
+  /** 采集函数当前使用的 incumbent（logNEI 用去噪最优，其余用原始最优观测） */
+  private acquisitionIncumbent(): number | undefined {
+    return this.effectiveAcquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
+  }
+
+  /** 对一组参数值（原始键）打分：预测均值/标准差 + 采集函数值 */
+  private scoreValues(
+    values: Record<string, number>,
+    incumbent: number | undefined,
+  ): { mu: number; sigma: number; acq: number } {
+    const x = this.toModel(this.params.map((p) => normalize(p, values[p.key])));
+    const pred = this.surrogate.predict(x);
+    return { mu: pred.mu, sigma: pred.sigma, acq: this.acquisitionValue(pred.mu, pred.sigma, incumbent) };
+  }
+
+  /** AI 候选点打分：把 AI 给出的组合量化、约束修复、去重后，用当前代理模型与
+   *  采集函数打分，返回采集函数最高者（不直接采用 AI 的点，而是让数值模型做裁判）。
+   *  TuRBO 模式下超出信赖域的候选丢弃。 */
+  private proposeFromAiProposals(
+    incumbent: number | undefined,
+  ): { values: Record<string, number>; mu: number; sigma: number; acq: number } | null {
+    if (this.aiProposalNorm.length === 0 || this.sampleList.length === 0) return null;
+    const seen = new Set(
+      this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
+    );
+    const isTurbo = this.surrogateKind === 'turbo';
+    const anchorIdx = Math.max(0, this.bestByPosteriorMean());
+    const anchor = this.sampleList[anchorIdx];
+    const anchorNorm = this.params.map((p) => normalize(p, anchor.values[p.key]));
+    const radius = isTurbo ? this.trRadius : 1;
+
+    let best: { values: Record<string, number>; mu: number; sigma: number; acq: number } | null = null;
+    for (const raw of this.aiProposalNorm) {
+      if (isTurbo && raw.some((v, d) => Math.abs(v - anchorNorm[d]) > radius)) continue;
+      const values: Record<string, number> = {};
+      this.params.forEach((p, d) => {
+        const { lo, hi } = effectiveRange(p);
+        values[p.key] = quantize(p, lo + raw[d] * (hi - lo));
+      });
+      const repaired = repairConstraints(values, this.params, this.constraints);
+      if (seen.has(this.params.map((p) => repaired.values[p.key]).join(','))) continue;
+      const scored = this.scoreValues(repaired.values, incumbent);
+      if (!best || scored.acq > best.acq) {
+        best = { values: repaired.values, ...scored };
+      }
+    }
+    return best;
+  }
+
   private propose(): { values: Record<string, number>; mu: number; sigma: number } {
     // 高噪声场景周期性复测最优点（去噪）
     const replicate = this.maybeReplicateBest();
     if (replicate) return replicate;
 
+    const incumbent = this.acquisitionIncumbent();
+    // AI 模式：先让 AI 候选点参与竞争，再与优化器自身的候选对比，采集函数高者胜出
+    if (this.aiProposalNorm.length > 0) {
+      const ai = this.proposeFromAiProposals(incumbent);
+      const bo = this.proposeModel(incumbent);
+      if (!ai) { this.lastAiProposalUsed = false; return bo; }
+      const boScored = this.scoreValues(bo.values, incumbent);
+      this.lastAiProposalUsed = ai.acq >= boScored.acq;
+      return this.lastAiProposalUsed
+        ? { values: ai.values, mu: ai.mu, sigma: ai.sigma }
+        : bo;
+    }
+    this.lastAiProposalUsed = false;
+    return this.proposeModel(incumbent);
+  }
+
+  /** 上一轮建议是否采用了 AI 候选点（仅 AI 模式且提供了候选时可能为 true） */
+  get aiProposalAdopted(): boolean {
+    return this.lastAiProposalUsed;
+  }
+
+  private proposeModel(
+    incumbent: number | undefined,
+  ): { values: Record<string, number>; mu: number; sigma: number } {
     // 复测点允许与已评估点重复，其余候选仍去重
     const seen = new Set(
       this.sampleList.map((s) => this.params.map((p) => s.values[p.key]).join(',')),
@@ -1802,14 +1919,11 @@ export class BayesianOptimizer {
     // TuRBO：候选点限制在最优点周围的信赖域内
     const radius = isTurbo ? this.trRadius : 1;
 
-    // logNEI：incumbent 取后验均值最大处（去噪），只算一次
-    const logNeiIncumbent = this.effectiveAcquisition === 'lognei' ? this.computeNeiIncumbent() : undefined;
-
     // 连续/有序空间（无类别维）+ 可微代理模型：直接对采集函数做梯度上升（等价 BoTorch
     // 对连续维做 L-BFGS），再量化回档位并用离散邻域微调。避免用大量候选点近似最优。
     const allContinuous = this.params.every((p) => p.kind !== 'categorical');
     if (!isTurbo && allContinuous && this.surrogate instanceof GaussianProcess) {
-      const byGrad = this.proposeByGradient(seen, logNeiIncumbent);
+      const byGrad = this.proposeByGradient(seen, incumbent);
       if (byGrad) return byGrad;
     }
 
@@ -1875,7 +1989,7 @@ export class BayesianOptimizer {
       if (seen.has(this.params.map((p) => values[p.key]).join(','))) continue;
 
       const pred = this.surrogate.predict(this.toModel(candidates[i]));
-      const acq = this.acquisitionValue(pred.mu, pred.sigma, logNeiIncumbent);
+      const acq = this.acquisitionValue(pred.mu, pred.sigma, incumbent);
       if (acq > bestAcq) {
         bestAcq = acq;
         bestIdx = i;
@@ -1902,8 +2016,10 @@ export class BayesianOptimizer {
   private acquisitionValue(mu: number, sigma: number, incumbent?: number): number {
     const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
     switch (this.effectiveAcquisition) {
-      case 'ucb':
-        return mu + this.config.kappa * Math.max(sigma, 1e-6);
+      case 'ucb': {
+        const k = this.effectiveKappa;
+        return mu + k * Math.max(sigma, 1e-6);
+      }
       case 'pi': {
         const z = (mu - rawBest) / Math.max(sigma, 1e-6);
         return normCdf(z);
@@ -2015,8 +2131,10 @@ export class BayesianOptimizer {
     const rawBest = this.sampleList.reduce((m, s) => Math.max(m, s.score), -Infinity);
     const s0 = Math.max(sigma, 1e-6);
     switch (this.effectiveAcquisition) {
-      case 'ucb':
-        return { value: mu + this.config.kappa * s0, dMu: 1, dSigma: this.config.kappa };
+      case 'ucb': {
+        const k = this.effectiveKappa;
+        return { value: mu + k * s0, dMu: 1, dSigma: k };
+      }
       case 'pi': {
         const z = (mu - rawBest) / s0;
         return { value: normCdf(z), dMu: normPdf(z) / s0, dSigma: -normPdf(z) * z / s0 };
