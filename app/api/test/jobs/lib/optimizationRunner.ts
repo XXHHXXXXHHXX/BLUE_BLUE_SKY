@@ -372,8 +372,11 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
         return;
       }
 
-      // 空间穷尽早停：全离散小空间（如 6 个二值 bit=64 组合）若已评估过所有组合，
-      // 继续跑只是重复测量，直接结束而非空转到 maxIterations。
+      // 空间穷尽早停 + 收敛早停。
+      // 关键：离散空间未枚举完时，收敛早停必须让位——小离散空间（如 64 组合）里
+      // 「最近 patience 轮未提升」往往只是还没走到更好的组合，而非真收敛；此时提前停
+      // 会漏掉大片未评估区域。只有在空间已全部枚举、或空间不可枚举（连续/大规模）时，
+      // 才允许用「未提升」判据早停。
       if (!isMulti) {
         const exhausted = singleOpt!.spaceExhausted();
         if (exhausted?.exhausted) {
@@ -384,13 +387,9 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           );
           break;
         }
-      }
-
-      // 收敛早停：评估很贵时可提前结束，避免把大量轮次花在边际确认上。
-      // 只对单目标生效（多目标的帕累托前沿不适用单一标量收敛判据）。
-      if (!isMulti) {
-        const conv = singleOpt!.converged();
-        if (conv.converged) {
+        // 空间可枚举但未枚举完 → 跳过收敛早停，继续把剩余组合补完
+        const conv = exhausted ? null : singleOpt!.converged();
+        if (conv?.converged) {
           addJobLog(
             jobId,
             'info',
