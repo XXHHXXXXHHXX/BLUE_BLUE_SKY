@@ -1404,6 +1404,9 @@ export class BayesianOptimizer {
   private aiProposalNorm: number[][] = [];
   /** 上一轮建议是否真的采用了 AI 候选（true）还是优化器自算点（false），供日志展示 */
   private lastAiProposalUsed = false;
+  /** 生效的冷启动样本数。全离散空间里按维度自适应提升（见构造函数），
+   *  避免多维离散只用 5 个点起步、GP 早期学不到结构、探索慢。 */
+  private effInitSamples: number;
 
   constructor(config: BayesConfig, params: ParamSpec[], constraints: ConstraintSpec[]) {
     this.config = config;
@@ -1421,6 +1424,24 @@ export class BayesianOptimizer {
     this.trMinRadius = tr.minRadius ?? 0.02;
     this.trMaxRadius = tr.maxRadius ?? 0.8;
     this.trRadius = this.trInitRadius;
+    this.effInitSamples = this.computeEffectiveInitSamples();
+  }
+
+  /** 全离散空间的冷启动样本数自适应。
+   *
+   *  纯离散空间没有连续维的「梯度」可依，GP 早期信息完全来自冷启动点的覆盖度；
+   *  维度越多，5 个点越难覆盖各维取值，模型早期近乎随机。离线基准上把冷启动提升到
+   *  约 2×维数，使交互/稀疏问题的「首次触达最优」轮次明显缩短（三阶交互 21→10 轮）。
+   *
+   *  仅在「全离散且可枚举」且用户配置偏少时提升；上限 16、且不超过总轮次的 1/4，
+   *  保证不喧宾夺主。连续/混合空间维持用户配置值不变。 */
+  private computeEffectiveInitSamples(): number {
+    const base = this.config.initSamples;
+    const allDiscrete = this.params.length > 0 && this.params.every((p) => p.kind === 'categorical');
+    if (!allDiscrete) return base;
+    const want = Math.min(16, Math.max(base, 2 * this.params.length));
+    const cap = Math.max(base, Math.floor((this.config.maxIterations ?? 0) / 4));
+    return Math.min(want, cap);
   }
 
   /** 当前「生效」的代理模型种类。
@@ -1612,7 +1633,7 @@ export class BayesianOptimizer {
       // 默认值基准点：量化到合法取值并做约束修复
       source = 'default';
       values = Object.fromEntries(this.params.map((p) => [p.key, quantize(p, p.default)]));
-    } else if (this.sampleList.length < this.config.initSamples) {
+    } else if (this.sampleList.length < this.effInitSamples) {
       values = this.initSample();
     } else {
       source = 'model';
@@ -1866,7 +1887,7 @@ export class BayesianOptimizer {
   converged(): { converged: boolean; best: number; priorBest: number; patience: number } {
     const patience = this.config.convergencePatience ?? 0;
     const n = this.sampleList.length;
-    if (patience <= 0 || n < Math.max(this.config.initSamples, 6) + patience) {
+    if (patience <= 0 || n < Math.max(this.effInitSamples, 6) + patience) {
       return { converged: false, best: -Infinity, priorBest: -Infinity, patience };
     }
     const tol = this.config.convergenceTol ?? 0.002;
@@ -2518,7 +2539,7 @@ export class BayesianOptimizer {
 
   /** 生成 LHS / 分层随机采样矩阵（行=样本，列=维度），受 seed 控制可复现 */
   private buildInitPlan(kind: 'lhs' | 'stratified', d: number): number[][] {
-    const n = Math.max(2, this.config.initSamples);
+    const n = Math.max(2, this.effInitSamples);
     const rows: number[][] = Array.from({ length: n }, () => new Array(d).fill(0));
     for (let i = 0; i < d; i += 1) {
       if (kind === 'lhs') {
