@@ -124,7 +124,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           collapsedWidth={0}
           collapsed={sidebarCollapsed}
           trigger={null}
-          theme="dark"
+          theme="light"
           className={'ef-sider' + (sidebarCollapsed ? ' ef-sider-collapsed' : '')}
         >
           <div className="ef-brand">
@@ -147,7 +147,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             </Tooltip>
           </div>
           <Menu
-            theme="dark"
+            theme="light"
             mode="inline"
             selectedKeys={[activeNavKey(pathname)]}
             items={menuItems}
@@ -166,12 +166,12 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       <Layout>
         {!isClonePage && (
           <Header style={{
-            background: '#fff',
+            background: 'var(--ef-panel)',
             padding: '0 18px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            borderBottom: '1px solid #D9D9D6',
+            borderBottom: '1px solid var(--ef-rule)',
             height: 50,
             lineHeight: '50px',
           }}>

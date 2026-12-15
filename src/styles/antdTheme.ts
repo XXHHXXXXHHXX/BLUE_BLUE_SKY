@@ -12,21 +12,20 @@ import type { ThemeConfig } from 'antd';
  *
  * 具体部件形状（切角、标题竖条、细线表格等）由 src/styles/endfield.css 覆盖。
  */
-const paper = '#FBFBF9';
+const paper = '#F6F8FC';
 const panel = '#FFFFFF';
-const ink = '#161616';
+const ink = '#1B2534';
 
 /** 强调色作为主色时，antd 会在浅色底上用它做字色，这里统一压到墨色 */
 const endfieldTheme: ThemeConfig = {
   token: {
-    // 主色用墨色：antd 默认把主色当字色/描边，用纯黄会整片刺眼。
-    // 强调黄只在皮肤层的“当前位置/可操作”处作为填充出现。
-    colorPrimary: ink,
-    colorPrimaryHover: '#3A3A36',
-    colorPrimaryActive: '#000000',
-    colorPrimaryText: ink,
-    colorPrimaryTextHover: ink,
-    colorPrimaryTextActive: ink,
+    // 主色恢复为蓝（旧版 #1677ff）：控件选中/聚焦有颜色，整体清新
+    colorPrimary: '#1677FF',
+    colorPrimaryHover: '#4096FF',
+    colorPrimaryActive: '#0958D9',
+    colorPrimaryText: '#0958D9',
+    colorPrimaryTextHover: '#4096FF',
+    colorPrimaryTextActive: '#0958D9',
     colorLink: '#1677ff',
     colorLinkHover: '#4096ff',
     colorLinkActive: '#0958d9',
@@ -40,17 +39,17 @@ const endfieldTheme: ThemeConfig = {
     colorBgContainer: panel,
     colorBgLayout: paper,
     colorBgElevated: panel,
-    colorBorder: '#E3E3DF',
-    colorBorderSecondary: '#EFEFEB',
-    colorSplit: '#EFEFEB',
+    colorBorder: '#E3E9F2',
+    colorBorderSecondary: '#EEF2F8',
+    colorSplit: '#EEF2F8',
     colorText: ink,
-    colorTextSecondary: '#5C5C5C',
-    colorTextTertiary: '#8A8A85',
-    colorTextQuaternary: '#B5B5B0',
-    colorFill: '#EDEDEB',
-    colorFillSecondary: '#F2F2EF',
-    colorFillTertiary: '#F6F6F3',
-    colorFillQuaternary: '#FBFBF9',
+    colorTextSecondary: '#55617A',
+    colorTextTertiary: '#8B96AB',
+    colorTextQuaternary: '#B5BFD0',
+    colorFill: '#EEF3FA',
+    colorFillSecondary: '#F3F6FB',
+    colorFillTertiary: '#F7F9FC',
+    colorFillQuaternary: '#F6F8FC',
     fontFamily:
       "'Saira', 'Noto Sans SC', 'Microsoft YaHei', 'PingFang SC', sans-serif",
     fontFamilyCode:
@@ -86,30 +85,30 @@ const endfieldTheme: ThemeConfig = {
       paddingLG: 16,
     },
     Table: {
-      headerBg: 'transparent',
-      headerColor: '#5C5C5C',
-      rowHoverBg: paper,
+      headerBg: '#F6F8FC',
+      headerColor: '#55617A',
+      rowHoverBg: '#F6F9FE',
       headerSplitColor: 'transparent',
-      borderColor: '#E3E3DF',
+      borderColor: '#E3E9F2',
       cellPaddingBlock: 8,
       cellPaddingInline: 10,
     },
     Menu: {
-      darkItemBg: '#1f1f1c',
-      darkSubMenuItemBg: '#1f1f1c',
-      darkItemSelectedBg: '#FDF6A3',
-      darkItemSelectedColor: ink,
-      darkItemColor: '#B8B8B8',
-      darkItemHoverBg: '#2c2c28',
-      itemBorderRadius: 0,
+      itemBg: 'transparent',
+      itemSelectedBg: '#E6F4FF',
+      itemSelectedColor: '#0958D9',
+      itemColor: '#55617A',
+      itemHoverBg: '#EEF3FA',
+      itemHoverColor: ink,
+      itemBorderRadius: 6,
       itemMarginInline: 0,
       itemHeight: 44,
     },
     Tabs: {
-      inkBarColor: ink,
-      itemSelectedColor: ink,
-      itemColor: '#5C5C5C',
-      itemHoverColor: ink,
+      inkBarColor: '#1677FF',
+      itemSelectedColor: '#1677FF',
+      itemColor: '#55617A',
+      itemHoverColor: '#4096FF',
       horizontalItemGutter: 22,
       cardBg: panel,
     },
@@ -120,38 +119,39 @@ const endfieldTheme: ThemeConfig = {
       titleColor: ink,
     },
     Segmented: {
-      itemSelectedBg: ink,
-      itemSelectedColor: panel,
-      trackBg: '#EDEDEB',
+      itemSelectedBg: '#1677FF',
+      itemSelectedColor: '#FFFFFF',
+      trackBg: '#EEF3FA',
       trackPadding: 2,
     },
     Tag: {
-      defaultBg: '#EDEDEB',
-      defaultColor: ink,
+      defaultBg: '#EEF3FA',
+      defaultColor: '#55617A',
     },
     Radio: {
-      buttonSolidCheckedBg: ink,
-      buttonSolidCheckedHoverBg: '#3A3A36',
-      buttonSolidCheckedActiveBg: '#000000',
+      // 选中态用蓝色实底：不再整块铺黄，也不会像墨黑那样压抑
+      buttonSolidCheckedBg: '#1677FF',
+      buttonSolidCheckedHoverBg: '#4096FF',
+      buttonSolidCheckedActiveBg: '#0958D9',
       buttonSolidCheckedColor: '#FFFFFF',
-      buttonCheckedBg: ink,
-      buttonCheckedBgDisabled: '#EDEDEB',
-      buttonCheckedColorDisabled: '#8F8F8A',
-      buttonColor: '#5C5C5C',
+      buttonCheckedBg: '#E6F4FF',
+      buttonCheckedBgDisabled: '#EEF3FA',
+      buttonCheckedColorDisabled: '#8B96AB',
+      buttonColor: '#55617A',
     },
     Select: {
-      optionSelectedBg: '#EDEDEB',
-      optionSelectedColor: ink,
-      optionActiveBg: '#FBFBF9',
+      optionSelectedBg: '#E6F4FF',
+      optionSelectedColor: '#0958D9',
+      optionActiveBg: '#F6F9FE',
     },
     Input: {
       activeShadow: 'none',
-      hoverBorderColor: '#5C5C5C',
-      activeBorderColor: ink,
+      hoverBorderColor: '#4096FF',
+      activeBorderColor: '#1677FF',
     },
     Tooltip: {
-      colorBgSpotlight: ink,
-      colorTextLightSolid: '#EDEDED',
+      colorBgSpotlight: '#1F2A3A',
+      colorTextLightSolid: '#F2F6FC',
     },
     Collapse: {
       headerBg: panel,

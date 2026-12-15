@@ -1,8 +1,7 @@
 /**
- * 图表皮肤：墨色 + 强调黄
+ * 图表皮肤：明亮蓝调
  *
- * 终末地风格里图表不用红绿，用墨色梯度区分序列，
- * 黄色只作为“这里 / 需要注意”的填充。
+ * 序列用清晰可区分的彩色，坐标轴用浅蓝细线，文字用深蓝灰。
  *
  * 使用：app/layout.tsx 里挂 <ChartTheme />（客户端组件）注册全局默认主题；
  * 需要显式指定调色板的地方复用 EF_PALETTE。
@@ -32,8 +31,8 @@ export const EF_STATUS = {
   idle: '#8A8A85',
 };
 
-const axisLabel = { color: '#5C5C5C', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 11 };
-const splitLine = { lineStyle: { color: '#E7E7E4', type: 'solid' } };
+const axisLabel = { color: '#55617A', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 11 };
+const splitLine = { lineStyle: { color: '#E7EEF8', type: 'solid' } };
 
 /** 全局默认主题：坐标轴细线、眉标字体、无圆角、无渐变 */
 export const ENDFIELD_CHART_THEME = {
@@ -41,55 +40,55 @@ export const ENDFIELD_CHART_THEME = {
   backgroundColor: 'transparent',
   textStyle: {
     fontFamily: 'Saira, "Noto Sans SC", sans-serif',
-    color: '#161616',
+    color: '#1B2534',
     fontSize: 12,
   },
   title: {
-    textStyle: { color: '#161616', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontWeight: 700, fontSize: 13 },
-    subtextStyle: { color: '#8A8A85', fontSize: 11 },
+    textStyle: { color: '#1B2534', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontWeight: 700, fontSize: 13 },
+    subtextStyle: { color: '#8B96AB', fontSize: 11 },
   },
   legend: {
-    textStyle: { color: '#5C5C5C', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 11 },
+    textStyle: { color: '#55617A', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 11 },
     itemWidth: 10,
     itemHeight: 10,
     icon: 'rect',
   },
   tooltip: {
     backgroundColor: '#FFFFFF',
-    borderColor: '#161616',
+    borderColor: '#E3E9F2',
     borderWidth: 1,
-    textStyle: { color: '#161616', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 12 },
+    textStyle: { color: '#1B2534', fontFamily: 'Saira, "Noto Sans SC", sans-serif', fontSize: 12 },
     extraCssText: 'border-radius:0;box-shadow:none;',
     axisPointer: {
-      lineStyle: { color: '#8A8A85', width: 1 },
-      crossStyle: { color: '#8A8A85', width: 1 },
-      label: { backgroundColor: '#161616', borderRadius: 0, color: '#ffffff' },
+      lineStyle: { color: '#8B96AB', width: 1 },
+      crossStyle: { color: '#8B96AB', width: 1 },
+      label: { backgroundColor: '#1677FF', borderRadius: 0, color: '#ffffff' },
     },
   },
   grid: {
-    borderColor: '#D9D9D6',
+    borderColor: '#E3E9F2',
   },
   categoryAxis: {
-    axisLine: { show: true, lineStyle: { color: '#D9D9D6' } },
+    axisLine: { show: true, lineStyle: { color: '#D3DEEC' } },
     axisTick: { show: false },
     axisLabel,
     splitLine: { show: false },
     nameTextStyle: axisLabel,
   },
   valueAxis: {
-    axisLine: { show: true, lineStyle: { color: '#D9D9D6' } },
+    axisLine: { show: true, lineStyle: { color: '#D3DEEC' } },
     axisTick: { show: false },
     axisLabel,
-    splitLine: { lineStyle: { color: '#EFEFEB', type: 'solid' } },
+    splitLine: { lineStyle: { color: '#EEF2F8', type: 'solid' } },
     nameTextStyle: axisLabel,
   },
   timeAxis: {
-    axisLine: { show: true, lineStyle: { color: '#D9D9D6' } },
+    axisLine: { show: true, lineStyle: { color: '#D3DEEC' } },
     axisLabel,
     splitLine: { show: false },
   },
   logAxis: {
-    axisLine: { show: true, lineStyle: { color: '#D9D9D6' } },
+    axisLine: { show: true, lineStyle: { color: '#D3DEEC' } },
     axisLabel,
     splitLine,
   },

@@ -121,14 +121,14 @@ const HaloDial: React.FC<HaloDialProps> = ({
       // 背板
       ctx.beginPath();
       ctx.arc(c, c, outer, 0, Math.PI * 2);
-      ctx.fillStyle = '#1b2124';
+      ctx.fillStyle = '#ffffff';
       ctx.fill();
 
       // 环形底
       ctx.beginPath();
       ctx.arc(c, c, outer, 0, Math.PI * 2);
       ctx.arc(c, c, inner, 0, Math.PI * 2, true);
-      ctx.fillStyle = '#242c30';
+      ctx.fillStyle = '#f0f5fd';
       ctx.fill('evenodd');
 
       // 分格
@@ -141,23 +141,23 @@ const HaloDial: React.FC<HaloDialProps> = ({
         ctx.arc(c, c, outer - 1, a0, a1);
         ctx.arc(c, c, inner + 1, a1, a0, true);
         ctx.closePath();
-        if (isActive) ctx.fillStyle = '#fffa00';
-        else if (isHover) ctx.fillStyle = '#37424a';
-        else ctx.fillStyle = i % 2 === 0 ? '#2a3338' : '#252d31';
+        if (isActive) ctx.fillStyle = '#1677ff';
+        else if (isHover) ctx.fillStyle = '#cfe4ff';
+        else ctx.fillStyle = i % 2 === 0 ? '#f7faff' : '#eef3fb';
         ctx.fill();
 
         // 分格细线
         ctx.beginPath();
         ctx.moveTo(c + Math.cos(a0) * inner, c + Math.sin(a0) * inner);
         ctx.lineTo(c + Math.cos(a0) * outer, c + Math.sin(a0) * outer);
-        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.strokeStyle = 'rgba(22,119,255,0.14)';
         ctx.lineWidth = 1;
         ctx.stroke();
       }
 
       // 外圈刻度
       ctx.save();
-      ctx.strokeStyle = 'rgba(230,236,240,0.5)';
+      ctx.strokeStyle = 'rgba(22,119,255,0.32)';
       ctx.lineWidth = 0.7;
       for (let k = 0; k < 120; k++) {
         const a = s.rot * 0.4 + (k / 120) * Math.PI * 2;
@@ -190,18 +190,18 @@ const HaloDial: React.FC<HaloDialProps> = ({
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = isActive
-            ? '#161616'
+            ? '#ffffff'
             : isHover
-              ? '#ffffff'
-              : `rgba(235,241,244,${0.92 * alpha})`;
+              ? '#0958d9'
+              : `rgba(60,80,110,${0.92 * alpha})`;
           ctx.font = `800 ${cnSize}px "Saira", "Noto Sans SC", sans-serif`;
           ctx.fillText(NAV_ITEMS[i].label, 0, -cnSize * 0.42);
           ctx.font = `600 ${enSize}px "Saira", "Noto Sans SC", sans-serif`;
           ctx.fillStyle = isActive
-            ? 'rgba(22,22,22,0.7)'
+            ? 'rgba(255,255,255,0.85)'
             : isHover
-              ? 'rgba(255,255,255,0.85)'
-              : `rgba(200,210,216,${0.7 * alpha})`;
+              ? 'rgba(9,88,217,0.8)'
+              : `rgba(110,130,160,${0.7 * alpha})`;
           ctx.fillText(NAV_ITEMS[i].en, 0, cnSize * 0.62);
           ctx.restore();
         }
@@ -211,9 +211,9 @@ const HaloDial: React.FC<HaloDialProps> = ({
       const coreR = inner * 0.94;
       ctx.beginPath();
       ctx.arc(c, c, coreR, 0, Math.PI * 2);
-      ctx.fillStyle = '#151a1d';
+      ctx.fillStyle = '#ffffff';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,250,0,0.55)';
+      ctx.strokeStyle = 'rgba(22,119,255,0.45)';
       ctx.lineWidth = 1;
       ctx.stroke();
 
@@ -221,18 +221,18 @@ const HaloDial: React.FC<HaloDialProps> = ({
       ctx.textBaseline = 'middle';
       if (s.openT > 0.35) {
         const alpha = Math.min(1, (s.openT - 0.35) / 0.4);
-        ctx.fillStyle = `rgba(255,250,0,${0.9 * alpha})`;
+        ctx.fillStyle = `rgba(22,119,255,${0.9 * alpha})`;
         ctx.font = `700 ${9 * Math.min(1, s.openT + 0.15)}px "Saira", sans-serif`;
         ctx.fillText('// NAV', c, c - 20);
-        ctx.fillStyle = `rgba(240,245,247,${alpha})`;
+        ctx.fillStyle = `rgba(27,37,52,${alpha})`;
         ctx.font = `800 ${Math.max(11, 13 * s.openT)}px "Saira", "Noto Sans SC", sans-serif`;
         ctx.fillText(NAV_ITEMS[activeIndex]?.label ?? '', c, c - 5);
-        ctx.fillStyle = `rgba(150,163,170,${alpha})`;
+        ctx.fillStyle = `rgba(120,140,170,${alpha})`;
         ctx.font = `600 ${Math.max(6, 6.5 * s.openT)}px "Saira", sans-serif`;
         ctx.fillText(NAV_ITEMS[activeIndex]?.en ?? '', c, c + 7);
       } else {
         // 收起态：只有一个小三角指示
-        ctx.fillStyle = 'rgba(255,250,0,0.9)';
+        ctx.fillStyle = 'rgba(22,119,255,0.95)';
         ctx.font = '700 12px "Saira", sans-serif';
         ctx.fillText('//', c, c);
       }
