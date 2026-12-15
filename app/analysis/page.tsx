@@ -138,6 +138,8 @@ export default function AnalysisPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [rightTab, setRightTab] = useState<'chat' | 'workspace'>('chat');
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalLite[]>([]);
+  /** 暂停等待确认前模型已输出的文字（确认卡片上方回显） */
+  const [pendingText, setPendingText] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const pendingCtxRef = useRef<{
     ctx: ResumeCtx;
@@ -190,6 +192,7 @@ export default function AnalysisPage() {
   useEffect(() => {
     pendingCtxRef.current = null;
     setPendingApprovals([]);
+    setPendingText('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTreeId, treeStore.activeNodeId]);
 
@@ -419,6 +422,7 @@ export default function AnalysisPage() {
           roundApprovals,
         };
         setPendingApprovals(roundApprovals);
+        setPendingText(ctx.text);
         setStreaming(false);
         setLiveText('');
         setLiveCanvas([]);
@@ -474,6 +478,7 @@ export default function AnalysisPage() {
       const pending = pendingCtxRef.current;
       pendingCtxRef.current = null;
       setPendingApprovals([]);
+      setPendingText('');
       if (!pending) return;
       const { ctx, prefix, roundText, roundCalls, roundApprovals } = pending;
 
@@ -900,6 +905,11 @@ export default function AnalysisPage() {
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
+                    {pendingText && (
+                      <div className="ai-markdown" style={{ marginBottom: 8 }}>
+                        <ReactMarkdown>{pendingText}</ReactMarkdown>
+                      </div>
+                    )}
                     <div className="ef-approval">
                       <Text strong>需要你确认以下操作</Text>
                       <ul>
