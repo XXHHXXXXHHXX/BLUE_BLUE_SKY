@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import "../src/styles/global.css";
+import "../src/styles/endfield.css";
 import "react-grid-layout/css/styles.css";
 import AppLayout from "../src/components/layout/AppLayout";
+import endfieldTheme from "../src/styles/antdTheme";
 
 export const metadata: Metadata = {
   title: "蓝天系统 - 电源域监控",
@@ -24,8 +26,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN">
-      <body>
-        <ConfigProvider locale={zhCN}>
+      <body className="ef-skin">
+        <ConfigProvider locale={zhCN} theme={endfieldTheme}>
           <AppLayout>{children}</AppLayout>
         </ConfigProvider>
       </body>
