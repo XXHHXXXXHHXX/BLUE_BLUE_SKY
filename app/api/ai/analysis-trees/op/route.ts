@@ -104,7 +104,8 @@ export async function POST(request: NextRequest) {
     if (body.op === 'fork') {
       const from = tree.nodes.find((n) => n.id === body.fromNodeId);
       if (!from) return NextResponse.json({ success: false, message: '源节点不存在' }, { status: 404 });
-      const node = makeTurnNode([from.id], body.title || `${from.title} · 分支`, [], from.canvas, 'turn');
+      // 新分支不复制源节点画布：源节点已在祖先链里展示，避免同一批图重复出现
+      const node = makeTurnNode([from.id], body.title || `${from.title} · 分支`, [], [], 'turn');
       // 复制源节点工作目录到新节点
       copyWorkspace(nodeWorkspaceDir(tree.id, from.id), nodeWorkspaceDir(tree.id, node.id));
       const next: AnalysisTree = { ...tree, nodes: [...tree.nodes, node], updatedAt: Date.now() };
@@ -117,10 +118,7 @@ export async function POST(request: NextRequest) {
     const sources = tree.nodes.filter((n) => ids.includes(n.id));
     if (sources.length < 2) return NextResponse.json({ success: false, message: '源节点不足' }, { status: 400 });
 
-    // 合并画布：去重后拼接
-    const canvasMap = new Map<string, (typeof sources)[0]['canvas'][0]>();
-    for (const s of sources) for (const b of s.canvas) canvasMap.set(`${b.id}-${b.revision}`, b);
-    const mergedCanvas = Array.from(canvasMap.values());
+    // 合并节点自身不复制来源画布：两条来源链已在祖先链里完整呈现，重复挂载会让同一张图出现多次
 
     // 合并节点标题：取来源标题摘要
     const title = body.title || `合并：${sources.map((s) => s.title).join(' + ').slice(0, 20)}`;
@@ -139,7 +137,7 @@ export async function POST(request: NextRequest) {
       sources.map((s) => s.id),
       title,
       [{ role: 'assistant', content: contextLines.join('\n'), createdAt: Date.now() }],
-      mergedCanvas,
+      [],
       'merge',
     );
     const targetDir = nodeWorkspaceDir(tree.id, node.id);
