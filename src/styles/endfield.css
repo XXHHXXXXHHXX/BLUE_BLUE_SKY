@@ -1937,11 +1937,16 @@ body.ef-skin .ef-analysis-page {
 /* 左栏：树列表 + 可视化 */
 body.ef-skin .ef-analysis-left {
   width: 420px;
+  min-width: 300px;
   flex: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+}
+/* 窄屏时左栏收窄，把空间留给对话 */
+@media (max-width: 1280px) {
+  body.ef-skin .ef-analysis-left { width: 320px; }
 }
 body.ef-skin .ef-analysis-left-head {
   display: flex;
@@ -2031,6 +2036,8 @@ body.ef-skin .ef-analysis-center {
 }
 body.ef-skin .ef-analysis-tabs {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--ef-rule);
