@@ -2201,6 +2201,13 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：快捷提问 */
+body.ef-skin .ef-analysis-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 2px;
+}
 /* 分析页：历史节点分组 */
 body.ef-skin .ef-history-node {
   border-left: 2px solid var(--ef-rule);

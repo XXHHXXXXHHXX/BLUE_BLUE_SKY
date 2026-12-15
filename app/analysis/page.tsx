@@ -869,6 +869,20 @@ export default function AnalysisPage() {
                 </div>
               )}
             </div>
+            {activeTree && !streaming && pendingApprovals.length === 0 && nodeChain.length <= 1 && (
+              <div className="ef-analysis-suggest">
+                {[
+                  '这几份报告的整体表现如何？',
+                  '对比各报告的能效并画柱状图',
+                  '画出功率-分数的关系图',
+                  '哪些迭代参数的波动最大？',
+                ].map((s) => (
+                  <Button key={s} size="small" type="dashed" onClick={() => { setInput(s); }}>
+                    {s}
+                  </Button>
+                ))}
+              </div>
+            )}
             <div className="ef-analysis-input">
               <Input.TextArea
                 value={input}
