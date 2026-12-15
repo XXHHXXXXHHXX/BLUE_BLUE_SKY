@@ -51,7 +51,7 @@ import TreeGraph from '../../src/components/analysis/TreeGraph';
 import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
 import { applyCanvasTool, mergeBlock } from '../../src/components/analysis/analysisCanvas';
-import { branchTip, collectAncestors } from '../../src/server/ai/analysisTreeLogic';
+import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
 import type { AnalysisCanvasBlock, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
@@ -782,7 +782,9 @@ export default function AnalysisPage() {
               }}
             >
               <span className="ef-tree-item-name" title={t.title}>{t.title}</span>
-              <span className="ef-tree-item-meta">{t.nodes.length} 节点</span>
+              <span className="ef-tree-item-meta">
+                {t.nodes.length} 节点 · {leavesOf(t).length} 分支
+              </span>
               <Tooltip title="重命名分析树">
                 <Button
                   size="small"
