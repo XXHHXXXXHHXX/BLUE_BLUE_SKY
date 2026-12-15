@@ -21,6 +21,7 @@ import {
   Select,
   Spin,
   Table,
+  Tag,
   Tooltip,
   Typography,
   message,
@@ -346,6 +347,11 @@ export default function AnalysisPage() {
         <div className="ef-analysis-tabs">
           <Button type={rightTab === 'chat' ? 'primary' : 'text'} icon={<MessageOutlined />} onClick={() => setRightTab('chat')}>对话</Button>
           <Button type={rightTab === 'workspace' ? 'primary' : 'text'} icon={<FolderOpenOutlined />} onClick={() => setRightTab('workspace')}>工作目录</Button>
+          {activeTree && (
+            <div className="ef-branch-path" title="当前分支（从根到选中节点）">
+              {nodeChain.map((n) => n.title).filter(Boolean).slice(-4).join(' › ')}
+            </div>
+          )}
         </div>
 
         {rightTab === 'workspace' ? (
@@ -358,6 +364,16 @@ export default function AnalysisPage() {
           <>
             <div className="ef-analysis-messages" ref={listRef}>
               {!activeTree && <Empty description="选择报告并新建分析树开始" style={{ marginTop: 80 }} />}
+              {activeTree && (
+                <div className="ef-analysis-context">
+                  <Tag color={nodeChain.length > 1 ? 'blue' : 'default'}>
+                    {nodeChain.length > 1 ? `分支第 ${nodeChain.length - 1} 步` : '起点'}
+                  </Tag>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    在此继续分析会以「{nodeChain[nodeChain.length - 1]?.title || '当前节点'}」为父节点追加；想保留历史请先 Fork。
+                  </Text>
+                </div>
+              )}
               {activeTree && historyMessages.map((m, i) => (
                 <div key={i} className={`ef-msg ${m.role}`}>
                   <div className="ef-msg-role">{m.role === 'user' ? '你' : 'AI'}</div>

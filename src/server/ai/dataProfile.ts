@@ -1,0 +1,235 @@
+/** 数据剖析（scipilot 理念的轻量实现）
+ *
+ * 拿到工作区里的 CSV 后，先看清楚「数据长什么样」再决定画什么图：
+ * - 每列类型（数值/类别/时间/ID）
+ * - 样本量、缺失率
+ * - 数值列描述统计 + 偏度
+ * - 类别列取值分布
+ * - 数值列之间相关系数
+ * - 选图建议与常见错误拦截（小样本画均值柱、双 Y 轴、饼图等）
+ *
+ * 这是给 AI 用的「先思考」工具，输出结构化事实供它判断。
+ */
+import fs from 'fs';
+import { getWorkspaceRoot, resolveSafePath } from './fsTools';
+
+export interface ColumnProfile {
+  name: string;
+  type: 'number' | 'category' | 'datetime' | 'id';
+  nonNull: number;
+  missing: number;
+  missingRate: number;
+  unique: number;
+  // 数值列
+  min?: number;
+  max?: number;
+  mean?: number;
+  median?: number;
+  std?: number;
+  skew?: number;
+  // 类别列
+  topValues?: Array<{ value: string; count: number }>;
+}
+
+export interface DataProfile {
+  file: string;
+  rows: number;
+  columns: number;
+  profiles: ColumnProfile[];
+  correlations?: Array<{ a: string; b: string; r: number }>;
+  suggestions: string[];
+  warnings: string[];
+}
+
+/** 简易 CSV 解析（支持引号与转义） */
+export function parseCsv(text: string): { headers: string[]; rows: string[][] } {
+  const rows: string[][] = [];
+  let field = '';
+  let row: string[] = [];
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field); field = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.length > 1 || row[0] !== '') rows.push(row);
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+  if (field !== '' || row.length) { row.push(field); if (row.length > 1 || row[0] !== '') rows.push(row); }
+  const headers = rows.shift() || [];
+  return { headers: headers.map((h) => h.trim()), rows };
+}
+
+function isNumeric(v: string): boolean {
+  if (v === '' || v === null) return false;
+  return !isNaN(Number(v));
+}
+
+function median(arr: number[]): number {
+  if (!arr.length) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function stdDev(arr: number[], mean: number): number {
+  if (arr.length < 2) return 0;
+  return Math.sqrt(arr.reduce((a, v) => a + (v - mean) ** 2, 0) / (arr.length - 1));
+}
+
+function skewness(arr: number[], mean: number, sd: number): number {
+  if (arr.length < 3 || sd === 0) return 0;
+  const n = arr.length;
+  return (n / ((n - 1) * (n - 2))) * arr.reduce((a, v) => a + ((v - mean) / sd) ** 3, 0);
+}
+
+function pearson(a: number[], b: number[]): number {
+  const n = Math.min(a.length, b.length);
+  if (n < 2) return 0;
+  const ma = a.reduce((x, y) => x + y, 0) / n;
+  const mb = b.reduce((x, y) => x + y, 0) / n;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i] - ma;
+    const y = b[i] - mb;
+    num += x * y; da += x * x; db += y * y;
+  }
+  return da && db ? num / Math.sqrt(da * db) : 0;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2})?)?$/;
+
+export function profileCsv(fileLabel: string, text: string): DataProfile {
+  const { headers, rows } = parseCsv(text);
+  const profiles: ColumnProfile[] = headers.map((name, ci) => {
+    const raw = rows.map((r) => (r[ci] ?? '').trim());
+    const nonNullVals = raw.filter((v) => v !== '');
+    const numericVals = nonNullVals.filter(isNumeric).map(Number);
+    const isDatetime = nonNullVals.length > 0 && nonNullVals.every((v) => DATE_RE.test(v));
+    const uniqueSet = new Set(nonNullVals);
+
+    let type: ColumnProfile['type'] = 'category';
+    if (isDatetime) type = 'datetime';
+    else if (nonNullVals.length > 0 && numericVals.length === nonNullVals.length) {
+      // 全数值：唯一值≈行数且为整数递增视为 id
+      const allInt = numericVals.every((v) => Number.isInteger(v));
+      const looksId = allInt && uniqueSet.size === nonNullVals.length && uniqueSet.size > 3
+        && Math.max(...numericVals) - Math.min(...numericVals) === uniqueSet.size - 1;
+      type = looksId ? 'id' : 'number';
+    } else if (uniqueSet.size <= 2) type = 'category';
+
+    const p: ColumnProfile = {
+      name,
+      type,
+      nonNull: nonNullVals.length,
+      missing: raw.length - nonNullVals.length,
+      missingRate: raw.length ? +( (raw.length - nonNullVals.length) / raw.length * 100).toFixed(1) : 0,
+      unique: uniqueSet.size,
+    };
+
+    if (type === 'number' && numericVals.length) {
+      const mean = numericVals.reduce((a, b) => a + b, 0) / numericVals.length;
+      const sd = stdDev(numericVals, mean);
+      p.min = +Math.min(...numericVals).toFixed(4);
+      p.max = +Math.max(...numericVals).toFixed(4);
+      p.mean = +mean.toFixed(4);
+      p.median = +median(numericVals).toFixed(4);
+      p.std = +sd.toFixed(4);
+      p.skew = +skewness(numericVals, mean, sd).toFixed(3);
+    } else if (uniqueSet.size && uniqueSet.size <= 30) {
+      const counts = new Map<string, number>();
+      for (const v of nonNullVals) counts.set(v, (counts.get(v) || 0) + 1);
+      p.topValues = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([value, count]) => ({ value, count }));
+    }
+    return p;
+  });
+
+  // 相关性（数值列两两）
+  const numericCols = profiles.filter((p) => p.type === 'number');
+  let correlations: DataProfile['correlations'];
+  if (numericCols.length >= 2) {
+    correlations = [];
+    for (let i = 0; i < numericCols.length; i++) {
+      for (let j = i + 1; j < numericCols.length; j++) {
+        const ai = headers.indexOf(numericCols[i].name);
+        const bj = headers.indexOf(numericCols[j].name);
+        const av: number[] = [];
+        const bv: number[] = [];
+        for (const r of rows) {
+          const x = (r[ai] ?? '').trim();
+          const y = (r[bj] ?? '').trim();
+          if (isNumeric(x) && isNumeric(y)) { av.push(Number(x)); bv.push(Number(y)); }
+        }
+        correlations.push({ a: numericCols[i].name, b: numericCols[j].name, r: +pearson(av, bv).toFixed(3) });
+      }
+    }
+    correlations.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
+    correlations = correlations.slice(0, 12);
+  }
+
+  // 建议与警告
+  const suggestions: string[] = [];
+  const warnings: string[] = [];
+  const n = rows.length;
+  if (n < 5) warnings.push(`样本量很小（n=${n}），避免用均值柱状图掩盖分布，优先散点或逐点展示。`);
+  if (n >= 8 && numericCols.length >= 1) suggestions.push('可用散点图或折线图展示数值关系与趋势。');
+  if (profiles.some((p) => p.type === 'category' && (p.unique || 0) >= 2 && (p.unique || 0) <= 8)) {
+    suggestions.push('存在少量类别的分组列，适合分组柱状图或分组箱线图对比。');
+  }
+  if ((correlations || []).some((c) => Math.abs(c.r) >= 0.6)) {
+    suggestions.push('存在较强相关性的数值列对，适合散点图 + 拟合线展示。');
+  }
+  const skewed = numericCols.filter((p) => Math.abs(p.skew || 0) > 1);
+  if (skewed.length) warnings.push(`列 ${skewed.map((p) => p.name).join('、')} 高度偏态，考虑对数轴或中位数。`);
+  if (numericCols.length >= 3) warnings.push('避免双 Y 轴；维度太多时建议拆成多个子图。');
+  warnings.push('避免饼图表达连续分布；超过 8 类不建议用饼图。');
+
+  return {
+    file: fileLabel,
+    rows: n,
+    columns: headers.length,
+    profiles,
+    correlations,
+    suggestions,
+    warnings,
+  };
+}
+
+/** 读取工作区里某个 CSV 文件并剖析 */
+export function profileWorkspaceFile(relPath: string): DataProfile | { error: string } {
+  const abs = resolveSafePath(relPath);
+  if (!abs) return { error: '路径越界' };
+  if (!fs.existsSync(abs)) return { error: `文件不存在: ${relPath}` };
+  if (fs.statSync(abs).size > 8 * 1024 * 1024) return { error: '文件过大（>8MB）' };
+  const text = fs.readFileSync(abs, 'utf-8');
+  return profileCsv(relPath, text);
+}
+
+/** 列出工作区所有 CSV，便于 AI 选择 */
+export function listWorkspaceCsv(): string[] {
+  const root = getWorkspaceRoot();
+  try {
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.csv'))
+      .map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+

@@ -2167,3 +2167,26 @@ body.ef-skin .ef-workspace-pre {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 分析页：当前分支路径 */
+body.ef-skin .ef-branch-path {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--ef-ink-3);
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 分析页：对话区顶部当前节点提示 */
+body.ef-skin .ef-analysis-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px dashed var(--ef-accent-edge);
+  border-radius: 6px;
+  background: var(--ef-accent-soft);
+}

@@ -27,6 +27,7 @@ import { testPlugin } from './testPlugin';
 import { uiPlugin } from './uiPlugin';
 import { canvasPlugin } from './canvasPlugin';
 import { fsPlugin } from './fsPlugin';
+import { dataPlugin } from './dataPlugin';
 
 /** 报告查询插件 */
 const reportQueryPlugin: AiPlugin = {
@@ -217,4 +218,5 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   uiPlugin,
   canvasPlugin,
   fsPlugin,
+  dataPlugin,
 ];
