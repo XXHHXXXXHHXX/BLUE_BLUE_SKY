@@ -407,8 +407,8 @@ export default function AnalysisPage() {
             if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
               const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
               ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
-              if (r.block) {
-                ctx.accCanvas = mergeBlock(ctx.accCanvas, r.block);
+              if (r.blocks?.length) {
+                for (const b of r.blocks) ctx.accCanvas = mergeBlock(ctx.accCanvas, b);
                 setLiveCanvas(ctx.accCanvas);
               }
             }

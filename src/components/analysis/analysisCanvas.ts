@@ -10,15 +10,18 @@ import { executeCanvasAction, normalizeFormula, isCanvasTool } from '../../utils
 import { useAiCanvasStore, type CanvasBlock } from '../../stores/aiCanvasStore';
 import type { AnalysisCanvasBlock } from '../../types/analysisTree';
 
-/** 把全局执行器产生的块「借」出来再清掉，避免污染全局画布 */
+/** 把全局执行器产生的块「借」出来再清掉，避免污染全局画布
+ *
+ * 注意 renderAnalysisResult 一次会产出多个块，因此返回 blocks 数组，
+ * 调用方逐个合并（只取单块会丢掉后面的图表/表格）。
+ */
 export function applyCanvasTool(
   toolName: string,
   args: Record<string, unknown>,
-): { ok: boolean; block?: AnalysisCanvasBlock; message?: string } {
+): { ok: boolean; blocks?: AnalysisCanvasBlock[]; message?: string } {
   if (!isCanvasTool(toolName)) return { ok: false, message: '非画布工具' };
 
   const store = useAiCanvasStore.getState();
-  const beforeIds = new Set(store.blocks.map((b) => b.id));
   // 快照整个块数组 + localStorage：执行后原样还原，避免污染全局画布与持久化
   const snapshot = store.blocks;
   let lsSnapshot: string | null = null;
@@ -29,8 +32,11 @@ export function applyCanvasTool(
   }
   const result = executeCanvasAction(toolName, args);
   const after = useAiCanvasStore.getState().blocks;
-  const id = typeof args.id === 'string' && args.id ? args.id : undefined;
-  const block = id ? after.find((b) => b.id === id) : after.find((b) => !beforeIds.has(b.id));
+  const beforeRevision = new Map(store.blocks.map((b) => [b.id, b.revision]));
+  // 新增的块 + 本次被更新的块（renderAnalysisResult 会一次新增多个块）
+  const blocks = after
+    .filter((b) => beforeRevision.get(b.id) !== b.revision)
+    .map(toAnalysisBlock);
 
   // 还原全局画布到执行前（内存 + localStorage）
   useAiCanvasStore.setState({ blocks: snapshot });
@@ -43,8 +49,8 @@ export function applyCanvasTool(
     /* 忽略 */
   }
 
-  if (!result.ok || !block) return { ok: result.ok, message: result.message };
-  return { ok: true, block: toAnalysisBlock(block) };
+  if (!result.ok || blocks.length === 0) return { ok: result.ok, message: result.message };
+  return { ok: true, blocks };
 }
 
 function toAnalysisBlock(b: CanvasBlock): AnalysisCanvasBlock {
