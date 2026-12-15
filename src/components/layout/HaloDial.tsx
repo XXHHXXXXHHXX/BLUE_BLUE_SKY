@@ -24,11 +24,18 @@ const DPR_LIMIT = 2;
 
 interface HaloDialProps {
   pathname: string;
+  /** 过场状态：侧栏收起时旋入、还原侧栏时旋出 */
+  phase?: 'idle' | 'entering' | 'leaving';
   onNavigate: (key: string) => void;
   onRestoreSidebar: () => void;
 }
 
-const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSidebar }) => {
+const HaloDial: React.FC<HaloDialProps> = ({
+  pathname,
+  phase = 'idle',
+  onNavigate,
+  onRestoreSidebar,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -286,7 +293,11 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
   return (
     <div
       ref={wrapRef}
-      className="ef-halo-dial"
+      className={
+        'ef-halo-dial' +
+        (phase === 'entering' ? ' ef-halo-entering' : '') +
+        (phase === 'leaving' ? ' ef-halo-leaving' : '')
+      }
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => { setOpen(false); setHoverIndex(null); }}
       onMouseMove={handleMove}

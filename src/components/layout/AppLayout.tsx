@@ -58,6 +58,28 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     }
   };
 
+  // 收起/还原过场：侧栏旋入左上角圆盘、圆盘旋出还原侧栏
+  const [sidebarPhase, setSidebarPhase] = useState<'idle' | 'collapsing' | 'expanding'>('idle');
+  const sidebarTimers = useRef<number[]>([]);
+  useEffect(() => () => sidebarTimers.current.forEach((t) => window.clearTimeout(t)), []);
+
+  const collapseSidebar = useCallback(() => {
+    if (sidebarCollapsed || sidebarPhase === 'collapsing') return;
+    setSidebarPhase('collapsing');
+    // 等侧栏旋入圆盘的动画走完再真正卸载，否则看不到过程
+    sidebarTimers.current.push(window.setTimeout(() => {
+      updateSidebarCollapsed(true);
+      setSidebarPhase('idle');
+    }, 420));
+  }, [sidebarCollapsed, sidebarPhase]);
+
+  const restoreSidebar = useCallback(() => {
+    if (!sidebarCollapsed || sidebarPhase === 'expanding') return;
+    setSidebarPhase('expanding');
+    updateSidebarCollapsed(false);
+    sidebarTimers.current.push(window.setTimeout(() => setSidebarPhase('idle'), 460));
+  }, [sidebarCollapsed, sidebarPhase]);
+
   // AI 请求打开面板（界面操控工具）
   const panelRequest = useAiContextStore((s) => s.panelRequest);
   useEffect(() => {
@@ -118,8 +140,18 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   return (
     <Layout style={{ height: '100vh' } as React.CSSProperties}>
-      {!isClonePage && !sidebarCollapsed && (
-        <Sider width={196} theme="dark">
+      {!isClonePage && (!sidebarCollapsed || sidebarPhase === 'expanding') && (
+        <Sider
+          width={196}
+          theme="dark"
+          className={
+            sidebarPhase === 'collapsing'
+              ? 'ef-sider-collapsing'
+              : sidebarPhase === 'expanding'
+                ? 'ef-sider-expanding'
+                : undefined
+          }
+        >
           <div className="ef-brand">
             <div className="ef-brand-mark">
               <span className="ef-seal" aria-hidden="true">蓝</span>
@@ -133,7 +165,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                 type="button"
                 className="ef-brand-collapse"
                 aria-label="收起左侧边栏"
-                onClick={() => updateSidebarCollapsed(true)}
+                onClick={collapseSidebar}
               >
                 <MenuFoldOutlined />
               </button>
@@ -148,11 +180,18 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           />
         </Sider>
       )}
-      {!isClonePage && sidebarCollapsed && (
+      {!isClonePage && (sidebarCollapsed || sidebarPhase !== 'idle') && (
         <HaloDial
           pathname={pathname}
+          phase={
+            sidebarPhase === 'collapsing'
+              ? 'entering'
+              : sidebarPhase === 'expanding'
+                ? 'leaving'
+                : 'idle'
+          }
           onNavigate={(key) => navigateTo(key)}
-          onRestoreSidebar={() => updateSidebarCollapsed(false)}
+          onRestoreSidebar={restoreSidebar}
         />
       )}
       <Layout>
