@@ -108,6 +108,8 @@ export default function AnalysisPage() {
   const treeStore = useAnalysisTreeStore();
   const { trees, activeTreeId } = treeStore;
   const setSelectedReportIds = useAiContextStore((s) => s.setSelectedReportIds);
+  // 全局 AI 助手（selectReport 工具）写入的上下文，打开选择器时预选，形成闭环
+  const contextReportIds = useAiContextStore((s) => s.selectedReportIds);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKeys, setPickerKeys] = useState<string[]>([]);
@@ -507,7 +509,18 @@ export default function AnalysisPage() {
           <Title level={5} style={{ margin: 0 }}>
             <BranchesOutlined /> 分析树
           </Title>
-          <Button size="small" type="primary" icon={<PlusOutlined />} onClick={() => { setPickerKeys([]); setPickerOpen(true); }}>新建</Button>
+          <Button
+            size="small"
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              const preset = contextReportIds.filter((id) => reports.some((r) => r.id === id));
+              setPickerKeys(preset);
+              setPickerOpen(true);
+            }}
+          >
+            新建
+          </Button>
         </div>
         <div className="ef-tree-list">
           {trees.map((t) => (
@@ -558,7 +571,23 @@ export default function AnalysisPage() {
         ) : (
           <>
             <div className="ef-analysis-messages" ref={listRef}>
-              {!activeTree && <Empty description="选择报告并新建分析树开始" style={{ marginTop: 80 }} />}
+              {!activeTree && (
+                <div className="ef-analysis-onboarding">
+                  <Empty
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                    description="还没有分析树：先选报告，再让 AI 帮你分析并画图"
+                  />
+                  <ol>
+                    <li>点击左侧「新建」，选中一份或多份测试报告</li>
+                    <li>报告数据会写进这棵树的根节点工作目录（CSV / JSON）</li>
+                    <li>直接用中文提问，例如「对比这几份报告的能效并画柱状图」</li>
+                    <li>每次分析结果会成为一个子节点，可随时 Fork 出新分支或 Merge 融合</li>
+                  </ol>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => { setPickerKeys([]); setPickerOpen(true); }}>
+                    选择报告并新建
+                  </Button>
+                </div>
+              )}
               {activeTree && (
                 <div className="ef-analysis-context">
                   <Tag color={nodeChain.length > 1 ? 'blue' : 'default'}>

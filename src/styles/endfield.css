@@ -2201,6 +2201,23 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：空状态引导 */
+body.ef-skin .ef-analysis-onboarding {
+  max-width: 520px;
+  margin: 48px auto;
+  padding: 24px;
+  border: 1px dashed var(--ef-rule);
+  border-radius: 10px;
+  background: var(--ef-paper);
+  text-align: left;
+}
+body.ef-skin .ef-analysis-onboarding ol {
+  margin: 16px 0 20px;
+  padding-left: 20px;
+  color: var(--ef-ink-2);
+  font-size: 13px;
+  line-height: 1.9;
+}
 /* 写操作确认卡片 */
 body.ef-skin .ef-approval {
   border: 1px solid #ffd8a8;
