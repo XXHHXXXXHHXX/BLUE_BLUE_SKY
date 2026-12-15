@@ -32,6 +32,7 @@ import {
   PlusOutlined,
   DeleteOutlined,
   BranchesOutlined,
+  ArrowRightOutlined,
   DownloadOutlined,
   FileAddOutlined,
   FolderOpenOutlined,
@@ -47,7 +48,7 @@ import TreeGraph from '../../src/components/analysis/TreeGraph';
 import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
 import { applyCanvasTool, mergeBlock } from '../../src/components/analysis/analysisCanvas';
-import { collectAncestors } from '../../src/server/ai/analysisTreeLogic';
+import { branchTip, collectAncestors } from '../../src/server/ai/analysisTreeLogic';
 import type { AnalysisCanvasBlock, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
@@ -204,6 +205,12 @@ export default function AnalysisPage() {
     return nodeChain.slice(-4);
   }, [nodeChain, showFullHistory]);
   const hiddenCount = nodeChain.length - visibleChain.length;
+
+  // 当前节点是否已有后续（有则可一键跳到分支末端）
+  const hasChildren = useMemo(() => {
+    if (!activeTree || !activeNodeId) return false;
+    return activeTree.nodes.some((n) => n.parents.includes(activeNodeId));
+  }, [activeTree, activeNodeId]);
 
   useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
 
@@ -756,6 +763,20 @@ export default function AnalysisPage() {
         <div className="ef-analysis-tabs">
           <Button type={rightTab === 'chat' ? 'primary' : 'text'} icon={<MessageOutlined />} onClick={() => setRightTab('chat')}>对话</Button>
           <Button type={rightTab === 'workspace' ? 'primary' : 'text'} icon={<FolderOpenOutlined />} onClick={() => setRightTab('workspace')}>工作目录</Button>
+          {activeTree && activeNodeId && hasChildren && (
+            <Tooltip title="当前节点已有后续，跳到这条分支的末端继续">
+              <Button
+                type="text"
+                icon={<ArrowRightOutlined />}
+                onClick={() => {
+                  const tip = branchTip(activeTree, activeNodeId);
+                  if (tip) treeStore.setActiveNode(tip.id);
+                }}
+              >
+                到末尾
+              </Button>
+            </Tooltip>
+          )}
           {activeTree && activeNodeId && (
             <Tooltip title="把其他报告的数据补进当前节点的工作目录">
               <Button type="text" icon={<FileAddOutlined />} onClick={() => { setAddReportKeys([]); setAddReportOpen(true); }}>
@@ -807,7 +828,7 @@ export default function AnalysisPage() {
                     {nodeChain.length > 1 ? `分支第 ${nodeChain.length - 1} 步` : '起点'}
                   </Tag>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    在此继续分析会以「{nodeChain[nodeChain.length - 1]?.title || '当前节点'}」为父节点追加；想保留历史请先 Fork。
+                    在此继续会以「{nodeChain[nodeChain.length - 1]?.title || '当前节点'}」为父节点新增子节点；该节点已有后续时会自动形成一条新分支，历史不受影响。
                   </Text>
                 </div>
               )}
