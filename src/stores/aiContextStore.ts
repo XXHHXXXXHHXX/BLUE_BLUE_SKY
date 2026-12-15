@@ -15,17 +15,22 @@ interface AiContextState {
   selectedTopologyId: string | null;
   /** 待处理的面板打开请求（AppLayout 消费后清空） */
   panelRequest: AiPanelRequest | null;
+  /** AI 请求在数据分析页用这些报告新建一棵分析树（分析页消费后清空） */
+  analysisRequest: { reportIds: string[]; title?: string } | null;
 
   setSelectedReportIds: (ids: string[]) => void;
   setSelectedTopologyId: (id: string | null) => void;
   requestOpenPanel: (panel: string) => void;
   consumePanelRequest: () => AiPanelRequest | null;
+  requestAnalysis: (reportIds: string[], title?: string) => void;
+  consumeAnalysisRequest: () => { reportIds: string[]; title?: string } | null;
 }
 
 export const useAiContextStore = create<AiContextState>((set, get) => ({
   selectedReportIds: [],
   selectedTopologyId: null,
   panelRequest: null,
+  analysisRequest: null,
   setSelectedReportIds: (ids) => set({ selectedReportIds: ids }),
   setSelectedTopologyId: (id) => set({ selectedTopologyId: id }),
   requestOpenPanel: (panel) => {
@@ -36,6 +41,15 @@ export const useAiContextStore = create<AiContextState>((set, get) => ({
   consumePanelRequest: () => {
     const current = get().panelRequest;
     if (current) set({ panelRequest: null });
+    return current;
+  },
+  requestAnalysis: (reportIds, title) => {
+    if (reportIds.length === 0) return;
+    set({ analysisRequest: { reportIds, title } });
+  },
+  consumeAnalysisRequest: () => {
+    const current = get().analysisRequest;
+    if (current) set({ analysisRequest: null });
     return current;
   },
 }));

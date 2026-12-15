@@ -61,6 +61,17 @@ export const uiPlugin: AiPlugin = {
       }),
     },
     {
+      name: 'startAnalysis',
+      description:
+        '在数据分析页用指定报告新建一棵分析树，并跳转到该页（用户说「帮我分析这几份报告」「基于这份报告新建分析」时使用）。' +
+        '可先用 listReports 获取报告 ID。只建树，具体分析由用户后续提问或你再调用画布工具完成',
+      clientSide: true,
+      inputSchema: z.object({
+        reportIds: z.array(z.string()).describe('作为分析对象的报告 ID 列表'),
+        title: z.string().optional().describe('分析树标题，缺省用报告名'),
+      }),
+    },
+    {
       name: 'highlightField',
       description:
         '高亮并滚动定位到页面上的某个配置区域，用于告诉用户「配置在哪」。' +

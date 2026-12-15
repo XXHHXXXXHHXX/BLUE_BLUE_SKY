@@ -84,6 +84,20 @@ export async function executeUiAction(
       return { ok: true, message: `已选中 ${ids.length} 份报告`, detail: { reportIds: ids } };
     }
 
+    case 'startAnalysis': {
+      const ids = Array.isArray(args.reportIds) ? (args.reportIds as string[]).map(String) : [];
+      if (ids.length === 0) return { ok: false, message: '缺少 reportIds' };
+      const title = typeof args.title === 'string' && args.title ? args.title : undefined;
+      useAiContextStore.getState().setSelectedReportIds(ids);
+      useAiContextStore.getState().requestAnalysis(ids, title);
+      ctx.navigate('/analysis');
+      return {
+        ok: true,
+        message: `已跳转到数据分析页，并准备用 ${ids.length} 份报告新建分析树`,
+        detail: { reportIds: ids, title },
+      };
+    }
+
     case 'highlightField': {
       const keys = Array.isArray(args.fieldKeys) ? (args.fieldKeys as string[]).map(String) : [];
       if (keys.length === 0) return { ok: false, message: '缺少 fieldKeys' };

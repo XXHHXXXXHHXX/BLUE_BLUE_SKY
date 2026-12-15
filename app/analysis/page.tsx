@@ -110,10 +110,14 @@ export default function AnalysisPage() {
   const setSelectedReportIds = useAiContextStore((s) => s.setSelectedReportIds);
   // 全局 AI 助手（selectReport 工具）写入的上下文，打开选择器时预选，形成闭环
   const contextReportIds = useAiContextStore((s) => s.selectedReportIds);
+  const analysisRequest = useAiContextStore((s) => s.analysisRequest);
+  const consumeAnalysisRequest = useAiContextStore((s) => s.consumeAnalysisRequest);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKeys, setPickerKeys] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
+  /** AI 请求建树时建议的标题 */
+  const [requestedTitle, setRequestedTitle] = useState('');
 
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -142,6 +146,19 @@ export default function AnalysisPage() {
       treeStore.setActiveNode(activeTree.nodes[activeTree.nodes.length - 1]?.id || null);
     }
   }, [activeTree, treeStore]);
+
+  // 全局 AI 助手请求「用这些报告新建分析树」：预选并打开选择器，由用户确认创建
+  useEffect(() => {
+    if (!analysisRequest) return;
+    const preset = analysisRequest.reportIds.filter((id) => reports.some((r) => r.id === id));
+    consumeAnalysisRequest();
+    if (preset.length > 0) {
+      setPickerKeys(preset);
+      setRequestedTitle(analysisRequest.title || '');
+      setPickerOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysisRequest, reports]);
 
   // 切换树/节点时丢弃上一段会话的待确认与续跑上下文，避免确认错对象
   useEffect(() => {
@@ -175,13 +192,14 @@ export default function AnalysisPage() {
         '已选择以下报告作为分析对象，等待你的分析：\n' +
         picked.map((r) => `- ${r.name}（${r.results?.length || 0} 轮结果）`).join('\n');
       const tree = await treeStore.createTree({
-        title: picked.length === 1 ? picked[0].name : `${picked.length} 份报告分析`,
+        title: requestedTitle || (picked.length === 1 ? picked[0].name : `${picked.length} 份报告分析`),
         reportIds: pickerKeys,
         reportSummary: summary,
       });
       if (tree?.nodes[0]) {
         setSelectedReportIds(pickerKeys);
         setPickerOpen(false);
+        setRequestedTitle('');
         message.success('已创建分析树');
       }
     } finally {
@@ -515,6 +533,7 @@ export default function AnalysisPage() {
             icon={<PlusOutlined />}
             onClick={() => {
               const preset = contextReportIds.filter((id) => reports.some((r) => r.id === id));
+              setRequestedTitle('');
               setPickerKeys(preset);
               setPickerOpen(true);
             }}
@@ -583,7 +602,7 @@ export default function AnalysisPage() {
                     <li>直接用中文提问，例如「对比这几份报告的能效并画柱状图」</li>
                     <li>每次分析结果会成为一个子节点，可随时 Fork 出新分支或 Merge 融合</li>
                   </ol>
-                  <Button type="primary" icon={<PlusOutlined />} onClick={() => { setPickerKeys([]); setPickerOpen(true); }}>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={() => { setRequestedTitle(''); setPickerKeys([]); setPickerOpen(true); }}>
                     选择报告并新建
                   </Button>
                 </div>
@@ -671,7 +690,7 @@ export default function AnalysisPage() {
       <Modal
         title="选择分析报告"
         open={pickerOpen}
-        onCancel={() => setPickerOpen(false)}
+        onCancel={() => { setPickerOpen(false); setRequestedTitle(''); }}
         onOk={createTree}
         okText="创建分析树"
         confirmLoading={creating}
