@@ -5,7 +5,7 @@
 ## 功能概览
 
 - **拓扑监控**：以节点-连线图实时展示服务器功耗分配链路（AC → PSU → VR → CPU/Memory/IO/Disk 等）
-- **功耗效率分析**：追踪每级电源转换效率，计算各环节功耗损耗
+- **功耗损耗追踪**：每条连线展示上下游功耗损耗与转换效率
 - **CPU 功耗域详情**：查看 CPU 内部各功耗域（CORE_DVFS、DDRIO、UNCORE 等）的详细指标
 - **拓扑设计模式**：通过拖拽方式自定义硬件拓扑结构
 - **实时轮询**：可配置刷新间隔的实时数据更新
@@ -85,8 +85,7 @@ src/
 │   │   └── IconPicker.tsx          # 图标选择器
 │   ├── panels/
 │   │   ├── NodeDetailPanel.tsx     # 节点详情侧边栏
-│   │   ├── CPUPowerDomain.tsx      # CPU 功耗域详情弹窗
-│   │   └── PowerEfficiency.tsx     # 功耗效率分析面板
+│   │   └── CPUPowerDomain.tsx      # CPU 功耗域详情弹窗
 │   └── reserved/                   # 预留功能（骨架组件）
 │       ├── TestSuitePanel.tsx      #   测试套件
 │       └── OptimizationPanel.tsx   #   自动优化
@@ -114,9 +113,9 @@ src/
 |------|------|------|
 | `/` | 拓扑监控 | 默认首页，实时展示功耗拓扑图 |
 | `/design` | 拓扑设计 | 拖拽式自定义拓扑结构 |
-| `/efficiency` | 效率分析 | 功耗转换效率瀑布图分析 |
-| `/test` | 测试套件 | 预留功能 |
-| `/optimize` | 自动优化 | 预留功能 |
+| `/test` | 用例测试 | 测试包管理与流水线执行 |
+| `/optimize` | 自动寻优 | 贝叶斯寻优 |
+| `/analysis` | 数据分析 | 报告管理与趋势分析 |
 
 ## 数据流说明
 
