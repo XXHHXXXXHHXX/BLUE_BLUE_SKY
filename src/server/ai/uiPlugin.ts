@@ -14,7 +14,6 @@ import type { AiPlugin } from './pluginTypes';
 const PAGE_ROUTES = [
   { path: '/', label: '拓扑监控' },
   { path: '/design', label: '拓扑设计' },
-  { path: '/efficiency', label: '效率分析' },
   { path: '/test', label: '用例测试' },
   { path: '/test/jobs', label: '任务中心' },
   { path: '/optimize', label: '自动寻优' },

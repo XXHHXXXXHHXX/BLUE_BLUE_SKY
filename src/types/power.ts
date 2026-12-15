@@ -180,31 +180,8 @@ export interface MgmtBoardData {
   temperature: number | null;
 }
 
-/** 供电效率分析记录 */
-export interface EfficiencyRecord {
-  id: string;
-  timestamp: string;
-  stage: string;          // 转换阶段 (AC→PSU, PSU→VR等)
-  inputPower: number;
-  outputPower: number;
-  efficiency: number;
-  loss: number;
-  notes: string;
-}
-
 /** 温度计数据 */
 export interface ThermometerData {
   temperature: number | null;      // 温度 °C
   temperatureStatus: string | null; // 温度状态描述
-}
-
-/** 散热瓶颈案例 */
-export interface ThermalCase {
-  id: string;
-  timestamp: string;
-  location: string;
-  temperature: number;
-  threshold: number;
-  description: string;
-  solution: string;
 }
