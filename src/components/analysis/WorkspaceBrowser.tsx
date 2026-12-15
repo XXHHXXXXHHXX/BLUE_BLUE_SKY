@@ -5,7 +5,7 @@
  * 显示当前分析节点的工作区内容，可点开文件看内容，也可刷新。
  * 让用户直观看到「AI 现在的工作目录」以及 AI 往里面写了什么。
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Empty, Input, Popconfirm, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import {
   ArrowUpOutlined,
@@ -17,6 +17,7 @@ import {
   FolderOutlined,
   ReloadOutlined,
   SaveOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 
 const { Text } = Typography;
@@ -58,6 +59,8 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [newName, setNewName] = useState<string | null>(null);
+  const uploadRef = useRef<HTMLInputElement | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   const load = useCallback(async () => {
     if (!treeId || !nodeId) return;
@@ -148,6 +151,31 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
     else message.error(data.message || '删除失败');
   };
 
+  const uploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploading(true);
+    try {
+      for (const f of Array.from(files)) {
+        const form = new FormData();
+        form.append('treeId', treeId);
+        form.append('nodeId', nodeId);
+        form.append('path', dir);
+        form.append('file', f);
+        const res = await fetch('/api/ai/analysis-workspace', { method: 'POST', body: form });
+        const data = (await res.json()) as { success?: boolean; message?: string };
+        if (!data.success) {
+          message.error(`${f.name}：${data.message || '上传失败'}`);
+          break;
+        }
+      }
+      setTick((t) => t + 1);
+      message.success('已上传到工作目录，AI 可直接读取');
+    } finally {
+      setUploading(false);
+      if (uploadRef.current) uploadRef.current.value = '';
+    }
+  };
+
   const goUp = () => {
     const parts = dir.split('/').filter(Boolean);
     parts.pop();
@@ -171,6 +199,22 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
           <Tooltip title="在此目录新建文本文件，喂给 AI 做分析">
             <Button size="small" type="text" icon={<FileAddOutlined />} onClick={() => setNewName('')} />
           </Tooltip>
+          <Tooltip title="上传文件到此目录（CSV/JSON/文本等，供 AI 分析）">
+            <Button
+              size="small"
+              type="text"
+              icon={<UploadOutlined />}
+              loading={uploading}
+              onClick={() => uploadRef.current?.click()}
+            />
+          </Tooltip>
+          <input
+            ref={uploadRef}
+            type="file"
+            multiple
+            style={{ display: 'none' }}
+            onChange={(e) => void uploadFiles(e.target.files)}
+          />
           <Tooltip title="刷新">
             <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => setTick((t) => t + 1)} />
           </Tooltip>

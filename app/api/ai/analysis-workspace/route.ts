@@ -3,6 +3,7 @@
  * GET    ?treeId&nodeId&path=  → 列出目录内容
  * GET    ?treeId&nodeId&file=  → 读取文件内容（文本，限制大小）
  * POST   { treeId, nodeId, path, content } → 写入/覆盖一个文本文件
+ * POST   multipart/form-data(treeId, nodeId, file) → 上传一个文件到当前目录
  * DELETE ?treeId&nodeId&file=  → 删除一个文件
  *
  * 只暴露该节点自己的工作区目录，不允许越界。
@@ -88,8 +89,38 @@ export async function GET(request: NextRequest) {
   }
 }
 
-/** 写入/覆盖文本文件 */
+/** 上传文件（multipart）或写入文本文件（JSON） */
 export async function POST(request: NextRequest) {
+  const contentType = request.headers.get('content-type') || '';
+  if (contentType.includes('multipart/form-data')) {
+    try {
+      const form = await request.formData();
+      const treeId = String(form.get('treeId') || '');
+      const nodeId = String(form.get('nodeId') || '');
+      const dir = String(form.get('path') || '');
+      const file = form.get('file');
+      if (!treeId || !nodeId || !file || typeof file === 'string') {
+        return NextResponse.json({ success: false, message: '缺少参数或文件' }, { status: 400 });
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        return NextResponse.json({ success: false, message: '文件过大（>20MB）' }, { status: 400 });
+      }
+      const root = nodeWorkspaceDir(treeId, nodeId);
+      const rel = [dir, path.basename(file.name || 'upload.bin')].filter(Boolean).join('/');
+      const abs = safeJoin(root, rel);
+      if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      const buf = Buffer.from(await file.arrayBuffer());
+      fs.writeFileSync(abs, buf);
+      return NextResponse.json({ success: true, path: rel, size: buf.length });
+    } catch (error) {
+      return NextResponse.json(
+        { success: false, message: error instanceof Error ? error.message : '上传失败' },
+        { status: 500 },
+      );
+    }
+  }
+
   try {
     const body = (await request.json()) as {
       treeId?: string;
