@@ -293,6 +293,26 @@ body.ef-skin .ant-layout-sider {
   background: #1f1f1c !important;
   border-right: 1px solid #1f1f1c;
 }
+/* 侧栏收起/展开：宽度 + 透明度轻量过渡（不旋转、不甩出） */
+body.ef-skin .ef-sider {
+  overflow: hidden;
+  transition: width 260ms var(--ef-snap), min-width 260ms var(--ef-snap),
+    max-width 260ms var(--ef-snap), flex-basis 260ms var(--ef-snap),
+    opacity 180ms var(--ef-ease);
+}
+body.ef-skin .ef-sider.ef-sider-collapsed {
+  opacity: 0;
+  border-right-color: transparent;
+  pointer-events: none;
+  /* 宽度过渡结束后再彻底隐藏，避免收起过程中内容被裁切闪一下 */
+  visibility: hidden;
+  transition: width 260ms var(--ef-snap), min-width 260ms var(--ef-snap),
+    max-width 260ms var(--ef-snap), flex-basis 260ms var(--ef-snap),
+    opacity 180ms var(--ef-ease), visibility 0s linear 260ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.ef-skin .ef-sider { transition: none !important; }
+}
 body.ef-skin .ant-layout-header {
   background: var(--ef-paper) !important;
   border-bottom: 1px solid var(--ef-rule) !important;
@@ -415,6 +435,20 @@ body.ef-skin .ef-brand-collapse:active {
 body.ef-skin .ef-halo-dial {
   user-select: none;
   -webkit-user-select: none;
+  /* 常驻挂载，靠透明度+缩放淡入淡出；隐藏时不可交互 */
+  opacity: 0;
+  transform: scale(0.88);
+  transform-origin: 28px 28px;
+  pointer-events: none;
+  transition: opacity 200ms var(--ef-ease), transform 260ms var(--ef-snap);
+}
+body.ef-skin .ef-halo-dial.is-visible {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  body.ef-skin .ef-halo-dial { transition: none !important; }
 }
 body.ef-skin .ef-halo-dial canvas {
   filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.28));

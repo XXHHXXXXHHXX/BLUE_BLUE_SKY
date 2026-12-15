@@ -118,8 +118,15 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
 
   return (
     <Layout style={{ height: '100vh' } as React.CSSProperties}>
-      {!isClonePage && !sidebarCollapsed && (
-        <Sider width={196} theme="dark">
+      {!isClonePage && (
+        <Sider
+          width={196}
+          collapsedWidth={0}
+          collapsed={sidebarCollapsed}
+          trigger={null}
+          theme="dark"
+          className={'ef-sider' + (sidebarCollapsed ? ' ef-sider-collapsed' : '')}
+        >
           <div className="ef-brand">
             <div className="ef-brand-mark">
               <span className="ef-seal" aria-hidden="true">蓝</span>
@@ -148,9 +155,10 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           />
         </Sider>
       )}
-      {!isClonePage && sidebarCollapsed && (
+      {!isClonePage && (
         <HaloDial
           pathname={pathname}
+          visible={sidebarCollapsed}
           onNavigate={(key) => navigateTo(key)}
           onRestoreSidebar={() => updateSidebarCollapsed(false)}
         />

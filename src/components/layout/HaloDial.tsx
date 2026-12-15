@@ -24,11 +24,18 @@ const DPR_LIMIT = 2;
 
 interface HaloDialProps {
   pathname: string;
+  /** 侧栏收起后显示；用透明度+缩放淡入淡出，组件常驻不卸载 */
+  visible: boolean;
   onNavigate: (key: string) => void;
   onRestoreSidebar: () => void;
 }
 
-const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSidebar }) => {
+const HaloDial: React.FC<HaloDialProps> = ({
+  pathname,
+  visible,
+  onNavigate,
+  onRestoreSidebar,
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -58,6 +65,14 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
     stateRef.current.openT = open ? 1 : 0;
   }, [open]);
 
+  // 圆盘隐藏（侧栏已还原）时收掉展开态，避免下次出现直接是展开的
+  useEffect(() => {
+    if (!visible) {
+      setOpen(false);
+      setHoverIndex(null);
+    }
+  }, [visible]);
+
   useEffect(() => {
     stateRef.current.hoverIndex = hoverIndex ?? -1;
   }, [hoverIndex]);
@@ -68,6 +83,8 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    // 侧栏展开时圆盘不可见，停掉绘制循环省 CPU
+    if (!visible) return;
 
     const n = NAV_ITEMS.length;
     const step = (Math.PI * 2) / n;
@@ -231,7 +248,7 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
       alive = false;
       cancelAnimationFrame(state.raf);
     };
-  }, [activeIndex, open]);
+  }, [activeIndex, open, visible]);
 
   // ================= 交互 =================
   const angleToIndex = useCallback((clientX: number, clientY: number) => {
@@ -286,8 +303,9 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
   return (
     <div
       ref={wrapRef}
-      className="ef-halo-dial"
-      onMouseEnter={() => setOpen(true)}
+      className={'ef-halo-dial' + (visible ? ' is-visible' : '')}
+      aria-hidden={!visible || undefined}
+      onMouseEnter={() => { if (visible) setOpen(true); }}
       onMouseLeave={() => { setOpen(false); setHoverIndex(null); }}
       onMouseMove={handleMove}
       onClick={handleClick}
@@ -297,17 +315,17 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
         left: 12,
         zIndex: 1200,
         // 收起时热区只有小圆盘大小，避免挡住顶栏内容
-        width: open ? SIZE_OPEN : SIZE_CLOSED,
-        height: open ? SIZE_OPEN : SIZE_CLOSED,
+        width: open && visible ? SIZE_OPEN : SIZE_CLOSED,
+        height: open && visible ? SIZE_OPEN : SIZE_CLOSED,
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'flex-start',
-        cursor: open ? (hoverIndex === null ? 'default' : 'pointer') : 'pointer',
+        cursor: !visible ? 'default' : open ? (hoverIndex === null ? 'default' : 'pointer') : 'pointer',
       }}
     >
       <canvas ref={canvasRef} style={{ display: 'block' }} />
       {/* 圆心下方的"还原侧栏"按钮：黄色高亮 + 回车箭头，位置在圆盘中心的下面 */}
-      {open && (
+      {open && visible && (
         <Tooltip title="还原左侧边栏" placement="bottom">
           <button
             type="button"
