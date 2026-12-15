@@ -43,7 +43,15 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   loaded: false,
 
   setTrees: (trees) => set({ trees }),
-  setActiveTree: (treeId) => set({ activeTreeId: treeId, activeNodeId: null }),
+  setActiveTree: (treeId) => {
+    set({ activeTreeId: treeId, activeNodeId: null });
+    try {
+      if (treeId) window.localStorage.setItem('blue_sky_active_tree', treeId);
+      else window.localStorage.removeItem('blue_sky_active_tree');
+    } catch {
+      /* 忽略 */
+    }
+  },
   setActiveNode: (nodeId) => set({ activeNodeId: nodeId }),
 
   activeTree: () => get().trees.find((t) => t.id === get().activeTreeId),
@@ -63,7 +71,11 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       const trees = data.trees || [];
       set({ trees, loaded: true });
       if (!get().activeTreeId && trees.length) {
-        set({ activeTreeId: trees[0].id });
+        // 优先恢复上次查看的树（localStorage），失效则退回第一棵
+        let remembered: string | null = null;
+        try { remembered = window.localStorage.getItem('blue_sky_active_tree'); } catch { /* 忽略 */ }
+        const target = trees.find((t) => t.id === remembered) || trees[0];
+        set({ activeTreeId: target.id });
       }
     } finally {
       set({ loading: false });
@@ -104,7 +116,12 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       set((s) => ({
         trees: data.trees || [],
         activeTreeId: s.activeTreeId === treeId ? data.trees?.[0]?.id || null : s.activeTreeId,
+        // 删掉的正是当前节点所在树时，节点选择也要一并清掉
+        activeNodeId: s.activeTreeId === treeId ? data.trees?.[0]?.nodes[data.trees[0].nodes.length - 1]?.id || null : s.activeNodeId,
       }));
+      if (get().activeTreeId) {
+        try { window.localStorage.setItem('blue_sky_active_tree', get().activeTreeId!); } catch { /* 忽略 */ }
+      }
     }
   },
 

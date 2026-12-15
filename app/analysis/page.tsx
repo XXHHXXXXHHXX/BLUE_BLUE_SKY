@@ -204,7 +204,7 @@ export default function AnalysisPage() {
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [nodeChain, liveText]);
+  }, [nodeChain, liveText, liveCanvas]);
 
   const createTree = async () => {
     if (!pickerKeys.length) return;
