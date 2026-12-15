@@ -123,6 +123,8 @@ export default function AnalysisPage() {
   const [streaming, setStreaming] = useState(false);
   const [liveText, setLiveText] = useState('');
   const [liveCanvas, setLiveCanvas] = useState<AnalysisCanvasBlock[]>([]);
+  /** 本轮已调用的工具（按到达顺序），让用户看到 AI 在做什么 */
+  const [liveTools, setLiveTools] = useState<string[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [rightTab, setRightTab] = useState<'chat' | 'workspace'>('chat');
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalLite[]>([]);
@@ -247,6 +249,7 @@ export default function AnalysisPage() {
       setStreaming(true);
       setLiveText('');
       setLiveCanvas([]);
+      setLiveTools([]);
       setPendingApprovals([]);
       pendingCtxRef.current = null;
 
@@ -271,6 +274,7 @@ export default function AnalysisPage() {
         setStreaming(false);
         setLiveText('');
         setLiveCanvas([]);
+        setLiveTools([]);
         abortRef.current = null;
       }
     },
@@ -325,6 +329,7 @@ export default function AnalysisPage() {
             const call: ToolCallLite = { toolCallId: id, toolName: ev.toolCall.toolName, input: ev.toolCall.input };
             roundCalls.push(call);
             ctx.calls.push(call);
+            setLiveTools((prev) => [...prev, ev.toolCall!.toolName]);
             if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
               const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
               ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
@@ -361,6 +366,7 @@ export default function AnalysisPage() {
         setStreaming(false);
         setLiveText('');
         setLiveCanvas([]);
+        setLiveTools([]);
         return;
       }
 
@@ -401,6 +407,7 @@ export default function AnalysisPage() {
       setStreaming(false);
       setLiveText('');
       setLiveCanvas([]);
+      setLiveTools([]);
       abortRef.current = null;
     },
     [commitTurn],
@@ -632,6 +639,13 @@ export default function AnalysisPage() {
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
+                    {liveTools.length > 0 && (
+                      <div className="ef-live-tools">
+                        {liveTools.slice(-6).map((t, i) => (
+                          <Tag key={`${t}-${i}`} color="blue" bordered={false}>{t}</Tag>
+                        ))}
+                      </div>
+                    )}
                     {liveText ? <div className="ai-markdown"><ReactMarkdown>{liveText}</ReactMarkdown></div> : <Spin size="small" />}
                     {liveCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
                   </div>

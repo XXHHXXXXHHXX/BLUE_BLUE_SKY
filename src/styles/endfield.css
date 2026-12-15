@@ -2201,6 +2201,13 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：流式期间已调用的工具 */
+body.ef-skin .ef-live-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
 /* 分析页：空状态引导 */
 body.ef-skin .ef-analysis-onboarding {
   max-width: 520px;
