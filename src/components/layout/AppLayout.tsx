@@ -1,17 +1,12 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { Layout, Menu, Typography, Switch, Space, Tag, Button } from 'antd';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Layout, Menu, Switch, Space, Tag, Button, Tooltip } from 'antd';
 import {
-  DashboardOutlined,
-  ThunderboltOutlined,
-  ExperimentOutlined,
-  AimOutlined,
-  EditOutlined,
   AppstoreOutlined,
   FileTextOutlined,
   ClusterOutlined,
-  BarChartOutlined,
+  MenuFoldOutlined,
 } from '@ant-design/icons';
 import { useRouter, usePathname } from 'next/navigation';
 import { useMonitorStore } from '../../stores/monitorStore';
@@ -20,18 +15,17 @@ import TestPackageLibrary from '../test/TestPackageLibrary';
 import TestReportManager from '../test/TestReportManager';
 import AIAnalysisAssistant from '../analysis/AIAnalysisAssistant';
 import AiCanvas from '../analysis/AiCanvas';
+import ChartTheme from '../common/ChartTheme';
+import HaloDial from './HaloDial';
+import PageTransition from './PageTransition';
+import { NAV_ITEMS, activeNavKey, accentForPath } from './navConfig';
 import { useAiContextStore } from '../../stores/aiContextStore';
 
 const { Header, Sider, Content } = Layout;
 
-const menuItems = [
-  { key: '/', icon: <DashboardOutlined />, label: '拓扑监控' },
-  { key: '/design', icon: <EditOutlined />, label: '拓扑设计' },
-  { key: '/efficiency', icon: <ThunderboltOutlined />, label: '效率分析' },
-  { key: '/test', icon: <ExperimentOutlined />, label: '用例测试' },
-  { key: '/optimize', icon: <AimOutlined />, label: '自动寻优' },
-  { key: '/analysis', icon: <BarChartOutlined />, label: '数据分析' },
-];
+const menuItems = NAV_ITEMS.map(({ key, icon, label }) => ({ key, icon, label }));
+
+const SIDEBAR_STORAGE_KEY = 'blue-sky-sidebar-collapsed';
 
 interface AppLayoutProps {
   children: React.ReactNode;
@@ -44,6 +38,25 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const { sessions, connectedSessionId } = useBMCSessionStore();
   const [isPackageLibraryOpen, setIsPackageLibraryOpen] = useState(false);
   const [isReportManagerOpen, setIsReportManagerOpen] = useState(false);
+  // 侧栏收起后由左上角轮盘接管导航；状态记住在浏览器里
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  useEffect(() => {
+    try {
+      setSidebarCollapsed(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1');
+    } catch {
+      /* localStorage 不可用时保持默认展开 */
+    }
+  }, []);
+
+  const updateSidebarCollapsed = (v: boolean) => {
+    setSidebarCollapsed(v);
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, v ? '1' : '0');
+    } catch {
+      /* 忽略写入失败 */
+    }
+  };
 
   // AI 请求打开面板（界面操控工具）
   const panelRequest = useAiContextStore((s) => s.panelRequest);
@@ -61,49 +74,107 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   // 自动寻优页面（包括子页面）：顶部按钮与用例测试页一致
   const isOptimizePage = pathname === '/optimize' || pathname.startsWith('/optimize/');
 
+  // 顶部色条颜色跟随主页面（子路由归到父项）
+  const pageAccent = accentForPath(pathname);
+  useEffect(() => {
+    document.body.style.setProperty('--ef-page-accent', pageAccent);
+  }, [pageAccent]);
+
+  // 页面切换：纸色遮罩淡入盖住旧页 → 换路由 → 淡出露出新页（新页同时弹进）
+  const [curtain, setCurtain] = useState<'idle' | 'cover' | 'reveal'>('idle');
+  const timers = useRef<number[]>([]);
+  const clearTimers = () => {
+    timers.current.forEach((t) => window.clearTimeout(t));
+    timers.current = [];
+  };
+  const schedule = (fn: () => void, ms: number) => {
+    timers.current.push(window.setTimeout(fn, ms));
+  };
+  const reveal = useCallback(() => {
+    setCurtain('reveal');
+    schedule(() => setCurtain('idle'), 340);
+  }, []);
+
+  const navigateTo = useCallback((key: string) => {
+    if (key === pathname) return;
+    clearTimers();
+    setCurtain('cover');
+    // 160ms 后遮罩已盖满，切路由
+    schedule(() => router.push(key), 160);
+    // 兜底：仅 query 变化时 pathname 不变，靠这里揭幕，避免遮罩卡住
+    schedule(reveal, 480);
+  }, [pathname, router, reveal]);
+
+  useEffect(() => {
+    if (curtain !== 'cover') return;
+    // 路由已换：立即揭幕；上面那个兜底定时器随后会被 clearTimers 之外地重复执行，这里去重
+    clearTimers();
+    reveal();
+    // 只在路由变化时触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+
+  useEffect(() => () => clearTimers(), []);
+
   return (
-    <Layout style={{ height: '100vh' }}>
-      {!isClonePage && (
-        <Sider width={180} theme="dark">
-          <div style={{ padding: '16px', textAlign: 'center' }}>
-            <Typography.Title level={4} style={{ color: '#fff', margin: 0 }}>
-              蓝天系统
-            </Typography.Title>
-            <Typography.Text style={{ color: '#8c8c8c', fontSize: 11 }}>
-              电源域监控
-            </Typography.Text>
+    <Layout style={{ height: '100vh' } as React.CSSProperties}>
+      {!isClonePage && !sidebarCollapsed && (
+        <Sider width={196} theme="dark">
+          <div className="ef-brand">
+            <div className="ef-brand-mark">
+              <span className="ef-seal" aria-hidden="true">蓝</span>
+              <div>
+                <div className="ef-brand-cn">蓝天系统</div>
+                <div className="ef-brand-en">POWER DOMAIN</div>
+              </div>
+            </div>
+            <Tooltip title="收起侧栏，改用左上角轮盘" placement="right">
+              <button
+                type="button"
+                className="ef-brand-collapse"
+                aria-label="收起左侧边栏"
+                onClick={() => updateSidebarCollapsed(true)}
+              >
+                <MenuFoldOutlined />
+              </button>
+            </Tooltip>
           </div>
           <Menu
             theme="dark"
             mode="inline"
-            selectedKeys={[
-              pathname.startsWith('/test/')
-                ? '/test'
-                : pathname.startsWith('/optimize')
-                  ? '/optimize'
-                  : pathname,
-            ]}
+            selectedKeys={[activeNavKey(pathname)]}
             items={menuItems}
-            onClick={({ key }) => router.push(key)}
+            onClick={({ key }) => navigateTo(key)}
           />
         </Sider>
+      )}
+      {!isClonePage && sidebarCollapsed && (
+        <HaloDial
+          pathname={pathname}
+          onNavigate={(key) => navigateTo(key)}
+          onRestoreSidebar={() => updateSidebarCollapsed(false)}
+        />
       )}
       <Layout>
         {!isClonePage && (
           <Header style={{
             background: '#fff',
-            padding: '0 16px',
+            padding: '0 18px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            borderBottom: '1px solid #f0f0f0',
-            height: 48,
+            borderBottom: '1px solid #D9D9D6',
+            height: 50,
+            lineHeight: '50px',
           }}>
             {isTestPage || isOptimizePage ? (
               // 用例测试 / 自动寻优页面：显示用例包库、报告管理、任务中心按钮
               <>
-                <Space>
-                  <Typography.Text strong>{isOptimizePage ? '自动寻优' : '用例测试'}</Typography.Text>
+                <Space size={12}>
+                  <span className="ef-topbar-title">
+                    <span className="cn">{isOptimizePage ? '自动寻优' : '用例测试'}</span>
+                    <span className="en">{isOptimizePage ? 'OPTIMIZE' : 'TEST'}</span>
+                  </span>
                   <Button
                     type="primary"
                     ghost
@@ -127,7 +198,7 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                     ghost
                     size="small"
                     icon={<ClusterOutlined />}
-                    onClick={() => router.push(isOptimizePage ? '/test/jobs?category=optimize' : '/test/jobs?category=test')}
+                    onClick={() => navigateTo(isOptimizePage ? '/test/jobs?category=optimize' : '/test/jobs?category=test')}
                   >
                     任务中心
                   </Button>
@@ -144,8 +215,11 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             ) : (
               // 其他页面：显示实时监控开关
               <>
-                <Space>
-                  <Typography.Text strong>实时监控</Typography.Text>
+                <Space size={10}>
+                  <span className="ef-topbar-title">
+                    <span className="cn">实时监控</span>
+                    <span className="en">MONITOR</span>
+                  </span>
                   <Switch
                     checked={isPolling}
                     onChange={async (v) => {
@@ -172,18 +246,24 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                   )}
                 </Space>
                 {lastUpdate && (
-                  <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                    最后更新: {new Date(lastUpdate).toLocaleTimeString()}
-                  </Typography.Text>
+                  <span className="ef-field" style={{ fontSize: 11 }}>
+                    最后更新 │ {new Date(lastUpdate).toLocaleTimeString()}
+                  </span>
                 )}
               </>
             )}
           </Header>
         )}
         <Content style={{ position: 'relative', overflow: 'auto' }}>
-          {children}
+          <PageTransition routeKey={activeNavKey(pathname)}>{children}</PageTransition>
+          <div
+            className={`ef-curtain${curtain === 'cover' ? ' is-cover' : curtain === 'reveal' ? ' is-reveal' : ''}`}
+            aria-hidden
+          />
         </Content>
       </Layout>
+      {/* 图表全局皮肤 */}
+      <ChartTheme />
       {/* AI 助手全局挂载：所有页面（含分身页）都能唤起，能力由插件注册中心提供 */}
       <AIAnalysisAssistant pageContext={pathname} />
       {/* AI 可视化画布：AI 通过 render* 工具把内容画在这里 */}
