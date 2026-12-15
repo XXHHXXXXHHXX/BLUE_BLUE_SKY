@@ -2201,3 +2201,18 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 写操作确认卡片 */
+body.ef-skin .ef-approval {
+  border: 1px solid #ffd8a8;
+  background: #fff7e6;
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+body.ef-skin .ef-approval ul {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

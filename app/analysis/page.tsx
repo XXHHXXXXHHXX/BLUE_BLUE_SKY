@@ -19,6 +19,7 @@ import {
   Input,
   Modal,
   Select,
+  Space,
   Spin,
   Table,
   Tag,
@@ -52,12 +53,55 @@ interface StreamEvent {
   type: string;
   text?: string;
   toolCall?: { toolName: string; input: unknown; toolCallId?: string; clientSide?: boolean };
+  toolResult?: { toolName: string; output: unknown; toolCallId?: string };
+  approval?: {
+    approvalId: string;
+    toolCallId: string;
+    toolName?: string;
+    input?: unknown;
+    reason?: string;
+  };
   error?: string;
 }
 
 const CANVAS_TOOLS = new Set([
   'renderChart', 'renderMetrics', 'renderTable', 'renderFormula', 'renderTimeline', 'renderMarkdown',
 ]);
+
+type Msg = { role: string; content: unknown };
+
+interface ToolCallLite {
+  toolCallId: string;
+  toolName: string;
+  input: unknown;
+}
+
+interface ApprovalLite {
+  approvalId: string;
+  toolCallId: string;
+  toolName?: string;
+  input?: unknown;
+  reason?: string;
+}
+
+/** 一轮（或一段）对话的累积状态，贯穿多次流式请求 */
+interface ResumeCtx {
+  treeId: string;
+  tipId: string;
+  userText: string;
+  ancestorContext: string;
+  /** 本轮已发出的完整消息历史（续跑前缀） */
+  messages: Msg[];
+  /** 累计的助手文本 */
+  text: string;
+  accCanvas: AnalysisCanvasBlock[];
+  /** 本轮所有客户端工具调用（含已执行） */
+  calls: ToolCallLite[];
+  /** toolCallId → 执行结果与工具名 */
+  results: Map<string, { toolName: string; output: unknown }>;
+  /** 待用户确认的写操作 */
+  approvals: ApprovalLite[];
+}
 
 export default function AnalysisPage() {
   const { reports, fetchReports } = useTestReportStore();
@@ -75,7 +119,15 @@ export default function AnalysisPage() {
   const [liveCanvas, setLiveCanvas] = useState<AnalysisCanvasBlock[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [rightTab, setRightTab] = useState<'chat' | 'workspace'>('chat');
+  const [pendingApprovals, setPendingApprovals] = useState<ApprovalLite[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const pendingCtxRef = useRef<{
+    ctx: ResumeCtx;
+    prefix: Msg[];
+    roundText: string;
+    roundCalls: ToolCallLite[];
+    roundApprovals: ApprovalLite[];
+  } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
@@ -88,6 +140,13 @@ export default function AnalysisPage() {
       treeStore.setActiveNode(activeTree.nodes[activeTree.nodes.length - 1]?.id || null);
     }
   }, [activeTree, treeStore]);
+
+  // 切换树/节点时丢弃上一段会话的待确认与续跑上下文，避免确认错对象
+  useEffect(() => {
+    pendingCtxRef.current = null;
+    setPendingApprovals([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTreeId, treeStore.activeNodeId]);
 
   const nodeChain = useMemo<AnalysisTreeNode[]>(() => {
     if (!activeTree || !activeNodeId) return [];
@@ -128,6 +187,28 @@ export default function AnalysisPage() {
     }
   };
 
+  const commitTurn = useCallback(
+    (ctx: ResumeCtx) => {
+      const tree = treeStore.trees.find((t) => t.id === ctx.treeId);
+      if (!tree) return;
+      const node: AnalysisTreeNode = {
+        id: `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        parents: [ctx.tipId],
+        kind: 'turn',
+        title: ctx.userText.length > 16 ? `${ctx.userText.slice(0, 16)}…` : ctx.userText,
+        turns: [
+          { role: 'user', content: ctx.userText, createdAt: Date.now() },
+          { role: 'assistant', content: ctx.text || '（未返回文本）', createdAt: Date.now() },
+        ],
+        canvas: ctx.accCanvas,
+        createdAt: Date.now(),
+      };
+      treeStore.commitNode(node);
+      setRefreshKey((k) => k + 1);
+    },
+    [treeStore],
+  );
+
   const runConversation = useCallback(
     async (userText: string) => {
       const tree = treeStore.trees.find((t) => t.id === treeStore.activeTreeId);
@@ -135,7 +216,7 @@ export default function AnalysisPage() {
       if (!tree || !tipId) return;
 
       const chain = collectAncestors(tree, tipId);
-      const baseMessages: Array<{ role: string; content: unknown }> = [];
+      const baseMessages: Msg[] = [];
       for (const n of chain) for (const t of n.turns) baseMessages.push({ role: t.role, content: t.content });
       baseMessages.push({ role: 'user', content: userText });
 
@@ -146,106 +227,24 @@ export default function AnalysisPage() {
       setStreaming(true);
       setLiveText('');
       setLiveCanvas([]);
-      let accText = '';
-      let accCanvas: AnalysisCanvasBlock[] = [];
-      let serverText = '';
+      setPendingApprovals([]);
+      pendingCtxRef.current = null;
 
-      const send = async (messages: Array<{ role: string; content: unknown }>, depth = 0): Promise<void> => {
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const clientCalls: Array<{ toolCallId: string; toolName: string; input: unknown; localKey: string }> = [];
-        const early = new Map<string, unknown>();
-        serverText = '';
-
-        const res = await fetch('/api/ai/analyze', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-          body: JSON.stringify({
-            messages,
-            clientId: getClientId(),
-            treeId: tree.id,
-            nodeId: tipId,
-            ancestorContext,
-          }),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) throw new Error(`请求失败 ${res.status}`);
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-        let done = false;
-        while (!done) {
-          const { done: d, value } = await reader.read();
-          if (d) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-          for (const line of lines) {
-            if (!line.startsWith('data: ')) continue;
-            let ev: StreamEvent;
-            try { ev = JSON.parse(line.slice(6)); } catch { continue; }
-            if (ev.type === 'text-delta' && ev.text) {
-              serverText += ev.text;
-              accText += ev.text;
-              setLiveText(accText);
-            } else if (ev.type === 'tool-call' && ev.toolCall) {
-              const localKey = ev.toolCall.toolCallId || `local-${clientCalls.length}`;
-              if (CANVAS_TOOLS.has(ev.toolCall.toolName)) {
-                const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
-                early.set(localKey, r.ok ? { ok: true } : { ok: false, message: r.message });
-                if (r.block) {
-                  accCanvas = mergeBlock(accCanvas, r.block);
-                  setLiveCanvas(accCanvas);
-                }
-              }
-              clientCalls.push({ toolCallId: ev.toolCall.toolCallId || localKey, toolName: ev.toolCall.toolName, input: ev.toolCall.input, localKey });
-            } else if (ev.type === 'done') {
-              done = true;
-            } else if (ev.type === 'error' && ev.error) {
-              throw new Error(ev.error);
-            }
-          }
-        }
-
-        if (clientCalls.length > 0 && depth < 3) {
-          const results = clientCalls.map((c) => ({
-            type: 'tool-result',
-            toolCallId: c.toolCallId,
-            toolName: c.toolName,
-            output: { type: 'json', value: early.get(c.localKey) || { ok: true } },
-          }));
-          const followUp = [
-            ...messages,
-            {
-              role: 'assistant',
-              content: [
-                ...(serverText ? [{ type: 'text', text: serverText }] : []),
-                ...clientCalls.map((c) => ({ type: 'tool-call', toolCallId: c.toolCallId, toolName: c.toolName, input: c.input })),
-              ],
-            },
-            { role: 'tool', content: results },
-          ];
-          await send(followUp, depth + 1);
-        }
+      const ctx: ResumeCtx = {
+        treeId: tree.id,
+        tipId,
+        userText,
+        ancestorContext,
+        messages: baseMessages,
+        text: '',
+        accCanvas: [],
+        calls: [],
+        results: new Map(),
+        approvals: [],
       };
 
       try {
-        await send(baseMessages);
-        const node: AnalysisTreeNode = {
-          id: `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-          parents: [tipId],
-          kind: 'turn',
-          title: userText.length > 16 ? `${userText.slice(0, 16)}…` : userText,
-          turns: [
-            { role: 'user', content: userText, createdAt: Date.now() },
-            { role: 'assistant', content: accText || '（未返回文本）', createdAt: Date.now() },
-          ],
-          canvas: accCanvas,
-          createdAt: Date.now(),
-        };
-        treeStore.commitNode(node);
-        setRefreshKey((k) => k + 1);
+        await streamRound(ctx, baseMessages);
       } catch (e) {
         if ((e as Error).name !== 'AbortError') message.error((e as Error).message || '分析失败');
       } finally {
@@ -255,7 +254,179 @@ export default function AnalysisPage() {
         abortRef.current = null;
       }
     },
-    [treeStore],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [treeStore, commitTurn],
+  );
+
+  /** 发起一次流式请求；一轮结束后视情况续跑、暂停待确认或落节点 */
+  const streamRound = useCallback(
+    async (ctx: ResumeCtx, messages: Msg[], depth = 0): Promise<void> => {
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const roundCalls: ToolCallLite[] = [];
+      const roundApprovals: ApprovalLite[] = [];
+      let roundText = '';
+
+      const res = await fetch('/api/ai/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+        body: JSON.stringify({
+          messages,
+          clientId: getClientId(),
+          treeId: ctx.treeId,
+          nodeId: ctx.tipId,
+          ancestorContext: ctx.ancestorContext,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) throw new Error(`请求失败 ${res.status}`);
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let done = false;
+      while (!done) {
+        const { done: d, value } = await reader.read();
+        if (d) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          let ev: StreamEvent;
+          try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+          if (ev.type === 'text-delta' && ev.text) {
+            roundText += ev.text;
+            ctx.text += ev.text;
+            setLiveText(ctx.text);
+          } else if (ev.type === 'tool-call' && ev.toolCall) {
+            const id = ev.toolCall.toolCallId || `local-${ctx.calls.length}`;
+            const call: ToolCallLite = { toolCallId: id, toolName: ev.toolCall.toolName, input: ev.toolCall.input };
+            roundCalls.push(call);
+            ctx.calls.push(call);
+            if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
+              const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
+              ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
+              if (r.block) {
+                ctx.accCanvas = mergeBlock(ctx.accCanvas, r.block);
+                setLiveCanvas(ctx.accCanvas);
+              }
+            }
+          } else if (ev.type === 'tool-result' && ev.toolResult) {
+            if (ev.toolResult.toolCallId) {
+              ctx.results.set(ev.toolResult.toolCallId, { toolName: ev.toolResult.toolName, output: ev.toolResult.output });
+            }
+          } else if (ev.type === 'tool-approval-request' && ev.approval) {
+            roundApprovals.push(ev.approval);
+            ctx.approvals.push(ev.approval);
+          } else if (ev.type === 'done') {
+            done = true;
+          } else if (ev.type === 'error' && ev.error) {
+            throw new Error(ev.error);
+          }
+        }
+      }
+
+      // 需要用户确认：暂停，把续跑上下文留存到组件状态
+      if (roundApprovals.length > 0) {
+        pendingCtxRef.current = {
+          ctx,
+          prefix: messages,
+          roundText,
+          roundCalls,
+          roundApprovals,
+        };
+        setPendingApprovals(roundApprovals);
+        setStreaming(false);
+        setLiveText('');
+        setLiveCanvas([]);
+        return;
+      }
+
+      // 有前端执行的工具调用尚未回传结果 → 续跑
+      const pendingResults = roundCalls.filter((c) => !ctx.results.has(c.toolCallId));
+      if (pendingResults.length > 0 && depth < 4) {
+        const followUp: Msg[] = [
+          ...messages,
+          {
+            role: 'assistant',
+            content: [
+              ...(roundText ? [{ type: 'text', text: roundText }] : []),
+              ...roundCalls.map((c) => ({ type: 'tool-call', toolCallId: c.toolCallId, toolName: c.toolName, input: c.input })),
+            ],
+          },
+          {
+            role: 'tool',
+            content: roundCalls.map((c) => ({
+              type: 'tool-result',
+              toolCallId: c.toolCallId,
+              toolName: c.toolName,
+              output: {
+                type: 'json',
+                value: ctx.results.get(c.toolCallId)?.output ?? {
+                  ok: false,
+                  message: '该界面操作在数据分析页不可用，请仅使用数据与画布工具',
+                },
+              },
+            })),
+          },
+        ];
+        await streamRound(ctx, followUp, depth + 1);
+        return;
+      }
+
+      // 本轮完成
+      commitTurn(ctx);
+      setStreaming(false);
+      setLiveText('');
+      setLiveCanvas([]);
+      abortRef.current = null;
+    },
+    [commitTurn],
+  );
+
+  /** 用户确认/拒绝写操作后，回传审批结果并继续 */
+  const resumeAfterApproval = useCallback(
+    async (approved: boolean) => {
+      const pending = pendingCtxRef.current;
+      pendingCtxRef.current = null;
+      setPendingApprovals([]);
+      if (!pending) return;
+      const { ctx, prefix, roundText, roundCalls, roundApprovals } = pending;
+
+      const approvalIds = new Set(roundApprovals.map((a) => a.toolCallId));
+      const executed = roundCalls.filter((c) => !approvalIds.has(c.toolCallId) && ctx.results.has(c.toolCallId));
+
+      const assistantContent: Array<Record<string, unknown>> = [
+        ...(roundText ? [{ type: 'text', text: roundText }] : []),
+        ...roundCalls.map((c) => ({ type: 'tool-call', toolCallId: c.toolCallId, toolName: c.toolName, input: c.input })),
+        ...roundApprovals.map((a) => ({ type: 'tool-approval-request', approvalId: a.approvalId, toolCallId: a.toolCallId })),
+      ];
+      const toolContent: Array<Record<string, unknown>> = [
+        ...executed.map((c) => ({
+          type: 'tool-result',
+          toolCallId: c.toolCallId,
+          toolName: c.toolName,
+          output: { type: 'json', value: ctx.results.get(c.toolCallId)?.output },
+        })),
+        ...roundApprovals.map((a) => ({ type: 'tool-approval-response', approvalId: a.approvalId, approved })),
+      ];
+
+      const nextMessages: Msg[] = [
+        ...prefix,
+        { role: 'assistant', content: assistantContent },
+        { role: 'tool', content: toolContent },
+      ];
+      setStreaming(true);
+      try {
+        await streamRound(ctx, nextMessages);
+      } catch (e) {
+        if ((e as Error).name !== 'AbortError') message.error((e as Error).message || '续跑失败');
+        setStreaming(false);
+      }
+    },
+    [streamRound],
   );
 
   const sendMessage = () => {
@@ -418,6 +589,28 @@ export default function AnalysisPage() {
                   </div>
                 </div>
               )}
+              {!streaming && pendingApprovals.length > 0 && (
+                <div className="ef-msg assistant">
+                  <div className="ef-msg-role">AI</div>
+                  <div className="ef-msg-body">
+                    <div className="ef-approval">
+                      <Text strong>需要你确认以下操作</Text>
+                      <ul>
+                        {pendingApprovals.map((a) => (
+                          <li key={a.approvalId}>
+                            <Tag color="orange">{a.toolName || '未知工具'}</Tag>
+                            <Text type="secondary" style={{ fontSize: 12 }}>{a.reason || '该操作会改变系统状态'}</Text>
+                          </li>
+                        ))}
+                      </ul>
+                      <Space>
+                        <Button size="small" type="primary" onClick={() => void resumeAfterApproval(true)}>允许执行</Button>
+                        <Button size="small" danger onClick={() => void resumeAfterApproval(false)}>拒绝</Button>
+                      </Space>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
             <div className="ef-analysis-input">
               <Input.TextArea
@@ -426,12 +619,19 @@ export default function AnalysisPage() {
                 placeholder={activeTree ? '让 AI 分析并画图，例如「对比这几份报告的能效并画柱状图」' : '请先在左侧新建分析树'}
                 autoSize={{ minRows: 1, maxRows: 4 }}
                 onPressEnter={(e) => { if (!e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-                disabled={!activeTree || streaming}
+                disabled={!activeTree || streaming || pendingApprovals.length > 0}
               />
               {streaming ? (
                 <Button danger onClick={() => abortRef.current?.abort()}>停止</Button>
               ) : (
-                <Button type="primary" icon={<SendOutlined />} onClick={sendMessage} disabled={!activeTree}>发送</Button>
+                <Button
+                  type="primary"
+                  icon={<SendOutlined />}
+                  onClick={sendMessage}
+                  disabled={!activeTree || pendingApprovals.length > 0}
+                >
+                  发送
+                </Button>
               )}
             </div>
           </>
