@@ -46,9 +46,14 @@ function saveAll(map: TreeMap) {
   fs.renameSync(tmp, TREES_FILE);
 }
 
+/** id 只允许字母数字与 - _，避免 ../ 之类的路径穿越 */
+function safeSegment(id: string): string {
+  return String(id || '').replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+$/, '_') || '_';
+}
+
 /** 节点工作目录的路径（不创建） */
 export function nodeWorkspacePath(treeId: string, nodeId: string): string {
-  return path.join(WORKSPACES_DIR, treeId, nodeId);
+  return path.join(WORKSPACES_DIR, safeSegment(treeId), safeSegment(nodeId));
 }
 
 /** 节点工作目录（绝对路径），按需创建 */
@@ -119,7 +124,7 @@ export function deleteTree(clientId: string, treeId: string): AnalysisTree[] {
   saveAll(all);
   // 清理该树的工作目录
   try {
-    const dir = path.join(WORKSPACES_DIR, treeId);
+    const dir = path.join(WORKSPACES_DIR, safeSegment(treeId));
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
   } catch (err) {
     console.error('[AnalysisTree] 清理工作目录失败:', err);
