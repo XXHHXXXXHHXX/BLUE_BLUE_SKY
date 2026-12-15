@@ -367,7 +367,18 @@ export default function AnalysisPage() {
         }),
         signal: controller.signal,
       });
-      if (!res.ok || !res.body) throw new Error(`请求失败 ${res.status}`);
+      if (!res.ok || !res.body) {
+        // 路由异常时会返回 JSON 错误体，尽量把真实原因展示给用户
+        let detail = '';
+        try {
+          const text = await res.text();
+          const parsed = JSON.parse(text) as { error?: string; message?: string };
+          detail = parsed.error || parsed.message || text.slice(0, 200);
+        } catch {
+          detail = '';
+        }
+        throw new Error(`请求失败 ${res.status}${detail ? `：${detail}` : ''}`);
+      }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
