@@ -33,6 +33,7 @@ import {
   DeleteOutlined,
   BranchesOutlined,
   DownloadOutlined,
+  FileAddOutlined,
   FolderOpenOutlined,
   MessageOutlined,
   SearchOutlined,
@@ -120,6 +121,10 @@ export default function AnalysisPage() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerKeys, setPickerKeys] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
+  /** 往当前节点追加报告数据的对话框 */
+  const [addReportOpen, setAddReportOpen] = useState(false);
+  const [addReportKeys, setAddReportKeys] = useState<string[]>([]);
+  const [adding, setAdding] = useState(false);
   /** AI 请求建树时建议的标题 */
   const [requestedTitle, setRequestedTitle] = useState('');
 
@@ -552,6 +557,45 @@ export default function AnalysisPage() {
     } else message.error(data.message || '重命名失败');
   };
 
+  /** 往当前节点工作目录追加报告数据（不新增节点） */
+  const addReportsToNode = async () => {
+    if (!activeTree || !activeNodeId || !addReportKeys.length) return;
+    setAdding(true);
+    try {
+      const res = await fetch('/api/ai/analysis-trees/op', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+        body: JSON.stringify({
+          op: 'addReports',
+          treeId: activeTree.id,
+          fromNodeId: activeNodeId,
+          reportIds: addReportKeys,
+        }),
+      });
+      const data = (await res.json()) as {
+        success?: boolean;
+        trees?: AnalysisTree[];
+        added?: string[];
+        skipped?: number;
+        message?: string;
+      };
+      if (data.success && data.trees) {
+        useAnalysisTreeStore.setState({ trees: data.trees });
+        setRefreshKey((k) => k + 1);
+        setAddReportOpen(false);
+        setAddReportKeys([]);
+        const added = data.added?.length || 0;
+        message.success(
+          added > 0
+            ? `已追加 ${added} 份报告数据${data.skipped ? `（${data.skipped} 份已在树中跳过）` : ''}`
+            : '这些报告的数据已在树中，无需重复追加',
+        );
+      } else message.error(data.message || '追加失败');
+    } finally {
+      setAdding(false);
+    }
+  };
+
   /** 把整棵树导出成 Markdown（含每个节点的对话与图表数据），便于存档/分享 */
   const exportTree = () => {
     if (!activeTree) return;
@@ -692,6 +736,13 @@ export default function AnalysisPage() {
         <div className="ef-analysis-tabs">
           <Button type={rightTab === 'chat' ? 'primary' : 'text'} icon={<MessageOutlined />} onClick={() => setRightTab('chat')}>对话</Button>
           <Button type={rightTab === 'workspace' ? 'primary' : 'text'} icon={<FolderOpenOutlined />} onClick={() => setRightTab('workspace')}>工作目录</Button>
+          {activeTree && activeNodeId && (
+            <Tooltip title="把其他报告的数据补进当前节点的工作目录">
+              <Button type="text" icon={<FileAddOutlined />} onClick={() => { setAddReportKeys([]); setAddReportOpen(true); }}>
+                加报告
+              </Button>
+            </Tooltip>
+          )}
           {activeTree && (
             <Tooltip title="把整棵树的对话、指标与表格导出为 Markdown">
               <Button type="text" icon={<DownloadOutlined />} onClick={exportTree}>导出</Button>
@@ -877,6 +928,35 @@ export default function AnalysisPage() {
             { title: '轮数', width: 80, render: (_: unknown, r: (typeof reports)[number]) => r.results?.length || 0 },
             { title: '创建时间', dataIndex: 'createdAt', width: 160, render: (v: string) => String(v || '').replace('T', ' ').slice(0, 16) },
           ]}
+        />
+      </Modal>
+
+      {/* 追加报告数据到当前节点 */}
+      <Modal
+        title="把报告数据加入当前节点"
+        open={addReportOpen}
+        onCancel={() => setAddReportOpen(false)}
+        onOk={addReportsToNode}
+        okText="追加到工作目录"
+        confirmLoading={adding}
+        okButtonProps={{ disabled: !addReportKeys.length }}
+        width={680}
+      >
+        <Text type="secondary" style={{ display: 'block', marginBottom: 10, fontSize: 12 }}>
+          报告会被转换成 CSV / JSON 写入当前节点的工作目录，AI 之后就能直接读取分析。已在树中的报告会自动跳过。
+        </Text>
+        <Select
+          mode="multiple"
+          style={{ width: '100%', marginBottom: 12 }}
+          placeholder="搜索并选择要追加的报告"
+          value={addReportKeys}
+          onChange={setAddReportKeys}
+          optionFilterProp="label"
+          options={reports.map((r) => ({
+            value: r.id,
+            label: `${r.name}（${r.results?.length || 0} 轮）${activeTree?.reportIds.includes(r.id) ? ' · 已在树中' : ''}`,
+          }))}
+          maxTagCount={4}
         />
       </Modal>
     </div>

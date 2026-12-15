@@ -4,6 +4,7 @@
  * POST { op:'merge', treeId, nodeIds }          → 新建合并节点，融合多个节点工作目录
  * POST { op:'deleteBranch', treeId, fromNodeId } → 删除节点及其全部后代，清理工作目录
  * POST { op:'rename', treeId, fromNodeId, title } → 重命名节点
+ * POST { op:'addReports', treeId, fromNodeId, reportIds } → 把报告数据追加进该节点工作目录
  *
  * 返回更新后的整棵树（已持久化）。
  */
@@ -15,6 +16,8 @@ import fs from 'fs';
 import path from 'path';
 import { loadTrees, upsertTree, nodeWorkspaceDir, nodeWorkspacePath, copyWorkspace } from '../../../../../src/server/storage/analysisTreeStore';
 import { makeTurnNode, collectAncestors } from '../../../../../src/server/ai/analysisTreeLogic';
+import { writeReportsToDir } from '../../../../../src/server/ai/reportToCsv';
+import { getReportById } from '../../../../../src/server/storage/reportStore';
 import type { AnalysisTree } from '../../../../../src/types/analysisTree';
 
 function resolveClientId(request: NextRequest): string {
@@ -43,11 +46,12 @@ export async function POST(request: NextRequest) {
   if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
   try {
     const body = (await request.json()) as {
-      op: 'fork' | 'merge' | 'deleteBranch' | 'rename';
+      op: 'fork' | 'merge' | 'deleteBranch' | 'rename' | 'addReports';
       treeId: string;
       fromNodeId?: string;
       nodeIds?: string[];
       title?: string;
+      reportIds?: string[];
     };
     const trees = loadTrees(clientId);
     const tree = trees.find((t) => t.id === body.treeId);
@@ -64,6 +68,31 @@ export async function POST(request: NextRequest) {
         updatedAt: Date.now(),
       };
       return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next) });
+    }
+
+    // 往当前节点工作目录追加报告数据（不新增节点，供本分支后续分析使用）
+    if (body.op === 'addReports') {
+      const node = tree.nodes.find((n) => n.id === body.fromNodeId);
+      if (!node) return NextResponse.json({ success: false, message: '节点不存在' }, { status: 404 });
+      const ids = Array.isArray(body.reportIds) ? body.reportIds.map(String) : [];
+      if (ids.length === 0) return NextResponse.json({ success: false, message: '至少选择一份报告' }, { status: 400 });
+      // 只处理该树里还没有的数据文件，避免覆盖 AI 后续改动
+      const fresh = ids.filter((id) => !tree.reportIds.includes(id));
+      const reports = fresh
+        .map((id) => getReportById(id))
+        .filter((r): r is NonNullable<ReturnType<typeof getReportById>> => Boolean(r));
+      const written = reports.length > 0 ? writeReportsToDir(reports, nodeWorkspaceDir(tree.id, node.id)) : [];
+      const next: AnalysisTree = {
+        ...tree,
+        reportIds: Array.from(new Set([...tree.reportIds, ...ids])),
+        updatedAt: Date.now(),
+      };
+      return NextResponse.json({
+        success: true,
+        trees: upsertTree(clientId, next),
+        added: written.map((f) => f.csvFile),
+        skipped: ids.length - fresh.length,
+      });
     }
 
     if (body.op === 'deleteBranch') {
