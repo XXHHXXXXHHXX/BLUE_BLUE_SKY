@@ -2201,6 +2201,8 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：树列表搜索框 */
+body.ef-skin .ef-tree-search { margin-bottom: 8px; }
 /* 分析页：流式期间已调用的工具 */
 body.ef-skin .ef-live-tools {
   display: flex;

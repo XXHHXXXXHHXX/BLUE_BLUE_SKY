@@ -35,6 +35,7 @@ import {
   DownloadOutlined,
   FolderOpenOutlined,
   MessageOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import { useTestReportStore } from '../../src/stores/testReportStore';
@@ -139,6 +140,13 @@ export default function AnalysisPage() {
     roundApprovals: ApprovalLite[];
   } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  const [treeQuery, setTreeQuery] = useState('');
+  const filteredTrees = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    if (!q) return trees;
+    return trees.filter((t) => t.title.toLowerCase().includes(q));
+  }, [trees, treeQuery]);
 
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
   const activeNodeId = treeStore.activeNodeId || activeTree?.nodes[activeTree.nodes.length - 1]?.id || null;
@@ -625,8 +633,19 @@ export default function AnalysisPage() {
             新建
           </Button>
         </div>
+        {trees.length > 3 && (
+          <Input
+            size="small"
+            allowClear
+            className="ef-tree-search"
+            placeholder="搜索分析树"
+            prefix={<SearchOutlined />}
+            value={treeQuery}
+            onChange={(e) => setTreeQuery(e.target.value)}
+          />
+        )}
         <div className="ef-tree-list">
-          {trees.map((t) => (
+          {filteredTrees.map((t) => (
             <div
               key={t.id}
               className={`ef-tree-item${t.id === activeTreeId ? ' is-active' : ''}`}
@@ -640,6 +659,9 @@ export default function AnalysisPage() {
             </div>
           ))}
           {trees.length === 0 && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有分析树" />}
+          {trees.length > 0 && filteredTrees.length === 0 && (
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的分析树" />
+          )}
         </div>
         {activeTree && (
           <TreeGraph
