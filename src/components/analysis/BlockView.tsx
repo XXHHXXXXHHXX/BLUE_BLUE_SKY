@@ -3,9 +3,11 @@
 /** 分析节点画布块的内联渲染器
  *
  * 与全局 AiCanvas 的块结构一致，但用于在分析会话中「就地」展示该节点的图表/指标/表格/文本。
+ * 图表可导出 PNG，表格可导出 CSV，方便把分析结论带走。
  */
-import React from 'react';
-import { Card, Table, Tag, Timeline, Typography } from 'antd';
+import React, { useRef } from 'react';
+import { Button, Card, Table, Tag, Timeline, Tooltip, Typography, message } from 'antd';
+import { DownloadOutlined } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import ReactMarkdown from 'react-markdown';
 import type { AnalysisCanvasBlock } from '../../types/analysisTree';
@@ -17,12 +19,78 @@ function buildOption(b: AnalysisCanvasBlock): Record<string, unknown> {
   return {};
 }
 
+function safeFileName(name: string): string {
+  return (name || '分析图表').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+}
+
+function downloadBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function tableToCsv(block: AnalysisCanvasBlock): string {
+  const cols = block.columns || [];
+  const cell = (v: unknown) => {
+    const s = v === null || v === undefined ? '' : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.map((c) => cell(c.title)).join(',')];
+  for (const row of block.rows || []) {
+    lines.push(cols.map((c) => cell(row[c.key])).join(','));
+  }
+  return lines.join('\n');
+}
+
 const BlockView: React.FC<{ block: AnalysisCanvasBlock }> = ({ block }) => {
+  const chartRef = useRef<ReactECharts | null>(null);
+
+  const exportChartPng = () => {
+    try {
+      const inst = chartRef.current?.getEchartsInstance();
+      if (!inst) {
+        message.warning('图表还没有渲染完成，请稍后再试');
+        return;
+      }
+      const url = inst.getDataURL({ type: 'png', pixelRatio: 2, backgroundColor: '#ffffff' });
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeFileName(block.title || '图表')}.png`;
+      a.click();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '导出图片失败');
+    }
+  };
+
+  const exportTableCsv = () => {
+    const csv = tableToCsv(block);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${safeFileName(block.title || '明细')}.csv`);
+  };
+
   switch (block.type) {
     case 'chart':
       return (
-        <Card size="small" title={block.title || '图表'} className="ef-block-card">
-          <ReactECharts option={buildOption(block)} style={{ height: block.chartHeight || 300 }} notMerge />
+        <Card
+          size="small"
+          title={block.title || '图表'}
+          className="ef-block-card"
+          extra={
+            <Tooltip title="导出为 PNG 图片">
+              <Button size="small" type="text" icon={<DownloadOutlined />} onClick={exportChartPng}>
+                导出
+              </Button>
+            </Tooltip>
+          }
+        >
+          <ReactECharts
+            ref={chartRef}
+            option={buildOption(block)}
+            style={{ height: block.chartHeight || 300 }}
+            notMerge
+          />
           {block.description && <Text type="secondary" style={{ fontSize: 12 }}>{block.description}</Text>}
         </Card>
       );
@@ -44,7 +112,18 @@ const BlockView: React.FC<{ block: AnalysisCanvasBlock }> = ({ block }) => {
       );
     case 'table':
       return (
-        <Card size="small" title={block.title || '明细'} className="ef-block-card">
+        <Card
+          size="small"
+          title={block.title || '明细'}
+          className="ef-block-card"
+          extra={
+            <Tooltip title="导出为 CSV">
+              <Button size="small" type="text" icon={<DownloadOutlined />} onClick={exportTableCsv}>
+                导出
+              </Button>
+            </Tooltip>
+          }
+        >
           <Table
             size="small"
             pagination={false}
