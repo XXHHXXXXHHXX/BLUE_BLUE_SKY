@@ -2201,6 +2201,35 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：历史节点分组 */
+body.ef-skin .ef-history-node {
+  border-left: 2px solid var(--ef-rule);
+  padding-left: 10px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: border-color 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-history-node:hover { border-left-color: var(--ef-accent); }
+body.ef-skin .ef-history-node-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+body.ef-skin .ef-history-node-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ef-ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+body.ef-skin .ef-history-collapsed {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
 /* 分析页：树列表搜索框 */
 body.ef-skin .ef-tree-search { margin-bottom: 8px; }
 /* 分析页：流式期间已调用的工具 */

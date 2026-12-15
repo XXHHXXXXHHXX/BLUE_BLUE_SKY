@@ -110,6 +110,7 @@ export default function AnalysisPage() {
   const { reports, fetchReports } = useTestReportStore();
   const treeStore = useAnalysisTreeStore();
   const { trees, activeTreeId } = treeStore;
+  // 切换节点时回到「折叠历史」
   const setSelectedReportIds = useAiContextStore((s) => s.setSelectedReportIds);
   // 全局 AI 助手（selectReport 工具）写入的上下文，打开选择器时预选，形成闭环
   const contextReportIds = useAiContextStore((s) => s.selectedReportIds);
@@ -184,16 +185,26 @@ export default function AnalysisPage() {
     return collectAncestors(activeTree, activeNodeId);
   }, [activeTree, activeNodeId]);
 
-  const historyMessages = useMemo(() => nodeChain.flatMap((n) => n.turns), [nodeChain]);
-  const chainCanvas = useMemo<AnalysisCanvasBlock[]>(() => {
+  /** 默认只展开最近几步，超长分支可手动展开全部，避免一屏几千行 */
+  const [showFullHistory, setShowFullHistory] = useState(false);
+  const visibleChain = useMemo(() => {
+    if (showFullHistory || nodeChain.length <= 4) return nodeChain;
+    return nodeChain.slice(-4);
+  }, [nodeChain, showFullHistory]);
+  const hiddenCount = nodeChain.length - visibleChain.length;
+
+  useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
+
+  /** 每个节点自己的画布块（同一次渲染多次产出同 id 时以最后一次为准） */
+  const canvasOfNode = useCallback((node: AnalysisTreeNode) => {
     const map = new Map<string, AnalysisCanvasBlock>();
-    for (const n of nodeChain) for (const b of n.canvas) map.set(b.id, b);
+    for (const b of node.canvas) map.set(b.id, b);
     return Array.from(map.values());
-  }, [nodeChain]);
+  }, []);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [historyMessages, liveText]);
+  }, [nodeChain, liveText]);
 
   const createTree = async () => {
     if (!pickerKeys.length) return;
@@ -729,17 +740,45 @@ export default function AnalysisPage() {
                   </Text>
                 </div>
               )}
-              {activeTree && historyMessages.map((m, i) => (
-                <div key={i} className={`ef-msg ${m.role}`}>
-                  <div className="ef-msg-role">{m.role === 'user' ? '你' : 'AI'}</div>
-                  <div className="ef-msg-body">
-                    {m.role === 'assistant' ? (
-                      <div className="ai-markdown"><ReactMarkdown>{m.content}</ReactMarkdown></div>
-                    ) : <Text>{m.content}</Text>}
-                  </div>
+              {activeTree && hiddenCount > 0 && (
+                <div className="ef-history-collapsed">
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    已折叠更早的 {hiddenCount} 个节点（避免历史过长）
+                  </Text>
+                  <Button size="small" type="link" onClick={() => setShowFullHistory(true)}>展开全部</Button>
                 </div>
-              ))}
-              {chainCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
+              )}
+              {activeTree && visibleChain.map((node) => {
+                const stepsBack = nodeChain.indexOf(node);
+                return (
+                  <div
+                    key={node.id}
+                    className="ef-history-node"
+                    onClick={() => treeStore.setActiveNode(node.id)}
+                  >
+                    <div className="ef-history-node-head">
+                      <Tag
+                        color={node.kind === 'merge' ? 'purple' : node.kind === 'root' ? 'blue' : 'default'}
+                        bordered={false}
+                      >
+                        {node.kind === 'merge' ? '合并' : node.kind === 'root' ? '起点' : `第 ${stepsBack} 步`}
+                      </Tag>
+                      <span className="ef-history-node-title" title={node.title}>{node.title}</span>
+                    </div>
+                    {node.turns.map((m, i) => (
+                      <div key={i} className={`ef-msg ${m.role}`}>
+                        <div className="ef-msg-role">{m.role === 'user' ? '你' : 'AI'}</div>
+                        <div className="ef-msg-body">
+                          {m.role === 'assistant' ? (
+                            <div className="ai-markdown"><ReactMarkdown>{m.content}</ReactMarkdown></div>
+                          ) : <Text>{m.content}</Text>}
+                        </div>
+                      </div>
+                    ))}
+                    {canvasOfNode(node).map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
+                  </div>
+                );
+              })}
               {streaming && (
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
