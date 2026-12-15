@@ -161,7 +161,14 @@ export default function AnalysisPage() {
 
   useEffect(() => {
     if (activeTree && !treeStore.activeNodeId) {
-      treeStore.setActiveNode(activeTree.nodes[activeTree.nodes.length - 1]?.id || null);
+      // 优先回到上次停留的节点，失效则落到分支末尾
+      let remembered: string | null = null;
+      try { remembered = window.localStorage.getItem(`blue_sky_active_node:${activeTree.id}`); } catch { /* 忽略 */ }
+      const target =
+        (remembered && activeTree.nodes.find((n) => n.id === remembered)?.id) ||
+        activeTree.nodes[activeTree.nodes.length - 1]?.id ||
+        null;
+      treeStore.setActiveNode(target);
     }
   }, [activeTree, treeStore]);
 

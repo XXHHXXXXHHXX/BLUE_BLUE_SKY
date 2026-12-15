@@ -52,7 +52,18 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       /* 忽略 */
     }
   },
-  setActiveNode: (nodeId) => set({ activeNodeId: nodeId }),
+  setActiveNode: (nodeId) => {
+    set({ activeNodeId: nodeId });
+    // 记住每棵树最后停留在哪个节点（刷新后回到原处）
+    const treeId = get().activeTreeId;
+    if (!treeId) return;
+    try {
+      if (nodeId) window.localStorage.setItem(`blue_sky_active_node:${treeId}`, nodeId);
+      else window.localStorage.removeItem(`blue_sky_active_node:${treeId}`);
+    } catch {
+      /* 忽略 */
+    }
+  },
 
   activeTree: () => get().trees.find((t) => t.id === get().activeTreeId),
   activeNode: () => {
