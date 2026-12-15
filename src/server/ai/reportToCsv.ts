@@ -92,18 +92,34 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
       columns: header ? header.split(',') : [],
     });
   }
-  // 额外写一份索引，方便 AI 一览所有报告
-  const index = {
-    generatedAt: new Date().toISOString(),
-    reports: out.map((r) => ({
+  // 索引与已有内容合并（往同一节点追加报告时不能冲掉前面报告的索引）
+  const indexPath = path.join(dir, 'reports-index.json');
+  type IndexEntry = { name: string; id: string; csv: string; json: string; rows: number; columns: string[] };
+  let previous: IndexEntry[] = [];
+  try {
+    if (fs.existsSync(indexPath)) {
+      const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { reports?: IndexEntry[] };
+      if (Array.isArray(parsed.reports)) previous = parsed.reports;
+    }
+  } catch {
+    previous = [];
+  }
+  const merged = new Map<string, IndexEntry>();
+  for (const e of previous) merged.set(e.csv, e);
+  for (const r of out) {
+    merged.set(r.csvFile, {
       name: r.reportName,
       id: r.reportId,
       csv: r.csvFile,
       json: r.jsonFile,
       rows: r.rows,
       columns: r.columns,
-    })),
+    });
+  }
+  const index = {
+    generatedAt: new Date().toISOString(),
+    reports: Array.from(merged.values()),
   };
-  fs.writeFileSync(path.join(dir, 'reports-index.json'), JSON.stringify(index, null, 2), 'utf-8');
+  fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), 'utf-8');
   return out;
 }
