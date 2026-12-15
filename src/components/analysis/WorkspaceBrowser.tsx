@@ -10,6 +10,7 @@ import { Button, Empty, Input, Popconfirm, Spin, Tag, Tooltip, Typography, messa
 import {
   ArrowUpOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   EditOutlined,
   FileAddOutlined,
   FileOutlined,
@@ -39,6 +40,12 @@ function humanSize(n?: number): string {
   if (n < 1024) return `${n}B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)}K`;
   return `${(n / 1024 / 1024).toFixed(1)}M`;
+}
+
+const BINARY_EXT = /\.(png|jpe?g|gif|webp|bmp|ico|pdf|zip|gz|tgz|7z|rar|xlsx?|docx?|pptx?|bin|exe|dll|so|woff2?|ttf|otf|mp4|mp3|wav)$/i;
+
+function isBinary(name: string): boolean {
+  return BINARY_EXT.test(name);
 }
 
 const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, refreshKey }) => {
@@ -74,6 +81,10 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
       setFile(null);
       setEditing(false);
       setDir(e.path);
+      return;
+    }
+    if (isBinary(e.name)) {
+      message.info('二进制文件不支持预览，可直接下载查看');
       return;
     }
     const res = await fetch(
@@ -221,6 +232,22 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
               </span>
               <span className="ef-workspace-name" onClick={() => openEntry(e)}>{e.name}</span>
               <span className="ef-workspace-size">{humanSize(e.size)}</span>
+              {e.type === 'file' && (
+                <Tooltip title="下载">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<DownloadOutlined />}
+                    onClick={() => {
+                      const url = `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}&download=1`;
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = e.name;
+                      a.click();
+                    }}
+                  />
+                </Tooltip>
+              )}
               {e.type === 'file' && (
                 <Popconfirm
                   title="删除这个文件？"

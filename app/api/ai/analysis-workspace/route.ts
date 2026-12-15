@@ -42,6 +42,16 @@ export async function GET(request: NextRequest) {
       if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
         return NextResponse.json({ success: false, message: '文件不存在' }, { status: 404 });
       }
+      // 原样下载（含二进制），只允许下载不预览
+      if (sp.get('download')) {
+        const buf = fs.readFileSync(abs);
+        return new Response(new Uint8Array(buf), {
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${encodeURIComponent(path.basename(abs))}"`,
+          },
+        });
+      }
       if (fs.statSync(abs).size > MAX_READ) {
         return NextResponse.json({ success: false, message: '文件过大' }, { status: 400 });
       }
