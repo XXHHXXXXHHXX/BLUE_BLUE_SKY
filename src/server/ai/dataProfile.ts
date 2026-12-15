@@ -11,6 +11,7 @@
  * 这是给 AI 用的「先思考」工具，输出结构化事实供它判断。
  */
 import fs from 'fs';
+import path from 'path';
 import { getWorkspaceRoot, resolveSafePath } from './fsTools';
 
 export interface ColumnProfile {
@@ -220,16 +221,28 @@ export function profileWorkspaceFile(relPath: string): DataProfile | { error: st
   return profileCsv(relPath, text);
 }
 
-/** 列出工作区所有 CSV，便于 AI 选择 */
+/** 列出工作区所有 CSV（递归子目录，最多 500 条），便于 AI 选择 */
 export function listWorkspaceCsv(): string[] {
   const root = getWorkspaceRoot();
-  try {
-    return fs
-      .readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.csv'))
-      .map((d) => d.name);
-  } catch {
-    return [];
-  }
+  const out: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 4 || out.length >= 500) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of entries) {
+      if (out.length >= 500) return;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) walk(full, depth + 1);
+      else if (d.name.toLowerCase().endsWith('.csv')) {
+        out.push(path.relative(root, full).replace(/\\/g, '/'));
+      }
+    }
+  };
+  walk(root, 0);
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
