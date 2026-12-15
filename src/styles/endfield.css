@@ -411,55 +411,6 @@ body.ef-skin .ef-brand-collapse:active {
   transform: scale(0.92);
 }
 
-/* 侧栏旋入/旋出左上角圆盘：以圆盘位置为轴心收放 */
-@media (prefers-reduced-motion: no-preference) {
-  body.ef-skin .ant-layout-sider.ef-sider-collapsing {
-    animation: ef-sider-wind-in 420ms var(--ef-snap) forwards;
-    transform-origin: 40px 40px;
-    pointer-events: none;
-  }
-  body.ef-skin .ant-layout-sider.ef-sider-expanding {
-    animation: ef-sider-wind-out 460ms var(--ef-snap) both;
-    transform-origin: 40px 40px;
-  }
-}
-@keyframes ef-sider-wind-in {
-  0% { opacity: 1; transform: rotate(0deg) scale(1); }
-  100% { opacity: 0; transform: rotate(-150deg) scale(0.08); }
-}
-@keyframes ef-sider-wind-out {
-  0% { opacity: 0; transform: rotate(-150deg) scale(0.08); }
-  100% { opacity: 1; transform: rotate(0deg) scale(1); }
-}
-
-/* 圆盘旋入/旋出 */
-@media (prefers-reduced-motion: no-preference) {
-  body.ef-skin .ef-halo-dial.ef-halo-entering {
-    animation: ef-halo-wind-in 420ms var(--ef-snap) both;
-  }
-  body.ef-skin .ef-halo-dial.ef-halo-leaving {
-    animation: ef-halo-wind-out 420ms var(--ef-ease) forwards;
-    pointer-events: none;
-  }
-}
-@keyframes ef-halo-wind-in {
-  0% { opacity: 0; transform: rotate(-150deg) scale(0.12); }
-  70% { opacity: 1; transform: rotate(6deg) scale(1.04); }
-  100% { opacity: 1; transform: rotate(0deg) scale(1); }
-}
-@keyframes ef-halo-wind-out {
-  0% { opacity: 1; transform: rotate(0deg) scale(1); }
-  100% { opacity: 0; transform: rotate(150deg) scale(0.12); }
-}
-@media (prefers-reduced-motion: reduce) {
-  body.ef-skin .ef-sider-collapsing,
-  body.ef-skin .ef-sider-expanding,
-  body.ef-skin .ef-halo-entering,
-  body.ef-skin .ef-halo-leaving {
-    animation: none !important;
-  }
-}
-
 /* 收起侧栏后的左上角轮盘 */
 body.ef-skin .ef-halo-dial {
   user-select: none;
