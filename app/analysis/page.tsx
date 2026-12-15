@@ -32,6 +32,7 @@ import {
   PlusOutlined,
   DeleteOutlined,
   BranchesOutlined,
+  DownloadOutlined,
   FolderOpenOutlined,
   MessageOutlined,
 } from '@ant-design/icons';
@@ -532,6 +533,65 @@ export default function AnalysisPage() {
     } else message.error(data.message || '重命名失败');
   };
 
+  /** 把整棵树导出成 Markdown（含每个节点的对话与图表数据），便于存档/分享 */
+  const exportTree = () => {
+    if (!activeTree) return;
+    const lines: string[] = [];
+    lines.push(`# ${activeTree.title}`, '');
+    lines.push(`- 报告数：${activeTree.reportIds.length}`);
+    lines.push(`- 节点数：${activeTree.nodes.length}`);
+    lines.push(`- 更新时间：${new Date(activeTree.updatedAt).toLocaleString()}`, '');
+
+    // 按拓扑序输出（根在前，子在后）
+    const ordered: AnalysisTreeNode[] = [];
+    const seen = new Set<string>();
+    const visit = (id: string) => {
+      if (seen.has(id)) return;
+      const n = activeTree.nodes.find((x) => x.id === id);
+      if (!n) return;
+      seen.add(id);
+      for (const p of n.parents) visit(p);
+      ordered.push(n);
+    };
+    for (const n of activeTree.nodes) if (n.parents.length === 0) visit(n.id);
+    for (const n of activeTree.nodes) visit(n.id);
+
+    ordered.forEach((n, idx) => {
+      const kind = n.kind === 'merge' ? '合并点' : n.kind === 'root' ? '起点' : '分析步骤';
+      lines.push('---', '', `## ${idx + 1}. ${n.title}（${kind}）`, '');
+      for (const t of n.turns) {
+        lines.push(`**${t.role === 'user' ? '用户' : 'AI'}：**`, '', t.content, '');
+      }
+      for (const b of n.canvas) {
+        if (b.type === 'metrics' && b.metrics?.length) {
+          lines.push(`### ${b.title || '关键指标'}`, '');
+          for (const m of b.metrics) lines.push(`- ${m.label}：${m.value}${m.unit || ''}`);
+          lines.push('');
+        } else if (b.type === 'table' && b.columns?.length && b.rows?.length) {
+          lines.push(`### ${b.title || '明细'}`, '');
+          lines.push(`| ${b.columns.map((c) => c.title).join(' | ')} |`);
+          lines.push(`| ${b.columns.map(() => '---').join(' | ')} |`);
+          for (const row of b.rows.slice(0, 200)) {
+            lines.push(`| ${b.columns.map((c) => String(row[c.key] ?? '')).join(' | ')} |`);
+          }
+          lines.push('');
+        } else if (b.type === 'chart') {
+          lines.push(`### ${b.title || '图表'}`, '', `（图表内容见分析页画布${b.description ? `：${b.description}` : ''}）`, '');
+        } else if (b.content) {
+          lines.push(`### ${b.title || '说明'}`, '', b.content, '');
+        }
+      }
+    });
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeTree.title || '分析树').replace(/[\\/:*?"<>|]/g, '_')}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const removeTree = (treeId: string) => {
     Modal.confirm({
       title: '删除这棵分析树？',
@@ -599,6 +659,11 @@ export default function AnalysisPage() {
         <div className="ef-analysis-tabs">
           <Button type={rightTab === 'chat' ? 'primary' : 'text'} icon={<MessageOutlined />} onClick={() => setRightTab('chat')}>对话</Button>
           <Button type={rightTab === 'workspace' ? 'primary' : 'text'} icon={<FolderOpenOutlined />} onClick={() => setRightTab('workspace')}>工作目录</Button>
+          {activeTree && (
+            <Tooltip title="把整棵树的对话、指标与表格导出为 Markdown">
+              <Button type="text" icon={<DownloadOutlined />} onClick={exportTree}>导出</Button>
+            </Tooltip>
+          )}
           {activeTree && (
             <div className="ef-branch-path" title="当前分支（从根到选中节点）">
               {nodeChain.map((n) => n.title).filter(Boolean).slice(-4).join(' › ')}
