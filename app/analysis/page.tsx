@@ -266,6 +266,10 @@ export default function AnalysisPage() {
       const chain = collectAncestors(tree, tipId);
       const baseMessages: Msg[] = [];
       for (const n of chain) for (const t of n.turns) baseMessages.push({ role: t.role, content: t.content });
+      // 起点节点只有一条 assistant 说明；对话历史必须以 user 开头才稳妥，这里补成起点背景
+      if (baseMessages.length > 0 && baseMessages[0].role === 'assistant') {
+        baseMessages[0] = { role: 'user', content: `【分析起点·已选报告与数据文件】\n${String(baseMessages[0].content)}` };
+      }
       baseMessages.push({ role: 'user', content: userText });
 
       const ancestorContext = chain
