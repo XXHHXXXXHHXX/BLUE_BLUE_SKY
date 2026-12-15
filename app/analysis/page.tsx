@@ -985,6 +985,11 @@ export default function AnalysisPage() {
                           <li key={a.approvalId}>
                             <Tag color="orange">{a.toolName || '未知工具'}</Tag>
                             <Text type="secondary" style={{ fontSize: 12 }}>{a.reason || '该操作会改变系统状态'}</Text>
+                            {a.input !== undefined && (
+                              <pre className="ef-approval-input">
+                                {JSON.stringify(a.input, null, 2).slice(0, 800)}
+                              </pre>
+                            )}
                           </li>
                         ))}
                       </ul>

@@ -2302,3 +2302,17 @@ body.ef-skin .ef-approval ul {
   flex-direction: column;
   gap: 6px;
 }
+body.ef-skin .ef-approval-input {
+  font-family: var(--ef-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  background: #fff;
+  border: 1px solid #ffe0b2;
+  border-radius: 4px;
+  padding: 8px;
+  margin: 4px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
