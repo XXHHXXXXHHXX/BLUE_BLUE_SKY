@@ -34,6 +34,8 @@ interface WorkspaceBrowserProps {
   nodeId: string;
   /** 每次对话结束后递增，触发刷新 */
   refreshKey: number;
+  /** 带着某份数据的上下文回到对话区提问 */
+  onAsk?: (text: string) => void;
 }
 
 function humanSize(n?: number): string {
@@ -49,7 +51,7 @@ function isBinary(name: string): boolean {
   return BINARY_EXT.test(name);
 }
 
-const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, refreshKey }) => {
+const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, refreshKey, onAsk }) => {
   const [dir, setDir] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -326,6 +328,17 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
                   </Button>
                 </Tooltip>
               )}
+              {e.type === 'file' && onAsk && (
+                <Tooltip title="用这份数据向 AI 提问">
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => onAsk(`请分析工作目录里的 ${e.path}，先剖析数据再画图。`)}
+                  >
+                    问AI
+                  </Button>
+                </Tooltip>
+              )}
               {e.type === 'file' && (
                 <Tooltip title="下载">
                   <Button
@@ -363,7 +376,19 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
         title={profile ? `数据剖析 · ${profile.file}` : '数据剖析'}
         open={Boolean(profile)}
         onCancel={() => setProfile(null)}
-        footer={null}
+        footer={
+          profile && onAsk ? (
+            <Button
+              type="primary"
+              onClick={() => {
+                onAsk(`请基于 ${profile.file} 做一次分析并画图：先剖析数据，再选合适的图展示结论。`);
+                setProfile(null);
+              }}
+            >
+              用这份数据提问
+            </Button>
+          ) : null
+        }
         width={820}
       >
         {profile && (
@@ -381,7 +406,7 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
               columns={[
                 { title: '列名', dataIndex: 'name', ellipsis: true },
                 { title: '类型', dataIndex: 'type', width: 90 },
-                { title: '缺失率', width: 90, render: (_: unknown, r: (typeof profile.profiles)[number]) => `${(r.missingRate * 100).toFixed(1)}%` },
+                { title: '缺失率', width: 90, render: (_: unknown, r: (typeof profile.profiles)[number]) => `${r.missingRate.toFixed(1)}%` },
                 { title: '唯一值', dataIndex: 'unique', width: 80 },
                 {
                   title: '统计 / 分布',

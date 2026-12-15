@@ -859,7 +859,12 @@ export default function AnalysisPage() {
         {rightTab === 'workspace' ? (
           activeTree && activeNodeId ? (
             <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
-              <WorkspaceBrowser treeId={activeTree.id} nodeId={activeNodeId} refreshKey={refreshKey} />
+              <WorkspaceBrowser
+                treeId={activeTree.id}
+                nodeId={activeNodeId}
+                refreshKey={refreshKey}
+                onAsk={(text) => { setInput(text); setRightTab('chat'); }}
+              />
             </div>
           ) : <Empty description="请选择分析树与节点" style={{ marginTop: 80 }} />
         ) : (
