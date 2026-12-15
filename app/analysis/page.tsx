@@ -515,6 +515,20 @@ export default function AnalysisPage() {
     } else message.error(data.message || '删除失败');
   };
 
+  const doRename = async (nodeId: string, title: string) => {
+    if (!activeTree) return;
+    const res = await fetch('/api/ai/analysis-trees/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+      body: JSON.stringify({ op: 'rename', treeId: activeTree.id, fromNodeId: nodeId, title }),
+    });
+    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string };
+    if (data.success && data.trees) {
+      useAnalysisTreeStore.setState({ trees: data.trees });
+      message.success('已重命名');
+    } else message.error(data.message || '重命名失败');
+  };
+
   const removeTree = (treeId: string) => {
     Modal.confirm({
       title: '删除这棵分析树？',
@@ -572,6 +586,7 @@ export default function AnalysisPage() {
             onFork={doFork}
             onMerge={doMerge}
             onDeleteBranch={doDeleteBranch}
+            onRename={doRename}
           />
         )}
       </div>

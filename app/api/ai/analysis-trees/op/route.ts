@@ -3,6 +3,7 @@
  * POST { op:'fork', treeId, fromNodeId }        → 新建分支节点，复制源节点工作目录
  * POST { op:'merge', treeId, nodeIds }          → 新建合并节点，融合多个节点工作目录
  * POST { op:'deleteBranch', treeId, fromNodeId } → 删除节点及其全部后代，清理工作目录
+ * POST { op:'rename', treeId, fromNodeId, title } → 重命名节点
  *
  * 返回更新后的整棵树（已持久化）。
  */
@@ -42,7 +43,7 @@ export async function POST(request: NextRequest) {
   if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
   try {
     const body = (await request.json()) as {
-      op: 'fork' | 'merge' | 'deleteBranch';
+      op: 'fork' | 'merge' | 'deleteBranch' | 'rename';
       treeId: string;
       fromNodeId?: string;
       nodeIds?: string[];
@@ -51,6 +52,19 @@ export async function POST(request: NextRequest) {
     const trees = loadTrees(clientId);
     const tree = trees.find((t) => t.id === body.treeId);
     if (!tree) return NextResponse.json({ success: false, message: '分析树不存在' }, { status: 404 });
+
+    if (body.op === 'rename') {
+      const node = tree.nodes.find((n) => n.id === body.fromNodeId);
+      const title = (body.title || '').trim();
+      if (!node) return NextResponse.json({ success: false, message: '节点不存在' }, { status: 404 });
+      if (!title) return NextResponse.json({ success: false, message: '标题不能为空' }, { status: 400 });
+      const next: AnalysisTree = {
+        ...tree,
+        nodes: tree.nodes.map((n) => (n.id === node.id ? { ...n, title: title.slice(0, 40) } : n)),
+        updatedAt: Date.now(),
+      };
+      return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next) });
+    }
 
     if (body.op === 'deleteBranch') {
       const start = tree.nodes.find((n) => n.id === body.fromNodeId);

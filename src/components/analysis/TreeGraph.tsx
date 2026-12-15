@@ -11,8 +11,8 @@
  * 不引入额外图库，纯 SVG，随容器滚动。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
-import { BranchesOutlined, MergeCellsOutlined, PlusOutlined, ScissorOutlined } from '@ant-design/icons';
+import { Button, Input, Modal, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
+import { BranchesOutlined, EditOutlined, MergeCellsOutlined, PlusOutlined, ScissorOutlined } from '@ant-design/icons';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 const { Text } = Typography;
@@ -85,13 +85,17 @@ interface TreeGraphProps {
   onMerge: (nodeIds: string[]) => void;
   /** 删除某节点的整条分支（该节点及其后代） */
   onDeleteBranch?: (nodeId: string) => void;
+  /** 重命名节点（节点标题会出现在分支路径与树图里） */
+  onRename?: (nodeId: string, title: string) => void;
 }
 
-const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onFork, onMerge, onDeleteBranch }) => {
+const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onFork, onMerge, onDeleteBranch, onRename }) => {
   const { nodes, width, height } = useMemo(() => layout(tree), [tree]);
   const posById = useMemo(() => new Map(nodes.map((p) => [p.node.id, p])), [nodes]);
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeSel, setMergeSel] = useState<string[]>([]);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameText, setRenameText] = useState('');
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   // 选中节点变化时把它滚到可见区
@@ -140,6 +144,18 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                 Merge
               </Button>
             </Tooltip>
+            {onRename && (
+              <Tooltip title="给当前节点改个名字">
+                <Button
+                  size="small"
+                  icon={<EditOutlined />}
+                  disabled={!activeNode}
+                  onClick={() => { setRenameText(activeNode?.title || ''); setRenameOpen(true); }}
+                >
+                  改名
+                </Button>
+              </Tooltip>
+            )}
             {onDeleteBranch && (
               <Popconfirm
                 title="删除这条分支？"
@@ -235,6 +251,27 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
           })}
         </svg>
       </div>
+
+      <Modal
+        title="重命名节点"
+        open={renameOpen}
+        onCancel={() => setRenameOpen(false)}
+        okText="保存"
+        cancelText="取消"
+        okButtonProps={{ disabled: !renameText.trim() }}
+        onOk={() => {
+          if (activeNodeId && renameText.trim()) onRename?.(activeNodeId, renameText.trim());
+          setRenameOpen(false);
+        }}
+      >
+        <Input
+          value={renameText}
+          maxLength={40}
+          showCount
+          onChange={(e) => setRenameText(e.target.value)}
+          onPressEnter={() => { if (activeNodeId && renameText.trim()) { onRename?.(activeNodeId, renameText.trim()); setRenameOpen(false); } }}
+        />
+      </Modal>
 
       {activeNode && !mergeMode && (
         <div className="ef-tree-active-hint">
