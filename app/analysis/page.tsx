@@ -295,7 +295,16 @@ export default function AnalysisPage() {
       try {
         await streamRound(ctx, baseMessages);
       } catch (e) {
-        if ((e as Error).name !== 'AbortError') message.error((e as Error).message || '分析失败');
+        if ((e as Error).name === 'AbortError') {
+          // 用户中途停止：已产出的文字/图表作为节点保留，别让半截分析白跑
+          if (ctx.text.trim() || ctx.accCanvas.length > 0) {
+            ctx.text = `${ctx.text}\n\n_（已手动停止，以下为已生成的部分结果）_`;
+            commitTurn(ctx);
+            message.info('已停止，已保留当前产出');
+          }
+        } else {
+          message.error((e as Error).message || '分析失败');
+        }
       } finally {
         setStreaming(false);
         setLiveText('');
