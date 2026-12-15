@@ -61,6 +61,7 @@ interface StreamEvent {
     input?: unknown;
     reason?: string;
   };
+  finishReason?: string;
   error?: string;
 }
 
@@ -291,6 +292,7 @@ export default function AnalysisPage() {
       const roundCalls: ToolCallLite[] = [];
       const roundApprovals: ApprovalLite[] = [];
       let roundText = '';
+      let finishReason = '';
 
       const res = await fetch('/api/ai/analyze', {
         method: 'POST',
@@ -345,6 +347,8 @@ export default function AnalysisPage() {
           } else if (ev.type === 'tool-approval-request' && ev.approval) {
             roundApprovals.push(ev.approval);
             ctx.approvals.push(ev.approval);
+          } else if (ev.type === 'step-finish') {
+            finishReason = ev.finishReason || '';
           } else if (ev.type === 'done') {
             done = true;
           } else if (ev.type === 'error' && ev.error) {
@@ -370,9 +374,8 @@ export default function AnalysisPage() {
         return;
       }
 
-      // 有前端执行的工具调用尚未回传结果 → 续跑
-      const pendingResults = roundCalls.filter((c) => !ctx.results.has(c.toolCallId));
-      if (pendingResults.length > 0 && depth < 4) {
+      // 模型因等待前端工具结果而停下（finishReason=tool-calls）→ 回传结果续跑
+      if (finishReason === 'tool-calls' && roundCalls.length > 0 && depth < 4) {
         const followUp: Msg[] = [
           ...messages,
           {
