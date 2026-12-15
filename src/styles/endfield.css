@@ -2213,6 +2213,10 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 工作目录：数据剖析弹窗 */
+body.ef-skin .ef-profile-summary { display: flex; gap: 6px; margin-bottom: 8px; }
+body.ef-skin .ef-profile-section { margin-top: 12px; font-size: 12px; color: var(--ef-ink-2); }
+body.ef-skin .ef-profile-section ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.8; }
 /* 分析页：消息复制按钮（悬停显现，不打扰阅读） */
 body.ef-skin .ef-msg-actions {
   display: flex;

@@ -6,7 +6,7 @@
  * 让用户直观看到「AI 现在的工作目录」以及 AI 往里面写了什么。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Empty, Input, Popconfirm, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Empty, Input, Modal, Popconfirm, Spin, Table, Tag, Tooltip, Typography, message } from 'antd';
 import {
   ArrowUpOutlined,
   DeleteOutlined,
@@ -61,6 +61,29 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   const [newName, setNewName] = useState<string | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [profiling, setProfiling] = useState(false);
+  const [profile, setProfile] = useState<{
+    file: string;
+    rows: number;
+    columns: number;
+    profiles: Array<{
+      name: string;
+      type: string;
+      nonNull: number;
+      missingRate: number;
+      unique: number;
+      min?: number;
+      max?: number;
+      mean?: number;
+      median?: number;
+      std?: number;
+      skew?: number;
+      topValues?: Array<{ value: string; count: number }>;
+    }>;
+    correlations?: Array<{ a: string; b: string; r: number }>;
+    suggestions: string[];
+    warnings: string[];
+  } | null>(null);
 
   const load = useCallback(async () => {
     if (!treeId || !nodeId) return;
@@ -149,6 +172,21 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
     const data = (await res.json()) as { success?: boolean; message?: string };
     if (data.success) { setTick((t) => t + 1); message.success('已删除'); }
     else message.error(data.message || '删除失败');
+  };
+
+  /** 查看 AI 眼中的数据形状（与 profileData 同一套逻辑） */
+  const openProfile = async (rel: string) => {
+    setProfiling(true);
+    try {
+      const res = await fetch(
+        `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&profile=${encodeURIComponent(rel)}`,
+      );
+      const data = (await res.json()) as { success?: boolean; profile?: typeof profile; message?: string };
+      if (data.success && data.profile) setProfile(data.profile);
+      else message.error(data.message || '剖析失败');
+    } finally {
+      setProfiling(false);
+    }
   };
 
   const uploadFiles = async (files: FileList | null) => {
@@ -276,6 +314,18 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
               </span>
               <span className="ef-workspace-name" onClick={() => openEntry(e)}>{e.name}</span>
               <span className="ef-workspace-size">{humanSize(e.size)}</span>
+              {e.type === 'file' && /\.csv$/i.test(e.name) && (
+                <Tooltip title="查看 AI 眼中的数据形状">
+                  <Button
+                    size="small"
+                    type="text"
+                    loading={profiling}
+                    onClick={() => void openProfile(e.path)}
+                  >
+                    剖析
+                  </Button>
+                </Tooltip>
+              )}
               {e.type === 'file' && (
                 <Tooltip title="下载">
                   <Button
@@ -308,6 +358,70 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
           ))}
         </ul>
       )}
+
+      <Modal
+        title={profile ? `数据剖析 · ${profile.file}` : '数据剖析'}
+        open={Boolean(profile)}
+        onCancel={() => setProfile(null)}
+        footer={null}
+        width={820}
+      >
+        {profile && (
+          <div className="ef-profile">
+            <div className="ef-profile-summary">
+              <Tag color="blue">{profile.rows} 行</Tag>
+              <Tag color="blue">{profile.columns} 列</Tag>
+            </div>
+            <Table
+              size="small"
+              rowKey="name"
+              pagination={false}
+              scroll={{ x: 'max-content', y: 320 }}
+              dataSource={profile.profiles}
+              columns={[
+                { title: '列名', dataIndex: 'name', ellipsis: true },
+                { title: '类型', dataIndex: 'type', width: 90 },
+                { title: '缺失率', width: 90, render: (_: unknown, r: (typeof profile.profiles)[number]) => `${(r.missingRate * 100).toFixed(1)}%` },
+                { title: '唯一值', dataIndex: 'unique', width: 80 },
+                {
+                  title: '统计 / 分布',
+                  render: (_: unknown, r: (typeof profile.profiles)[number]) => {
+                    if (r.type === 'number') {
+                      return `min ${r.min?.toFixed(3)}｜median ${r.median?.toFixed(3)}｜mean ${r.mean?.toFixed(3)}｜max ${r.max?.toFixed(3)}｜skew ${r.skew?.toFixed(2)}`;
+                    }
+                    if (r.topValues?.length) {
+                      return r.topValues.slice(0, 4).map((v) => `${v.value}×${v.count}`).join('，');
+                    }
+                    return '-';
+                  },
+                },
+              ]}
+            />
+            {profile.correlations && profile.correlations.length > 0 && (
+              <div className="ef-profile-section">
+                <Text strong>相关关系</Text>
+                <ul>
+                  {profile.correlations.slice(0, 8).map((c, i) => (
+                    <li key={i}>{c.a} ↔ {c.b}：r = {c.r.toFixed(3)}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {profile.warnings.length > 0 && (
+              <div className="ef-profile-section">
+                <Text strong>画图注意</Text>
+                <ul>{profile.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
+              </div>
+            )}
+            {profile.suggestions.length > 0 && (
+              <div className="ef-profile-section">
+                <Text strong>选图建议</Text>
+                <ul>{profile.suggestions.map((s, i) => <li key={i}>{s}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

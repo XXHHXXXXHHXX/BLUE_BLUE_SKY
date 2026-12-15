@@ -15,6 +15,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { nodeWorkspaceDir } from '../../../../src/server/storage/analysisTreeStore';
+import { profileCsv } from '../../../../src/server/ai/dataProfile';
 
 const MAX_READ = 512 * 1024;
 
@@ -36,6 +37,20 @@ export async function GET(request: NextRequest) {
   const root = nodeWorkspaceDir(treeId, nodeId);
 
   try {
+    // CSV 快速剖析：和 AI 的 profileData 用同一份逻辑，让用户看到 AI 眼中的数据形状
+    const profileRel = sp.get('profile');
+    if (profileRel) {
+      const abs = safeJoin(root, profileRel);
+      if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
+      if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+        return NextResponse.json({ success: false, message: '文件不存在' }, { status: 404 });
+      }
+      if (fs.statSync(abs).size > 8 * 1024 * 1024) {
+        return NextResponse.json({ success: false, message: '文件过大（>8MB）' }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, profile: profileCsv(profileRel, fs.readFileSync(abs, 'utf-8')) });
+    }
+
     const fileRel = sp.get('file');
     if (fileRel) {
       const abs = safeJoin(root, fileRel);
