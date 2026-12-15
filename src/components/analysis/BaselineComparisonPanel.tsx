@@ -16,7 +16,6 @@ import {
   Empty,
   Table,
   Tooltip,
-  Descriptions,
   Badge,
   InputNumber,
   Switch,
@@ -408,7 +407,7 @@ const BaselineComparisonPanel: React.FC = () => {
     if (!results.length) return null;
 
     const series: any[] = [];
-    results.forEach((r, idx) => {
+    results.forEach((r) => {
       if (r.matchedData.length === 0) return;
       series.push({
         name: r.paramName,

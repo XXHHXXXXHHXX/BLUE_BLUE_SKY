@@ -18,7 +18,6 @@ import {
   unregisterJobRunner,
   isJobRunnerActive,
   forceSaveJobs,
-  type JobConfig,
   type JobResult,
   type OptimizationJobConfig,
 } from './jobStore';

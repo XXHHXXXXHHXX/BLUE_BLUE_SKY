@@ -33,13 +33,7 @@ import {
   ThunderboltOutlined,
   DashboardOutlined,
 } from '@ant-design/icons';
-import {
-  useOptimizeStore,
-  algorithmOptions,
-  type VariableRange,
-  type ObjectiveConfig,
-  type Constraint,
-} from '../../stores/optimizeStore';
+import { useOptimizeStore, algorithmOptions } from '../../stores/optimizeStore';
 
 const { Panel } = Collapse;
 const { Text } = Typography;

@@ -246,7 +246,7 @@ const TestReportManager: React.FC<TestReportManagerProps> = ({ visible, onClose 
   // 当前页报告（服务端已按目录/关键字/分页过滤）
   const displayedReports = reports;
 
-  const folderTree = useMemo(() => getFolderTree(), [getFolderTree, folders]);
+  const folderTree = useMemo(() => getFolderTree(), [getFolderTree]);
 
   // 每个目录下的报告数量（含子目录）：由服务端返回，无需拉取全量报告
   const folderReportCounts = folderCounts;

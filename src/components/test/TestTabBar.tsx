@@ -2,7 +2,7 @@
 
 import React, { useState, useRef } from 'react';
 import { Tabs, Tag, Space, Input, Tooltip } from 'antd';
-import { DesktopOutlined, EditOutlined } from '@ant-design/icons';
+import { DesktopOutlined } from '@ant-design/icons';
 import { useTestStore } from '../../stores/testStore';
 
 const TestTabBar: React.FC = () => {

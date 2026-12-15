@@ -22,7 +22,6 @@ import {
 import {
   BarChartOutlined,
   LineChartOutlined,
-  PieChartOutlined,
   BulbOutlined,
   ExperimentOutlined,
   CheckCircleOutlined,
@@ -30,7 +29,7 @@ import {
   InfoCircleOutlined,
 } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
-import { useTestReportStore, type TestReport } from '../../stores/testReportStore';
+import { useTestReportStore } from '../../stores/testReportStore';
 import { collectScoreNames } from '../../utils/scoreParsing';
 import BaselineComparisonPanel from './BaselineComparisonPanel';
 import MultiXYChartPanel from './MultiXYChartPanel';

@@ -49,7 +49,6 @@ import {
   LineChartOutlined,
   InfoCircleOutlined,
   PlusOutlined,
-  DeleteOutlined,
   ArrowUpOutlined,
   ArrowDownOutlined,
   MinusCircleOutlined,
@@ -487,7 +486,7 @@ const BayesOptimizePanel: React.FC = () => {
   }, [demoRunning]);
 
   // ===== 统一视图数据 =====
-  const realResults = activeJob?.results ?? [];
+  const realResults = useMemo(() => activeJob?.results ?? [], [activeJob]);
   const realSamples = useMemo(
     () => realResults.filter((r) => r.status === 'success').map((r) => ({
       iteration: r.iteration,

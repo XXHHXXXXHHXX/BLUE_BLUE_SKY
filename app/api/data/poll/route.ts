@@ -1,8 +1,8 @@
 /** 数据轮询 API - 支持按拓扑ID查询和字段映射 */
 import { NextRequest, NextResponse } from 'next/server';
-import { topologyStore, updateNodeData } from '../../lib/store';
+import { topologyStore } from '../../lib/store';
 import type { SensorData } from '../../bmc/sensors/route';
-import type { TopologyNode, FieldMapping, BMCConfig } from '../../../../src/types/topology';
+import type { TopologyNode, BMCConfig } from '../../../../src/types/topology';
 import { FIXED_FIELD_DEFS } from '../../../../src/types/topology';
 import type { CPUData, MemoryData, DiskData, FanData, IOData, CardData, SensorData as SensorNodeData, MgmtBoardData, SourceData } from '../../../../src/types/power';
 import { CPU_POWER_DOMAIN_FIELD_DEFS, buildCPUPowerDomains } from '../../../../src/types/power';

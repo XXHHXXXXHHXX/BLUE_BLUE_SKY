@@ -1,7 +1,6 @@
 /** BMC API接口层 - 支持 Mock 数据和后端 Sensor 数据获取 */
 import type { BMCResponse } from '../types/bmc';
-import type { TopologyNode, TopologyEdge, BMCConfig, FieldMapping } from '../types/topology';
-import { FIXED_FIELD_DEFS } from '../types/topology';
+import type { TopologyNode, TopologyEdge, BMCConfig } from '../types/topology';
 import type { CPUData, MemoryData, DiskData, FanData, IOData, CardData, MgmtBoardData, SourceData } from '../types/power';
 import { CPU_POWER_DOMAIN_FIELD_DEFS, buildCPUPowerDomains } from '../types/power';
 import type { SensorData as BMCSensorData } from '../../app/api/bmc/sensors/route';

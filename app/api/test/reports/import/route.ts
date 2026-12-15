@@ -14,8 +14,6 @@ import {
   saveFolders,
 } from '../../../../../src/server/storage/reportStore';
 
-const DATA_DIR = path.join(process.cwd(), '.data');
-
 interface DataPoint {
   timestamp: string;
   value: number;
@@ -51,38 +49,6 @@ interface ScanInfo {
   hasMetadata: boolean;
   metadata?: Record<string, unknown>;
 }
-
-function ensureDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-
-/** 保存前剔除所有原始采样点，防止旧报告撑爆 JSON */
-function stripReportDataPointsForSave(report: any) {
-  const stripMr = (mr?: any) =>
-    mr && typeof mr === 'object'
-      ? { ...mr, dataPoints: [], dataPointsCount: mr.dataPointsCount ?? mr.dataPoints?.length ?? 0 }
-      : mr;
-  const stripMrs = (mrs?: any) => {
-    if (!mrs || typeof mrs !== 'object') return mrs;
-    const result: any = {};
-    for (const [key, mr] of Object.entries(mrs)) {
-      result[key] = stripMr(mr);
-    }
-    return result;
-  };
-  return {
-    ...report,
-    monitorResults: stripMrs(report.monitorResults),
-    results: Array.isArray(report.results)
-      ? report.results.map((r: any) => ({ ...r, monitorResults: stripMrs(r.monitorResults) }))
-      : report.results,
-  };
-}
-
-
 
 function ensureDefaultFolder() {
   const folders = loadFolders();

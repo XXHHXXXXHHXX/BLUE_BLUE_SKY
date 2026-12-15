@@ -214,7 +214,7 @@ export async function GET(request: NextRequest) {
 function safeStringify(value: any, fallback = '[too large to stringify]'): string {
   try {
     return JSON.stringify(value);
-  } catch (err) {
+  } catch {
     return fallback;
   }
 }

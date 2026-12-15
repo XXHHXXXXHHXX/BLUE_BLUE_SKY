@@ -23,9 +23,9 @@ const ViewNode: React.FC<NodeProps> = (props) => {
   // 设计模式（_mode === 'design'）只做静态展示；监控模式渲染查看交互
   const isDesignMode = (props.data as Record<string, unknown>)?._mode === 'design';
 
-  const viewConfig = data.viewConfig || { purpose: '', command: '', params: [] };
+  const viewConfig = useMemo(() => data.viewConfig || { purpose: '', command: '', params: [] }, [data.viewConfig]);
   const command = (viewConfig.command || '').trim();
-  const params = viewConfig.params || [];
+  const params = useMemo(() => viewConfig.params || [], [viewConfig]);
 
   // 响应式订阅 BMC 会话（订阅稳定引用，避免每次渲染返回新对象导致循环渲染）
   const sessions = useBMCSessionStore((s) => s.sessions);

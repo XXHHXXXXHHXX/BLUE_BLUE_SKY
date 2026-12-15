@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Card, Statistic, Row, Col, Progress, Tag, Space } from 'antd';
+import { Card, Statistic, Row, Col, Progress, Tag } from 'antd';
 import {
   SyncOutlined,
   ThunderboltOutlined,

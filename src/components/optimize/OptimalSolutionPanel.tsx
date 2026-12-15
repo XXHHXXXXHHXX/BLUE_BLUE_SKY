@@ -8,7 +8,6 @@ import {
   DashboardOutlined,
   FireOutlined,
   CheckCircleOutlined,
-  DownloadOutlined,
   CopyOutlined,
   BulbOutlined,
 } from '@ant-design/icons';

@@ -19,7 +19,6 @@ import path from 'path';
 import { NodeSSH } from 'node-ssh';
 import type { ClientChannel } from 'ssh2';
 import {
-  DEFAULT_SERIAL_PROMPT,
   DEFAULT_SERIAL_UART_REGISTER,
   SERIAL_SOL_ACTIVATE,
   SERIAL_SOL_DEACTIVATE,

@@ -92,10 +92,8 @@ const ACNode: React.FC<NodeProps> = (props) => {
   };
 
   // 处理 null 值
-  const inputVoltage = s?.inputVoltage ?? null;
   const outputVoltage = s?.outputVoltage ?? null;
   const current = s?.current ?? null;
-  const inputPower = s?.inputPower ?? null;
   const outputPower = s?.outputPower ?? null;
   const efficiency = s?.efficiency ?? null;
 

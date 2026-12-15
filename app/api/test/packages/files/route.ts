@@ -13,14 +13,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import JSZip from 'jszip';
-import { getPackageDir, getPackageFilePath, loadIndex, ensureDirs } from '../../lib/packageStore';
+import { getPackageFilePath, loadIndex, ensureDirs } from '../../lib/packageStore';
 
 const PACKAGES_INDEX_FILE = path.join(process.cwd(), '.data', 'test-packages.json');
 
 /** 单个文件大小上限（写入） */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-/** 整个包解压后总大小上限 */
-const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
 /** 内置演示包不可编辑（内容由代码动态生成） */
 const BUILTIN_IDS = new Set(['demo-power-test', 'demo-multi-score']);

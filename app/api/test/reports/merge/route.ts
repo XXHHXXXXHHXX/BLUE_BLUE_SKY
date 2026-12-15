@@ -12,8 +12,6 @@ import {
   putReport,
 } from '../../../../../src/server/storage/reportStore';
 
-const DATA_DIR = path.join(process.cwd(), '.data');
-
 interface MonitorResult {
   commandId: string;
   commandName: string;

@@ -128,7 +128,7 @@ const TestPackageLibrary: React.FC<TestPackageLibraryProps> = ({
       uploadForm.resetFields();
       setFileList([]);
       setShowUploadForm(false);
-    } catch (error) {
+    } catch {
       message.error('上传失败');
     } finally {
       setIsUploading(false);

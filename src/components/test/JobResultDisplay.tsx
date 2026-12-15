@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useMemo } from 'react';
-import { Space, Tabs, Table, Tooltip, Button, Modal, Tag, Divider, Spin, Empty, InputNumber, Popover, Row, Col, message, Collapse } from 'antd';
+import { Space, Tabs, Table, Tooltip, Button, Modal, Tag, Divider, Spin, Empty, InputNumber, Popover, message, Collapse } from 'antd';
 import { DesktopOutlined, LineChartOutlined, FileTextOutlined } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import { bindYAxisWheelZoom } from '../../utils/chartWheelZoom';
@@ -194,7 +194,7 @@ export default function JobResultDisplay({ results, config, jobId, stageId, onAv
     return Object.values(groups)
       .filter((g) => g.colIds.length > 0)
       .sort((a, b) => a.originalId.localeCompare(b.originalId));
-  }, [allMonitorCommandIds, config.monitorCommands]);
+  }, [allMonitorCommandIds, config.monitorCommands, results]);
 
   // 性能分数趋势图（支持多命名分数：每个分数名一条曲线）
   const scoreChartOption = useMemo(() => {

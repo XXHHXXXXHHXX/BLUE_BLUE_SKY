@@ -11,7 +11,6 @@ import {
   ReloadOutlined,
   DownloadOutlined,
   UploadOutlined,
-  SaveOutlined,
   HistoryOutlined,
   CopyOutlined,
   SnippetsOutlined,

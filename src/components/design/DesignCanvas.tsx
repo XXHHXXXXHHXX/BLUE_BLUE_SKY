@@ -53,7 +53,6 @@ const DesignCanvasInner: React.FC = () => {
     updateNodes,
     updateEdges,
     hasUnsavedChanges,
-    saveToBackend,
     discardChanges,
     reverseEdge,
     toggleEdgeLossEnabled,

@@ -22,7 +22,7 @@ interface MultiObjectiveResultViewProps {
 const MultiObjectiveResultView: React.FC<MultiObjectiveResultViewProps> = ({ job }) => {
   const opt = job.config.optimization;
   const multi = opt?.multi;
-  const terms = multi?.terms ?? [];
+  const terms = useMemo(() => multi?.terms ?? [], [multi]);
   const maxIterations = multi?.maxIterations ?? job.progress.totalIterations;
 
   const samples = useMemo(

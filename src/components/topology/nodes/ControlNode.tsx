@@ -65,7 +65,7 @@ const ControlNode: React.FC<NodeProps> = (props) => {
   // 设计模式（_mode === 'design'）只做静态展示；监控模式渲染交互控件
   const isDesignMode = (props.data as Record<string, unknown>)?._mode === 'design';
 
-  const controlConfig = data.controlConfig || {
+  const controlConfig = useMemo(() => data.controlConfig || {
     purpose: '',
     controlShell: '',
     mode: 'range' as const,
@@ -76,7 +76,7 @@ const ControlNode: React.FC<NodeProps> = (props) => {
     options: [],
     params: [],
     buttons: [],
-  };
+  }, [data.controlConfig]);
 
   const command = controlConfig.controlShell?.trim();
   const mode = controlConfig.mode;
@@ -96,8 +96,8 @@ const ControlNode: React.FC<NodeProps> = (props) => {
 
   // 自定义参数模式：用户填写的参数值（key 为参数名）
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
-  const params = controlConfig.params || [];
-  const buttons = controlConfig.buttons || [];
+  const params = useMemo(() => controlConfig.params || [], [controlConfig]);
+  const buttons = useMemo(() => controlConfig.buttons || [], [controlConfig]);
 
   /** 某个命令模板实际需要的参数：只包含命令里出现、且有对应输入框的参数。
    *  这样专属命令按钮只校验自己命令用到的参数，不会被全局命令的参数拖住 */

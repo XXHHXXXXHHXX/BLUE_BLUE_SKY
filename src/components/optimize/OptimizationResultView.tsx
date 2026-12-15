@@ -28,7 +28,7 @@ interface OptimizationResultViewProps {
 
 const OptimizationResultView: React.FC<OptimizationResultViewProps> = ({ job }) => {
   const opt = job.config.optimization;
-  const params = opt?.params ?? [];
+  const params = useMemo(() => opt?.params ?? [], [opt]);
   const maxIterations = opt?.bayes.maxIterations ?? job.progress.totalIterations;
 
   const samples = useMemo(

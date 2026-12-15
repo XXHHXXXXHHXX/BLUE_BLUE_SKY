@@ -13,13 +13,7 @@ import OptimalSolutionPanel from './OptimalSolutionPanel';
 import TaskHistoryPanel from './TaskHistoryPanel';
 
 const OptimizeDashboard: React.FC = () => {
-  const {
-    isRunning,
-    currentTaskId,
-    addConvergencePoint,
-    updateTask,
-    setParetoFront,
-  } = useOptimizeStore();
+  const { isRunning, currentTaskId } = useOptimizeStore();
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 

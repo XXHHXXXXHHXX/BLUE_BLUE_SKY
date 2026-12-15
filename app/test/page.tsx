@@ -26,7 +26,7 @@ export default function TestPage() {
     if (tabs.length === 0) {
       addTab();
     }
-  }, []);
+  }, [addTab, tabs.length]);
 
   if (tabs.length === 0) {
     return (

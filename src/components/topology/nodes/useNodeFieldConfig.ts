@@ -11,8 +11,8 @@ import type { ApiConfig } from '../../../types/topology';
 export function useNodeFieldConfig(data: Record<string, unknown>) {
   const nodeType = data.nodeType as string | undefined;
   const apiConfig = data.apiConfig as ApiConfig | undefined;
-  const fieldMappings = apiConfig?.fieldMappings || [];
-  const customFieldDefs = apiConfig?.customFieldDefs || [];
+  const fieldMappings = useMemo(() => apiConfig?.fieldMappings || [], [apiConfig]);
+  const customFieldDefs = useMemo(() => apiConfig?.customFieldDefs || [], [apiConfig]);
 
   // 合并固定字段定义和自定义字段定义
   const allFieldDefs = useMemo(() => {

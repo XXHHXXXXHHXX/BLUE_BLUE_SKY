@@ -12,7 +12,7 @@
  * （BayesOptimizePanel）。旧任务无 diagnostics 字段时优雅降级为空态。
  */
 import React, { useMemo } from 'react';
-import { Card, Row, Col, Empty, Typography, Space } from 'antd';
+import { Card, Row, Col, Empty, Typography } from 'antd';
 import { DashboardOutlined, DotChartOutlined, AimOutlined } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
 import type { JobResult } from '../../stores/testJobStore';

@@ -32,7 +32,7 @@ const FanNode: React.FC<NodeProps> = (props) => {
 
   const fanData = data.fanData;
   const displayMetrics = (props.data as Record<string, unknown>)?.displayMetrics as Record<string, number | null> | undefined;
-  const { hasField, getFieldLabel, orderedFixedFieldKeys, getFieldUnit } = useNodeFieldConfig(props.data as Record<string, unknown>);
+  const { getFieldLabel, orderedFixedFieldKeys, getFieldUnit } = useNodeFieldConfig(props.data as Record<string, unknown>);
   const fmt = (value: number | string | null | undefined, fieldKey: string) =>
     formatValueWithUnit(value, fieldKey, getFieldUnit(fieldKey));
 

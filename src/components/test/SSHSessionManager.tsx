@@ -24,7 +24,7 @@ import {
   GlobalOutlined,
   LinkOutlined,
 } from '@ant-design/icons';
-import { useSSHSessionStore } from '../../stores/sshSessionStore';
+import { useSSHSessionStore, type SSHSession } from '../../stores/sshSessionStore';
 import useMaximizableModal from '../../hooks/useMaximizableModal';
 
 interface SSHSessionManagerProps {
@@ -39,7 +39,6 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
   onSelectSession,
 }) => {
   const {
-    sessions,
     addSession,
     removeSession,
     updateSession,
@@ -83,7 +82,7 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
     setIsFormVisible(false);
   };
 
-  const handleEdit = (record: typeof sessions[0]) => {
+  const handleEdit = (record: SSHSession) => {
     setEditingId(record.id);
     form.setFieldsValue({
       name: record.name,
@@ -107,7 +106,7 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
     message.success('已删除');
   };
 
-  const handleSelect = (record: typeof sessions[0]) => {
+  const handleSelect = (record: SSHSession) => {
     onSelectSession(record.id);
     onClose();
   };
@@ -117,7 +116,7 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
       title: '会话名称',
       dataIndex: 'name',
       key: 'name',
-      render: (text: string, record: typeof sessions[0]) => (
+      render: (text: string, record: SSHSession) => (
         <Space>
           <FolderOpenOutlined />
           <span>{text}</span>
@@ -132,7 +131,7 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
     {
       title: '主机信息',
       key: 'host',
-      render: (_: unknown, record: typeof sessions[0]) => (
+      render: (_: unknown, record: SSHSession) => (
         <Space>
           <GlobalOutlined />
           <span>{record.host}</span>
@@ -161,7 +160,7 @@ const SSHSessionManager: React.FC<SSHSessionManagerProps> = ({
       title: '操作',
       key: 'action',
       width: 180,
-      render: (_: unknown, record: typeof sessions[0]) => (
+      render: (_: unknown, record: SSHSession) => (
         <Space>
           <Button
             type="primary"

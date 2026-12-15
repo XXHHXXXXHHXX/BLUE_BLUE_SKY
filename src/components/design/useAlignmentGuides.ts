@@ -105,22 +105,18 @@ function computeSnap(dragNodes: TopologyNode[], others: TopologyNode[]): SnapRes
 
   // 吸附偏移：取所有候选中绝对差值最小的
   let bestDx: number | null = null;
-  let bestGuideX: number | null = null;
   let bestDy: number | null = null;
-  let bestGuideY: number | null = null;
 
   for (let i = 0; i < 3; i++) {
     const d = bestByAnchorX[i];
     if (d !== null && (bestDx === null || Math.abs(d) < Math.abs(bestDx))) {
       bestDx = d;
-      bestGuideX = guideByAnchorX[i];
     }
   }
   for (let i = 0; i < 3; i++) {
     const d = bestByAnchorY[i];
     if (d !== null && (bestDy === null || Math.abs(d) < Math.abs(bestDy))) {
       bestDy = d;
-      bestGuideY = guideByAnchorY[i];
     }
   }
 

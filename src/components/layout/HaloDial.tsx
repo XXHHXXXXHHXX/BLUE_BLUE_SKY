@@ -223,12 +223,13 @@ const HaloDial: React.FC<HaloDialProps> = ({ pathname, onNavigate, onRestoreSide
       s.raf = requestAnimationFrame(draw);
     };
 
-    stateRef.current.raf = requestAnimationFrame(draw);
-    stateRef.current.last = 0;
+    const state = stateRef.current;
+    state.raf = requestAnimationFrame(draw);
+    state.last = 0;
 
     return () => {
       alive = false;
-      cancelAnimationFrame(stateRef.current.raf);
+      cancelAnimationFrame(state.raf);
     };
   }, [activeIndex, open]);
 

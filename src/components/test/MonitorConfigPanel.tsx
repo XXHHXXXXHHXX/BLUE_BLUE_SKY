@@ -30,7 +30,6 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { useTestStore, type MonitorCommand } from '../../stores/testStore';
-import { useBMCSessionStore } from '../../stores/bmcSessionStore';
 import { useTestIterationConfigStore, type SavedTestConfig } from '../../stores/testIterationConfigStore';
 import ConfigTemplateSelect from './ConfigTemplateSelect';
 import { mergeMonitorConfigs, describeMerge } from '../../utils/configTemplateMerge';
@@ -68,7 +67,6 @@ const MonitorConfigPanel: React.FC<MonitorConfigPanelProps> = ({
   onChange,
 }) => {
   const { tabs, setMonitorCommands } = useTestStore();
-  const { sessions: bmcSessions } = useBMCSessionStore();
   const { fetchConfigs, addConfig } = useTestIterationConfigStore();
 
   const tab = tabs.find((t) => t.id === tabId);

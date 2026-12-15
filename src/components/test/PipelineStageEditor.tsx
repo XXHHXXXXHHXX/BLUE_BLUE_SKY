@@ -29,7 +29,6 @@ import {
   PlusOutlined,
   MinusCircleOutlined,
   EditOutlined,
-  SaveOutlined,
   ClockCircleOutlined,
   LockOutlined,
 } from '@ant-design/icons';

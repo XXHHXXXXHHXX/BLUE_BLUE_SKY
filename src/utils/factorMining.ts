@@ -477,7 +477,7 @@ function binIndices(values: number[], maxBins: number): { idx: number[]; k: numb
 export function approxShap(
   model: Forest,
   X: number[][],
-  y: number[],
+  _y: number[],
 ): number[] {
   const d = X[0]?.length ?? 0;
   const n = X.length;
@@ -540,7 +540,6 @@ export function computeMainEffects(
   // 主效应强度用相关比 η²（ω² 校正）衡量：只看该参数自身分组对分数的解释力，
   // 不会被代理模型过拟合到噪声列，也不会把「只有交互」的参数误判为主效应。
   // 方向提示用代理模型的近似 SHAP（正=增大该参数提升分数），代理模型由 surrogate 配置选择。
-  const n = y.length;
   const strengths = specs.map((_, j) => etaSquared(X.map((row) => row[j]), y));
   const total = strengths.reduce((a, b) => a + b, 0) || 1;
 

@@ -12,14 +12,6 @@ interface IterationConfig {
   iteration: number;
 }
 
-interface TestResult {
-  score: number;
-  /** 命名多分数：分数名 → 数值 */
-  scores?: Record<string, number>;
-  power?: number;
-  [key: string]: unknown;
-}
-
 /** 执行单轮测试 */
 async function runIteration(
   config: IterationConfig,

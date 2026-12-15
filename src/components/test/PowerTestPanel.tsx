@@ -6,7 +6,6 @@ import {
   Form,
   InputNumber,
   Button,
-  Upload,
   Space,
   Tag,
   message,
@@ -28,22 +27,16 @@ import {
   Tabs,
   Dropdown,
   TreeSelect,
-  Menu,
   Spin,
   Popconfirm,
 } from 'antd';
 import {
   PlayCircleOutlined,
   QuestionCircleOutlined,
-  FileZipOutlined,
   CheckCircleOutlined,
   StopOutlined,
   SyncOutlined,
   DatabaseOutlined,
-  CloudUploadOutlined,
-  UploadOutlined,
-  DownloadOutlined,
-  SearchOutlined,
   AppstoreOutlined,
   SaveOutlined,
   LineChartOutlined,
@@ -59,13 +52,13 @@ import {
   ReloadOutlined,
   ExclamationCircleOutlined,
 } from '@ant-design/icons';
-import type { UploadFile, UploadProps } from 'antd/es/upload';
+import type { UploadFile } from 'antd/es/upload';
 import type { ColumnsType } from 'antd/es/table';
 import ReactECharts from 'echarts-for-react';
 import { bindYAxisWheelZoom } from '../../utils/chartWheelZoom';
 import { getScrollLegend, tooltipBase, formatAxisTooltip } from '../../utils/monitorChartFormat';
-import { useTestStore, type TestTab, type TestResult, type IterationParameter, type AdjustmentCommand, type LogMonitorConfig, type PipelineStage, type MonitorCommand } from '../../stores/testStore';
-import { useTestPackageStore, formatFileSize } from '../../stores/testPackageStore';
+import { useTestStore, type TestTab, type TestResult, type IterationParameter, type AdjustmentCommand, type PipelineStage, type MonitorCommand } from '../../stores/testStore';
+import { useTestPackageStore } from '../../stores/testPackageStore';
 import { useTestReportStore, generateChartOption } from '../../stores/testReportStore';
 import { useTestIterationConfigStore, type SavedTestConfig } from '../../stores/testIterationConfigStore';
 import ConfigTemplateSelect from './ConfigTemplateSelect';
@@ -85,7 +78,6 @@ import { highlightFields } from '../../utils/highlightField';
 import { stripMonitorSeriesSuffix } from '../../utils/monitorKeys';
 import { validateSerialMonitorConfig } from '../../types/serial';
 
-const { Dragger } = Upload;
 const { Option } = Select;
 
 type UploadMode = 'upload' | 'library';
@@ -107,11 +99,6 @@ const calculateTotalIterations = (params: IterationParameter[]): number => {
     const count = Math.floor(diff / p.step) + 1;
     return total * count;
   }, 1);
-};
-
-/** 生成迭代标签 */
-const generateIterationLabel = (values: Record<string, string>): string => {
-  return Object.entries(values).map(([k, v]) => `${k}=${v}`).join(', ');
 };
 
 /** 校验定时启动时间；返回错误提示，合法时返回 null */
@@ -183,7 +170,7 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
   } = useTestPipelineTemplateStore();
   const { sessions: bmcSessions } = useBMCSessionStore();
 
-  const [fileList, setFileList] = useState<UploadFile[]>([]);
+  const [, setFileList] = useState<UploadFile[]>([]);
   // abortController 已废弃，后台任务通过 /api/test/jobs/[id]/abort 中止
   const [uploadMode, setUploadMode] = useState<UploadMode>('upload');
   const [isLoadingPackage, setIsLoadingPackage] = useState(false);
@@ -702,39 +689,6 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
     } finally {
       setIsLoadingPackage(false);
     }
-  };
-
-  // 上传配置
-  const uploadProps: UploadProps = {
-    name: 'file',
-    multiple: false,
-    accept: '.zip,.tar,.tar.gz',
-    fileList,
-    beforeUpload: (file) => {
-      const isZip = file.name.endsWith('.zip') || file.name.endsWith('.tar') || file.name.endsWith('.tar.gz');
-      if (!isZip) {
-        message.error('只能上传压缩包文件 (.zip, .tar, .tar.gz)');
-        return Upload.LIST_IGNORE;
-      }
-      const isLt2G = file.size / 1024 / 1024 / 1024 < 2;
-      if (!isLt2G) {
-        message.error('文件大小不能超过2GB');
-        return Upload.LIST_IGNORE;
-      }
-      return false;
-    },
-    onChange: (info) => {
-      setFileList(info.fileList.slice(-1));
-      if (info.file.status !== 'removed') {
-        setPowerTestConfig(tab.id, { packageFile: info.file.originFileObj as File });
-      } else {
-        setPowerTestConfig(tab.id, { packageFile: null });
-      }
-    },
-    onRemove: () => {
-      setPowerTestConfig(tab.id, { packageFile: null });
-      return true;
-    },
   };
 
   /** 校验失败：提示错误并高亮闪烁需要补充的配置区域，避免用户在长配置页里找不到 */
