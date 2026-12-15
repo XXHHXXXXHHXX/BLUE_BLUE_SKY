@@ -24,6 +24,27 @@ function resolveClientId(request: NextRequest): string {
   return request.headers.get('x-client-id') || request.nextUrl.searchParams.get('clientId') || '';
 }
 
+/** 把多份 reports-index.json 合成一份（按 csv 文件名去重） */
+function mergeIndexInto(srcIndex: string, dstIndex: string) {
+  type Entry = { csv?: string; [k: string]: unknown };
+  const read = (p: string): Entry[] => {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as { reports?: Entry[] };
+      return Array.isArray(parsed.reports) ? parsed.reports : [];
+    } catch {
+      return [];
+    }
+  };
+  const merged = new Map<string, Entry>();
+  for (const e of read(dstIndex)) if (e.csv) merged.set(String(e.csv), e);
+  for (const e of read(srcIndex)) if (e.csv && !merged.has(String(e.csv))) merged.set(String(e.csv), e);
+  fs.writeFileSync(
+    dstIndex,
+    JSON.stringify({ generatedAt: new Date().toISOString(), reports: Array.from(merged.values()) }, null, 2),
+    'utf-8',
+  );
+}
+
 /** 复制一个目录下所有文件到目标（合并用，不覆盖已有） */
 function overlayCopy(from: string, to: string) {
   if (!fs.existsSync(from)) return;
@@ -32,7 +53,10 @@ function overlayCopy(from: string, to: string) {
     const src = path.join(from, d.name);
     const dst = path.join(to, d.name);
     if (d.isDirectory()) overlayCopy(src, dst);
-    else {
+    else if (d.name === 'reports-index.json' && fs.existsSync(dst)) {
+      // 索引文件合并而不是另存副本，否则 AI 只读到其中一份
+      mergeIndexInto(src, dst);
+    } else {
       // 同名文件加前缀避免互相覆盖
       let target = dst;
       if (fs.existsSync(target)) target = `${dst}.merged-${Math.random().toString(36).slice(2, 6)}`;
