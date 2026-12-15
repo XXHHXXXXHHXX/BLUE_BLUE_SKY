@@ -19,6 +19,7 @@ import { streamText, tool, isStepCount } from 'ai';
 import { buildToolRegistry } from './pluginRegistry';
 import { trimMessagesForModel } from './messageTrim';
 import { aiProvider } from './provider';
+import { runWithWorkspaceRoot } from './workspaceContext';
 import type { AiToolSpec } from './pluginTypes';
 
 /** 基础 system prompt；各插件可通过 promptHint 追加能力说明 */
@@ -108,12 +109,13 @@ export function buildToolSet(specs: AiToolSpec[], clientId?: string): ToolRuntim
 }
 
 /** 组装 system prompt（基础提示 + bypass 说明 + 各插件 promptHint） */
-export function buildSystemPrompt(promptHints: string[], bypass?: boolean): string {
+export function buildSystemPrompt(promptHints: string[], bypass?: boolean, extraSystem?: string): string {
   return [
     BASE_SYSTEM_PROMPT,
     bypass
       ? '当前处于 bypass 模式：用户已授权你直接执行所有操作，无需再请求确认。请直接调用工具完成任务，并在回复中说明做了什么。'
       : '',
+    extraSystem || '',
     ...promptHints,
   ]
     .filter(Boolean)
@@ -127,6 +129,10 @@ export interface AgentRunInput {
   /** bypass 模式：跳过所有写操作确认 */
   bypass?: boolean;
   modelName: string;
+  /** 追加到 system prompt 的上下文（如分析树的祖先脉络） */
+  extraSystem?: string;
+  /** 本次运行的工作区根（按分析树节点隔离）；不传则用全局默认 */
+  workspaceRoot?: string;
 }
 
 /** 组装工具表、system prompt、审批策略后的运行时上下文（纯准备阶段，便于单测） */
@@ -149,7 +155,7 @@ export function prepareAgent(input: AgentRunInput): PreparedAgent {
   const { tools, promptHints, skipped } = buildToolRegistry();
   const { tools: sdkTools, clientSideToolNames, approvalToolNames } = buildToolSet(tools, input.clientId);
 
-  const system = buildSystemPrompt(promptHints, input.bypass);
+  const system = buildSystemPrompt(promptHints, input.bypass, input.extraSystem);
 
   // 注意：ai@7.0.44 的 ToolApprovalStatus 中 user-approval 的 reason 是 `never`
   // （后续版本才放宽为 string），这里不能带 reason，提示文案在前端/SSE 层补。
@@ -250,35 +256,41 @@ export function runAgentStream(input: AgentRunInput): ReadableStream<Uint8Array>
     );
   }
 
-  const result = streamText({
-    model: aiProvider.chat(input.modelName),
-    system: prepared.system,
-    messages: prepared.trimmedMessages as never,
-    stopWhen: isStepCount(5),
-    tools: prepared.tools,
-    ...(prepared.toolApproval ? { toolApproval: prepared.toolApproval as never } : {}),
-  });
-
   const encoder = new TextEncoder();
-  return new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const send = (data: unknown) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-      };
 
-      try {
-        for await (const part of result.stream) {
-          const event = mapStreamPart(part as Record<string, any>, prepared.clientSideToolNames);
-          if (event) send(event);
+  // 整个流式迭代都包在工作区作用域里跑：工具 execute 在消费流时惰性执行，
+  // 必须让它们也处于 AsyncLocalStorage 上下文，才能落到该会话自己的目录。
+  const pump = (): ReadableStream<Uint8Array> => {
+    const result = streamText({
+      model: aiProvider.chat(input.modelName),
+      system: prepared.system,
+      messages: prepared.trimmedMessages as never,
+      stopWhen: isStepCount(5),
+      tools: prepared.tools,
+      ...(prepared.toolApproval ? { toolApproval: prepared.toolApproval as never } : {}),
+    });
+
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (data: unknown) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        };
+        try {
+          for await (const part of result.stream) {
+            const event = mapStreamPart(part as Record<string, any>, prepared.clientSideToolNames);
+            if (event) send(event);
+          }
+          send({ type: 'done' });
+        } catch (err) {
+          send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
+        } finally {
+          controller.close();
         }
-        send({ type: 'done' });
-      } catch (err) {
-        send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
-      } finally {
-        controller.close();
-      }
-    },
-  });
+      },
+    });
+  };
+
+  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, pump) : pump();
 }
 
 /** SSE 响应的标准响应头 */

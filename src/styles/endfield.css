@@ -1923,3 +1923,247 @@ body.ef-skin .ef-page-wrap > .ef-pg-in {
     animation: none !important;
   }
 }
+
+/* ---------- 19. 数据分析页：Agent 问答 + 分析树 + 工作目录 ---------- */
+body.ef-skin .ef-analysis-page {
+  display: flex;
+  height: 100%;
+  gap: 12px;
+  padding: 12px;
+  overflow: hidden;
+  background: var(--ef-paper);
+}
+
+/* 左栏：树列表 + 可视化 */
+body.ef-skin .ef-analysis-left {
+  width: 420px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+body.ef-skin .ef-analysis-left-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+body.ef-skin .ef-analysis-left-head .ant-typography {
+  color: var(--ef-ink);
+}
+body.ef-skin .ef-tree-list {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  border-radius: 6px;
+  padding: 4px;
+  flex: none;
+}
+body.ef-skin .ef-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background-color 0.14s var(--ef-ease);
+}
+body.ef-skin .ef-tree-item:hover { background: var(--ef-chip); }
+body.ef-skin .ef-tree-item.is-active { background: var(--ef-accent-soft); }
+body.ef-skin .ef-tree-item-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ef-ink);
+}
+body.ef-skin .ef-tree-item-meta { font-size: 11px; color: var(--ef-ink-3); }
+
+/* 树图形 */
+body.ef-skin .ef-tree-graph {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  border-radius: 6px;
+  overflow: hidden;
+}
+body.ef-skin .ef-tree-toolbar {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ef-rule);
+  flex: none;
+}
+body.ef-skin .ef-tree-canvas {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  background:
+    radial-gradient(circle, color-mix(in srgb, var(--ef-accent) 12%, transparent) 1px, transparent 1px) 0 0 / 18px 18px;
+}
+body.ef-skin .ef-tree-active-hint {
+  padding: 6px 10px;
+  border-top: 1px solid var(--ef-rule);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* 右栏：对话 */
+body.ef-skin .ef-analysis-center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--ef-rule);
+  background: var(--ef-panel);
+  border-radius: 6px;
+  overflow: hidden;
+}
+body.ef-skin .ef-analysis-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ef-rule);
+  flex: none;
+}
+body.ef-skin .ef-analysis-messages {
+  flex: 1;
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+body.ef-skin .ef-msg {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+body.ef-skin .ef-msg-role {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 6px;
+  background: var(--ef-chip);
+  color: var(--ef-ink-2);
+}
+body.ef-skin .ef-msg.user .ef-msg-role { background: var(--ef-accent); color: #fff; }
+body.ef-skin .ef-msg-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 3px;
+}
+body.ef-skin .ef-analysis-input {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 12px;
+  border-top: 1px solid var(--ef-rule);
+}
+body.ef-skin .ef-analysis-input .ant-input { flex: 1; }
+
+/* 画布块 */
+body.ef-skin .ef-block-card {
+  margin-top: 0;
+  background: var(--ef-panel);
+}
+body.ef-skin .ef-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+body.ef-skin .ef-metric {
+  border: 1px solid var(--ef-rule);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--ef-paper);
+}
+body.ef-skin .ef-metric-value {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--ef-ink);
+  font-variant-numeric: tabular-nums;
+}
+body.ef-skin .ef-metric-unit { font-size: 12px; margin-left: 3px; color: var(--ef-ink-3); }
+body.ef-skin .ef-metric-label { font-size: 12px; color: var(--ef-ink-3); margin-top: 2px; }
+body.ef-skin .ef-formula-pre {
+  font-family: var(--ef-font-mono);
+  background: var(--ef-paper);
+  border: 1px solid var(--ef-rule);
+  border-radius: 4px;
+  padding: 10px;
+  margin: 0;
+  overflow: auto;
+  color: var(--ef-ink);
+}
+
+/* 工作目录浏览器 */
+body.ef-skin .ef-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+body.ef-skin .ef-workspace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border: 1px solid var(--ef-rule);
+  border-radius: 6px;
+  background: var(--ef-paper);
+  margin-bottom: 8px;
+}
+body.ef-skin .ef-workspace-path { font-family: var(--ef-font-mono); font-size: 12px; color: var(--ef-ink-2); }
+body.ef-skin .ef-workspace-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--ef-rule);
+  border-radius: 6px;
+  overflow: hidden;
+}
+body.ef-skin .ef-workspace-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--ef-rule-soft);
+  transition: background-color 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-workspace-list li:last-child { border-bottom: 0; }
+body.ef-skin .ef-workspace-list li:hover { background: var(--ef-accent-soft); }
+body.ef-skin .ef-workspace-icon { color: var(--ef-accent); }
+body.ef-skin .ef-workspace-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ef-ink); }
+body.ef-skin .ef-workspace-size { font-size: 11px; color: var(--ef-ink-3); font-variant-numeric: tabular-nums; }
+body.ef-skin .ef-workspace-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+body.ef-skin .ef-workspace-pre {
+  font-family: var(--ef-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  background: var(--ef-paper);
+  border: 1px solid var(--ef-rule);
+  border-radius: 6px;
+  padding: 12px;
+  margin: 0;
+  overflow: auto;
+  max-height: calc(100vh - 320px);
+  color: var(--ef-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}

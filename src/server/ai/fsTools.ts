@@ -12,9 +12,17 @@
 import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
+import { getRequestWorkspaceRoot } from './workspaceContext';
 
-/** 沙箱根目录：默认项目下的 .data/ai-workspace */
+/** 沙箱根目录：优先用请求级作用域（按会话隔离），否则退回全局默认 */
 export function getWorkspaceRoot(): string {
+  const scoped = getRequestWorkspaceRoot();
+  if (scoped) {
+    if (!fs.existsSync(scoped)) {
+      fs.mkdirSync(scoped, { recursive: true });
+    }
+    return scoped;
+  }
   const configured = process.env.AI_WORKSPACE_ROOT?.trim();
   const root = configured
     ? path.resolve(configured)

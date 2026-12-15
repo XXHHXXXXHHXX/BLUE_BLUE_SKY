@@ -2,22 +2,61 @@
  *
  * 具体工具组装、system prompt、模型调用与流式协议映射都在
  * `src/server/ai/agentRuntime.ts`，这里只负责 HTTP 层。
+ *
+ * 数据分析树场景：请求可带 treeId/nodeId，服务端据此
+ *   1. 把工作区根切到该节点目录（工具读写落在会话自己的目录）
+ *   2. 把祖先节点的分析脉络拼进 system prompt（相当于「继承上下文」）
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { runAgentStream, SSE_HEADERS } from '@/src/server/ai/agentRuntime';
+import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
+import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
+import type { AnalysisTree } from '@/src/types/analysisTree';
 
 export async function POST(request: NextRequest) {
   try {
-    const { messages, clientId, bypass } = (await request.json()) as {
-      /** 完整对话历史；assistant 消息的 content 可能是字符串或内容块数组（含工具调用/审批请求） */
-      messages: Array<{ role: string; content: unknown }>;
-      clientId?: string;
-      /** bypass 模式：跳过所有写操作确认，权限完全交给 AI */
-      bypass?: boolean;
-    };
+    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext } =
+      (await request.json()) as {
+        messages: Array<{ role: string; content: unknown }>;
+        clientId?: string;
+        bypass?: boolean;
+        /** 数据分析树：定位节点工作目录 */
+        treeId?: string;
+        nodeId?: string;
+        /** 客户端带上整棵树快照，便于服务端计算祖先脉络（可选） */
+        tree?: AnalysisTree;
+        /** 客户端直接给祖先脉络文本（优先于 tree 计算） */
+        ancestorContext?: string;
+      };
     const modelName = process.env.AI_MODEL_NAME || 'gpt-4o-mini';
 
-    const stream = runAgentStream({ messages, clientId, bypass, modelName });
+    // 工作区根：按树节点隔离
+    let workspaceRoot: string | undefined;
+    if (treeId && nodeId) {
+      workspaceRoot = nodeWorkspaceDir(treeId, nodeId);
+    }
+
+    // 祖先上下文：优先用客户端传的，其次按 tree 计算
+    let context = ancestorContext || '';
+    if (!context && tree && nodeId) {
+      const chain = collectAncestors(tree, nodeId);
+      if (chain.length) {
+        context = chain
+          .map((n) => {
+            const turns = n.turns.map((t) => `${t.role === 'user' ? '用户' : '助手'}：${t.content}`).join('\n');
+            return `【${n.kind === 'merge' ? '合并点' : n.kind === 'root' ? '起点' : '分析步骤'} · ${n.title}】\n${turns}`;
+          })
+          .join('\n\n');
+      }
+    }
+
+    const extraSystem = context
+      ? '以下是本分析分支到目前为止的脉络（来自祖先节点）。请在此基础上继续分析，不要重复已完成的工作：\n' +
+        context +
+        '\n你的工作目录里保留着这些分析产出的文件，可随时读取。'
+      : undefined;
+
+    const stream = runAgentStream({ messages, clientId, bypass, modelName, extraSystem, workspaceRoot });
 
     return new Response(stream, { headers: SSE_HEADERS });
   } catch (error) {

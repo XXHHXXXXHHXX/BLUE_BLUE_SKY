@@ -51,6 +51,8 @@ tsconfig.tsbuildinfo
 .data/ai-plugins/
 .data/ai-plugin-state.json
 .data/ai-workspace/
+.data/analysis-trees.json
+.data/analysis-workspaces/
 
 # codegraph index cache
 .codegraph/
