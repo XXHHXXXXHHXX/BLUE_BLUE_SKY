@@ -126,6 +126,19 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
     }
   }, [activeNodeId, posById]);
 
+  // 合并选择模式下按 Esc 退出
+  useEffect(() => {
+    if (!mergeMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMergeMode(false);
+        setMergeSel([]);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mergeMode]);
+
   const toggleMergeSel = (id: string) => {
     setMergeSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
@@ -275,6 +288,7 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                 </text>
                 <text x={12} y={35} fontSize={10} fill="#8b96ab">
                   {p.node.kind === 'merge' ? '合并' : p.node.kind === 'root' ? '起点' : '分析'} · {p.node.turns.length} 轮
+                  {p.node.canvas.length > 0 ? ` · ${p.node.canvas.length} 图` : ''}
                 </text>
               </g>
             );
