@@ -1,7 +1,9 @@
-/** 分析树节点工作目录的浏览 API
+/** 分析树节点工作目录的浏览与编辑 API
  *
- * GET ?treeId&nodeId&path=  → 列出目录内容
- * GET ?treeId&nodeId&file=  → 读取文件内容（文本，限制大小）
+ * GET    ?treeId&nodeId&path=  → 列出目录内容
+ * GET    ?treeId&nodeId&file=  → 读取文件内容（文本，限制大小）
+ * POST   { treeId, nodeId, path, content } → 写入/覆盖一个文本文件
+ * DELETE ?treeId&nodeId&file=  → 删除一个文件
  *
  * 只暴露该节点自己的工作区目录，不允许越界。
  */
@@ -71,6 +73,58 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '读取工作目录失败' },
+      { status: 500 },
+    );
+  }
+}
+
+/** 写入/覆盖文本文件 */
+export async function POST(request: NextRequest) {
+  try {
+    const body = (await request.json()) as {
+      treeId?: string;
+      nodeId?: string;
+      path?: string;
+      content?: string;
+    };
+    if (!body.treeId || !body.nodeId || !body.path) {
+      return NextResponse.json({ success: false, message: '缺少 treeId/nodeId/path' }, { status: 400 });
+    }
+    const root = nodeWorkspaceDir(body.treeId, body.nodeId);
+    const abs = safeJoin(root, body.path);
+    if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
+    if (abs === root || (fs.existsSync(abs) && fs.statSync(abs).isDirectory())) {
+      return NextResponse.json({ success: false, message: '目标是一个目录' }, { status: 400 });
+    }
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, String(body.content ?? ''), 'utf-8');
+    return NextResponse.json({ success: true, path: body.path });
+  } catch (error) {
+    return NextResponse.json(
+      { success: false, message: error instanceof Error ? error.message : '写入失败' },
+      { status: 500 },
+    );
+  }
+}
+
+/** 删除一个文件 */
+export async function DELETE(request: NextRequest) {
+  const sp = request.nextUrl.searchParams;
+  const treeId = sp.get('treeId') || '';
+  const nodeId = sp.get('nodeId') || '';
+  const fileRel = sp.get('file') || '';
+  if (!treeId || !nodeId || !fileRel) {
+    return NextResponse.json({ success: false, message: '缺少参数' }, { status: 400 });
+  }
+  try {
+    const root = nodeWorkspaceDir(treeId, nodeId);
+    const abs = safeJoin(root, fileRel);
+    if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) fs.rmSync(abs, { force: true });
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    return NextResponse.json(
+      { success: false, message: error instanceof Error ? error.message : '删除失败' },
       { status: 500 },
     );
   }

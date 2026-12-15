@@ -10,9 +10,9 @@
  *
  * 不引入额外图库，纯 SVG，随容器滚动。
  */
-import React, { useMemo, useState } from 'react';
-import { Button, Space, Tag, Tooltip, Typography } from 'antd';
-import { BranchesOutlined, MergeCellsOutlined, PlusOutlined } from '@ant-design/icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd';
+import { BranchesOutlined, MergeCellsOutlined, PlusOutlined, ScissorOutlined } from '@ant-design/icons';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 const { Text } = Typography;
@@ -83,13 +83,28 @@ interface TreeGraphProps {
   onSelect: (nodeId: string) => void;
   onFork: (nodeId: string) => void;
   onMerge: (nodeIds: string[]) => void;
+  /** 删除某节点的整条分支（该节点及其后代） */
+  onDeleteBranch?: (nodeId: string) => void;
 }
 
-const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onFork, onMerge }) => {
+const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onFork, onMerge, onDeleteBranch }) => {
   const { nodes, width, height } = useMemo(() => layout(tree), [tree]);
   const posById = useMemo(() => new Map(nodes.map((p) => [p.node.id, p])), [nodes]);
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeSel, setMergeSel] = useState<string[]>([]);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  // 选中节点变化时把它滚到可见区
+  useEffect(() => {
+    if (!activeNodeId) return;
+    const pos = posById.get(activeNodeId);
+    const el = canvasRef.current;
+    if (pos && el) {
+      const targetX = Math.max(0, pos.x - el.clientWidth / 2 + NODE_W / 2);
+      const targetY = Math.max(0, pos.y - el.clientHeight / 2 + NODE_H / 2);
+      el.scrollTo({ left: targetX, top: targetY, behavior: 'smooth' });
+    }
+  }, [activeNodeId, posById]);
 
   const toggleMergeSel = (id: string) => {
     setMergeSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -125,6 +140,26 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                 Merge
               </Button>
             </Tooltip>
+            {onDeleteBranch && (
+              <Popconfirm
+                title="删除这条分支？"
+                description="会删除该节点及其所有后代（工作目录一并清理），不可恢复。"
+                okText="删除"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                disabled={!activeNodeId || activeNodeId === tree.nodes[0]?.id}
+                onConfirm={() => activeNodeId && onDeleteBranch(activeNodeId)}
+              >
+                <Button
+                  size="small"
+                  danger
+                  icon={<ScissorOutlined />}
+                  disabled={!activeNodeId || activeNodeId === tree.nodes[0]?.id}
+                >
+                  删分支
+                </Button>
+              </Popconfirm>
+            )}
           </Space>
         ) : (
           <Space size={6}>
@@ -143,7 +178,7 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
         )}
       </div>
 
-      <div className="ef-tree-canvas">
+      <div className="ef-tree-canvas" ref={canvasRef}>
         <svg width={Math.max(width + NODE_W, 320)} height={Math.max(height, 120)}>
           {/* 连线 */}
           {nodes.map((p) =>

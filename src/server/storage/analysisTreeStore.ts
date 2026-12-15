@@ -46,9 +46,14 @@ function saveAll(map: TreeMap) {
   fs.renameSync(tmp, TREES_FILE);
 }
 
+/** 节点工作目录的路径（不创建） */
+export function nodeWorkspacePath(treeId: string, nodeId: string): string {
+  return path.join(WORKSPACES_DIR, treeId, nodeId);
+}
+
 /** 节点工作目录（绝对路径），按需创建 */
 export function nodeWorkspaceDir(treeId: string, nodeId: string): string {
-  const dir = path.join(WORKSPACES_DIR, treeId, nodeId);
+  const dir = nodeWorkspacePath(treeId, nodeId);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   return dir;
 }

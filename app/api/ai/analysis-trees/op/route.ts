@@ -1,7 +1,8 @@
-/** 分析树的分叉 / 合并操作（需要服务端复制工作目录）
+/** 分析树的分叉 / 合并 / 删分支操作（需要服务端管理节点工作目录）
  *
- * POST { op:'fork', treeId, fromNodeId }  → 新建分支节点，复制源节点工作目录
- * POST { op:'merge', treeId, nodeIds }     → 新建合并节点，融合多个节点工作目录
+ * POST { op:'fork', treeId, fromNodeId }        → 新建分支节点，复制源节点工作目录
+ * POST { op:'merge', treeId, nodeIds }          → 新建合并节点，融合多个节点工作目录
+ * POST { op:'deleteBranch', treeId, fromNodeId } → 删除节点及其全部后代，清理工作目录
  *
  * 返回更新后的整棵树（已持久化）。
  */
@@ -11,7 +12,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
-import { loadTrees, upsertTree, nodeWorkspaceDir, copyWorkspace } from '../../../../../src/server/storage/analysisTreeStore';
+import { loadTrees, upsertTree, nodeWorkspaceDir, nodeWorkspacePath, copyWorkspace } from '../../../../../src/server/storage/analysisTreeStore';
 import { makeTurnNode, collectAncestors } from '../../../../../src/server/ai/analysisTreeLogic';
 import type { AnalysisTree } from '../../../../../src/types/analysisTree';
 
@@ -41,7 +42,7 @@ export async function POST(request: NextRequest) {
   if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
   try {
     const body = (await request.json()) as {
-      op: 'fork' | 'merge';
+      op: 'fork' | 'merge' | 'deleteBranch';
       treeId: string;
       fromNodeId?: string;
       nodeIds?: string[];
@@ -50,6 +51,41 @@ export async function POST(request: NextRequest) {
     const trees = loadTrees(clientId);
     const tree = trees.find((t) => t.id === body.treeId);
     if (!tree) return NextResponse.json({ success: false, message: '分析树不存在' }, { status: 404 });
+
+    if (body.op === 'deleteBranch') {
+      const start = tree.nodes.find((n) => n.id === body.fromNodeId);
+      if (!start) return NextResponse.json({ success: false, message: '节点不存在' }, { status: 404 });
+      if (start.parents.length === 0) {
+        return NextResponse.json({ success: false, message: '根节点不能删除' }, { status: 400 });
+      }
+      // 收集该节点及其全部后代
+      const doomed = new Set<string>([start.id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const n of tree.nodes) {
+          if (!doomed.has(n.id) && n.parents.some((p) => doomed.has(p))) {
+            doomed.add(n.id);
+            grew = true;
+          }
+        }
+      }
+      const next: AnalysisTree = {
+        ...tree,
+        nodes: tree.nodes.filter((n) => !doomed.has(n.id)),
+        updatedAt: Date.now(),
+      };
+      // 清理这些节点的工作目录
+      for (const id of doomed) {
+        try {
+          const dir = nodeWorkspacePath(tree.id, id);
+          if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+        } catch (err) {
+          console.error('[AnalysisTree] 清理节点目录失败:', id, err);
+        }
+      }
+      return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), removed: [...doomed] });
+    }
 
     if (body.op === 'fork') {
       const from = tree.nodes.find((n) => n.id === body.fromNodeId);

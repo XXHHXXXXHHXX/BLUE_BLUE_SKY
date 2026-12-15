@@ -2143,6 +2143,17 @@ body.ef-skin .ef-workspace-list li {
 }
 body.ef-skin .ef-workspace-list li:last-child { border-bottom: 0; }
 body.ef-skin .ef-workspace-list li:hover { background: var(--ef-accent-soft); }
+body.ef-skin .ef-workspace-new {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+body.ef-skin .ef-workspace-editor {
+  font-family: var(--ef-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
 body.ef-skin .ef-workspace-icon { color: var(--ef-accent); }
 body.ef-skin .ef-workspace-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ef-ink); }
 body.ef-skin .ef-workspace-size { font-size: 11px; color: var(--ef-ink-3); font-variant-numeric: tabular-nums; }

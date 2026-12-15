@@ -6,8 +6,17 @@
  * 让用户直观看到「AI 现在的工作目录」以及 AI 往里面写了什么。
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Empty, Spin, Tag, Typography } from 'antd';
-import { FileOutlined, FolderOutlined, ReloadOutlined, ArrowUpOutlined } from '@ant-design/icons';
+import { Button, Empty, Input, Popconfirm, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import {
+  ArrowUpOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  FileAddOutlined,
+  FileOutlined,
+  FolderOutlined,
+  ReloadOutlined,
+  SaveOutlined,
+} from '@ant-design/icons';
 
 const { Text } = Typography;
 
@@ -38,6 +47,10 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   const [loading, setLoading] = useState(false);
   const [file, setFile] = useState<{ path: string; content: string } | null>(null);
   const [tick, setTick] = useState(0);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [newName, setNewName] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!treeId || !nodeId) return;
@@ -54,11 +67,12 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   }, [treeId, nodeId, dir]);
 
   useEffect(() => { void load(); }, [load, refreshKey, tick]);
-  useEffect(() => { setDir(''); setFile(null); }, [nodeId]);
+  useEffect(() => { setDir(''); setFile(null); setEditing(false); setNewName(null); }, [nodeId]);
 
   const openEntry = async (e: Entry) => {
     if (e.type === 'dir') {
       setFile(null);
+      setEditing(false);
       setDir(e.path);
       return;
     }
@@ -66,13 +80,68 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
       `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
     );
     const data = (await res.json()) as { content?: string; message?: string };
-    if (data.content !== undefined) setFile({ path: e.path, content: data.content });
+    if (data.content !== undefined) { setFile({ path: e.path, content: data.content }); setEditing(false); }
+  };
+
+  const startEdit = () => {
+    if (!file) return;
+    setDraft(file.content);
+    setEditing(true);
+  };
+
+  const saveFile = async () => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      const res = await fetch('/api/ai/analysis-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ treeId, nodeId, path: file.path, content: draft }),
+      });
+      const data = (await res.json()) as { success?: boolean; message?: string };
+      if (data.success) {
+        setFile({ path: file.path, content: draft });
+        setEditing(false);
+        message.success('已保存');
+        setTick((t) => t + 1);
+      } else message.error(data.message || '保存失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createFile = async () => {
+    const name = (newName || '').trim();
+    if (!name) { setNewName(null); return; }
+    const rel = [dir, name].filter(Boolean).join('/');
+    const res = await fetch('/api/ai/analysis-workspace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ treeId, nodeId, path: rel, content: '' }),
+    });
+    const data = (await res.json()) as { success?: boolean; message?: string };
+    if (data.success) {
+      setNewName(null);
+      setTick((t) => t + 1);
+      message.success('已创建');
+    } else message.error(data.message || '创建失败');
+  };
+
+  const deleteFile = async (e: Entry) => {
+    const res = await fetch(
+      `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
+      { method: 'DELETE' },
+    );
+    const data = (await res.json()) as { success?: boolean; message?: string };
+    if (data.success) { setTick((t) => t + 1); message.success('已删除'); }
+    else message.error(data.message || '删除失败');
   };
 
   const goUp = () => {
     const parts = dir.split('/').filter(Boolean);
     parts.pop();
     setFile(null);
+    setEditing(false);
     setDir(parts.join('/'));
   };
 
@@ -84,19 +153,60 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
         </Text>
         <span>
           {dir && (
-            <Button size="small" type="text" icon={<ArrowUpOutlined />} onClick={goUp} />
+            <Tooltip title="上一级">
+              <Button size="small" type="text" icon={<ArrowUpOutlined />} onClick={goUp} />
+            </Tooltip>
           )}
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => setTick((t) => t + 1)} />
+          <Tooltip title="在此目录新建文本文件，喂给 AI 做分析">
+            <Button size="small" type="text" icon={<FileAddOutlined />} onClick={() => setNewName('')} />
+          </Tooltip>
+          <Tooltip title="刷新">
+            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => setTick((t) => t + 1)} />
+          </Tooltip>
         </span>
       </div>
+
+      {newName !== null && (
+        <div className="ef-workspace-new">
+          <Input
+            size="small"
+            autoFocus
+            placeholder="文件名，如 notes.txt"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onPressEnter={createFile}
+          />
+          <Button size="small" type="primary" onClick={createFile}>创建</Button>
+          <Button size="small" onClick={() => setNewName(null)}>取消</Button>
+        </div>
+      )}
 
       {file ? (
         <div className="ef-workspace-file">
           <div className="ef-workspace-file-head">
             <Tag>{file.path}</Tag>
-            <Button size="small" type="text" onClick={() => setFile(null)}>返回</Button>
+            <span>
+              {editing ? (
+                <>
+                  <Button size="small" type="primary" icon={<SaveOutlined />} loading={saving} onClick={saveFile}>保存</Button>
+                  <Button size="small" onClick={() => setEditing(false)}>取消</Button>
+                </>
+              ) : (
+                <Button size="small" icon={<EditOutlined />} onClick={startEdit}>编辑</Button>
+              )}
+              <Button size="small" type="text" onClick={() => { setFile(null); setEditing(false); }}>返回</Button>
+            </span>
           </div>
-          <pre className="ef-workspace-pre">{file.content}</pre>
+          {editing ? (
+            <Input.TextArea
+              className="ef-workspace-editor"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              autoSize={{ minRows: 8 }}
+            />
+          ) : (
+            <pre className="ef-workspace-pre">{file.content || '（空文件）'}</pre>
+          )}
         </div>
       ) : loading ? (
         <div style={{ padding: 24, textAlign: 'center' }}><Spin /></div>
@@ -105,12 +215,24 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
       ) : (
         <ul className="ef-workspace-list">
           {entries.map((e) => (
-            <li key={e.path} onClick={() => openEntry(e)}>
-              <span className="ef-workspace-icon">
+            <li key={e.path}>
+              <span className="ef-workspace-icon" onClick={() => openEntry(e)}>
                 {e.type === 'dir' ? <FolderOutlined /> : <FileOutlined />}
               </span>
-              <span className="ef-workspace-name">{e.name}</span>
+              <span className="ef-workspace-name" onClick={() => openEntry(e)}>{e.name}</span>
               <span className="ef-workspace-size">{humanSize(e.size)}</span>
+              {e.type === 'file' && (
+                <Popconfirm
+                  title="删除这个文件？"
+                  description="不可恢复，AI 之后也读不到它。"
+                  okText="删除"
+                  okButtonProps={{ danger: true }}
+                  cancelText="取消"
+                  onConfirm={() => deleteFile(e)}
+                >
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                </Popconfirm>
+              )}
             </li>
           ))}
         </ul>

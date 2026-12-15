@@ -294,6 +294,29 @@ export default function AnalysisPage() {
     } else message.error(data.message || '融合失败');
   };
 
+  const doDeleteBranch = async (nodeId: string) => {
+    if (!activeTree) return;
+    const removed = new Set<string>([nodeId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const n of activeTree.nodes) {
+        if (!removed.has(n.id) && n.parents.some((p) => removed.has(p))) { removed.add(n.id); grew = true; }
+      }
+    }
+    const survivor = activeTree.nodes.find((n) => !removed.has(n.id));
+    const res = await fetch('/api/ai/analysis-trees/op', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+      body: JSON.stringify({ op: 'deleteBranch', treeId: activeTree.id, fromNodeId: nodeId }),
+    });
+    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string; removed?: string[] };
+    if (data.success && data.trees) {
+      useAnalysisTreeStore.setState({ trees: data.trees, activeNodeId: survivor?.id || null });
+      message.success(`已删除 ${data.removed?.length || 1} 个节点`);
+    } else message.error(data.message || '删除失败');
+  };
+
   const removeTree = (treeId: string) => {
     Modal.confirm({
       title: '删除这棵分析树？',
@@ -338,6 +361,7 @@ export default function AnalysisPage() {
             onSelect={(id) => treeStore.setActiveNode(id)}
             onFork={doFork}
             onMerge={doMerge}
+            onDeleteBranch={doDeleteBranch}
           />
         )}
       </div>
