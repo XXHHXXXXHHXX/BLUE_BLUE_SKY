@@ -1996,7 +1996,12 @@ body.ef-skin .ef-tree-toolbar {
   padding: 8px 10px;
   border-bottom: 1px solid var(--ef-rule);
   flex: none;
+  /* 左栏较窄，按钮换行而不是被挤扁 */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
+body.ef-skin .ef-tree-toolbar .ant-space { flex-wrap: wrap; gap: 6px !important; }
 body.ef-skin .ef-tree-canvas {
   flex: 1;
   overflow: auto;
