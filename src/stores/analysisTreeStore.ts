@@ -29,6 +29,8 @@ interface AnalysisTreeState {
 
   /** 往当前树写回一个新节点并持久化 */
   commitNode: (node: AnalysisTreeNode) => void;
+  /** 往指定树追加节点（流式期间用户切走时，结果仍写回原树） */
+  appendNode: (treeId: string, node: AnalysisTreeNode) => void;
 }
 
 function headers() {
@@ -136,6 +138,18 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     set((s) => ({
       trees: s.trees.map((t) => (t.id === tree.id ? nextTree : t)),
       activeNodeId: node.id,
+    }));
+    void get().saveTree(nextTree);
+  },
+
+  appendNode: (treeId, node) => {
+    const tree = get().trees.find((t) => t.id === treeId);
+    if (!tree) return;
+    const nextTree: AnalysisTree = { ...tree, nodes: [...tree.nodes, node], updatedAt: Date.now() };
+    set((s) => ({
+      trees: s.trees.map((t) => (t.id === treeId ? nextTree : t)),
+      // 只有仍停留在该树时才跟随到新节点，避免打断用户当前查看的分支
+      activeNodeId: s.activeTreeId === treeId ? node.id : s.activeNodeId,
     }));
     void get().saveTree(nextTree);
   },

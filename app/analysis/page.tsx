@@ -251,7 +251,7 @@ export default function AnalysisPage() {
         canvas: ctx.accCanvas,
         createdAt: Date.now(),
       };
-      treeStore.commitNode(node);
+      treeStore.appendNode(ctx.treeId, node);
       setRefreshKey((k) => k + 1);
     },
     [treeStore],
