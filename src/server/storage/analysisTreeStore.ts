@@ -75,12 +75,15 @@ export function copyWorkspace(fromDir: string, toDir: string) {
 }
 
 function normalizeTree(input: AnalysisTree): AnalysisTree {
-  const nodes = (Array.isArray(input.nodes) ? input.nodes : []).slice(-MAX_NODES);
+  const rawNodes = (Array.isArray(input.nodes) ? input.nodes : []).slice(-MAX_NODES).map(normalizeNode);
+  // 超出上限被裁掉的祖先可能仍被引用：过滤掉悬空父引用，避免节点在图上变成孤立的“伪根”
+  const ids = new Set(rawNodes.map((n) => n.id));
+  const nodes = rawNodes.map((n) => ({ ...n, parents: n.parents.filter((p) => ids.has(p)) }));
   return {
     id: String(input.id),
     title: typeof input.title === 'string' && input.title ? input.title : '未命名分析',
     reportIds: Array.isArray(input.reportIds) ? input.reportIds.map(String) : [],
-    nodes: nodes.map(normalizeNode),
+    nodes,
     createdAt: Number(input.createdAt) || Date.now(),
     updatedAt: Number(input.updatedAt) || Date.now(),
   };
