@@ -102,7 +102,13 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   }, [treeId, nodeId, dir]);
 
   useEffect(() => { void load(); }, [load, refreshKey, tick]);
-  useEffect(() => { setDir(''); setFile(null); setEditing(false); setNewName(null); }, [nodeId]);
+  useEffect(() => {
+    setDir('');
+    setFile(null);
+    setEditing(false);
+    setNewName(null);
+    setProfile(null);
+  }, [treeId, nodeId]);
 
   const openEntry = async (e: Entry) => {
     if (e.type === 'dir') {
