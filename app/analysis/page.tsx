@@ -34,6 +34,7 @@ import {
   BranchesOutlined,
   ArrowRightOutlined,
   DownloadOutlined,
+  EditOutlined,
   FileAddOutlined,
   FolderOpenOutlined,
   MessageOutlined,
@@ -135,6 +136,9 @@ export default function AnalysisPage() {
   const [liveCanvas, setLiveCanvas] = useState<AnalysisCanvasBlock[]>([]);
   /** 本轮已调用的工具（按到达顺序），让用户看到 AI 在做什么 */
   const [liveTools, setLiveTools] = useState<string[]>([]);
+  /** 重命名分析树 */
+  const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
+  const [renameTreeText, setRenameTreeText] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [rightTab, setRightTab] = useState<'chat' | 'workspace'>('chat');
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalLite[]>([]);
@@ -575,6 +579,23 @@ export default function AnalysisPage() {
     } else message.error(data.message || '删除失败');
   };
 
+  const doRenameTree = async (treeId: string, title: string) => {
+    const name = title.trim();
+    if (!name) { message.warning('标题不能为空'); return; }
+    const tree = treeStore.trees.find((t) => t.id === treeId);
+    if (!tree) return;
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+      body: JSON.stringify({ tree: { ...tree, title: name.slice(0, 60), updatedAt: Date.now() } }),
+    });
+    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string };
+    if (data.success && data.trees) {
+      useAnalysisTreeStore.setState({ trees: data.trees });
+      message.success('已重命名');
+    } else message.error(data.message || '重命名失败');
+  };
+
   const doRename = async (nodeId: string, title: string) => {
     if (!activeTree) return;
     const res = await fetch('/api/ai/analysis-trees/op', {
@@ -749,6 +770,18 @@ export default function AnalysisPage() {
             >
               <span className="ef-tree-item-name" title={t.title}>{t.title}</span>
               <span className="ef-tree-item-meta">{t.nodes.length} 节点</span>
+              <Tooltip title="重命名分析树">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<EditOutlined />}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRenameTreeId(t.id);
+                    setRenameTreeText(t.title);
+                  }}
+                />
+              </Tooltip>
               <Tooltip title="删除">
                 <Button size="small" type="text" danger icon={<DeleteOutlined />} onClick={(e) => { e.stopPropagation(); removeTree(t.id); }} />
               </Tooltip>
@@ -1002,6 +1035,28 @@ export default function AnalysisPage() {
             { title: '轮数', width: 80, render: (_: unknown, r: (typeof reports)[number]) => r.results?.length || 0 },
             { title: '创建时间', dataIndex: 'createdAt', width: 160, render: (v: string) => String(v || '').replace('T', ' ').slice(0, 16) },
           ]}
+        />
+      </Modal>
+
+      {/* 重命名分析树 */}
+      <Modal
+        title="重命名分析树"
+        open={Boolean(renameTreeId)}
+        onCancel={() => setRenameTreeId(null)}
+        okText="保存"
+        cancelText="取消"
+        okButtonProps={{ disabled: !renameTreeText.trim() }}
+        onOk={async () => {
+          if (renameTreeId) await doRenameTree(renameTreeId, renameTreeText);
+          setRenameTreeId(null);
+        }}
+      >
+        <Input
+          value={renameTreeText}
+          maxLength={60}
+          showCount
+          autoFocus
+          onChange={(e) => setRenameTreeText(e.target.value)}
         />
       </Modal>
 
