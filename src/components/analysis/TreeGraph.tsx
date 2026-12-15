@@ -251,6 +251,12 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                 style={{ cursor: 'pointer' }}
                 onClick={() => handleClick(p.node.id)}
               >
+                {/* 悬停提示：完整标题 + 父节点数（合并节点会显示多父） */}
+                <title>
+                  {`${p.node.title}\n类型：${
+                    p.node.kind === 'merge' ? '合并节点' : p.node.kind === 'root' ? '根节点' : '分析节点'
+                  }｜${p.node.turns.length} 轮｜父节点 ${p.node.parents.length}`}
+                </title>
                 <rect
                   width={NODE_W}
                   height={NODE_H}
