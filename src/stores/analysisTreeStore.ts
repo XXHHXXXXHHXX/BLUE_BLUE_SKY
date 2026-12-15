@@ -27,8 +27,6 @@ interface AnalysisTreeState {
   saveTree: (tree: AnalysisTree) => Promise<void>;
   removeTree: (treeId: string) => Promise<void>;
 
-  /** 往当前树写回一个新节点并持久化 */
-  commitNode: (node: AnalysisTreeNode) => void;
   /** 往指定树追加节点（流式期间用户切走时，结果仍写回原树） */
   appendNode: (treeId: string, node: AnalysisTreeNode) => void;
 }
@@ -125,21 +123,6 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
         try { window.localStorage.setItem('blue_sky_active_tree', get().activeTreeId!); } catch { /* 忽略 */ }
       }
     }
-  },
-
-  commitNode: (node) => {
-    const tree = get().activeTree();
-    if (!tree) return;
-    const nextTree: AnalysisTree = {
-      ...tree,
-      nodes: [...tree.nodes, node],
-      updatedAt: Date.now(),
-    };
-    set((s) => ({
-      trees: s.trees.map((t) => (t.id === tree.id ? nextTree : t)),
-      activeNodeId: node.id,
-    }));
-    void get().saveTree(nextTree);
   },
 
   appendNode: (treeId, node) => {
