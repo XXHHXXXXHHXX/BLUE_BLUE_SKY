@@ -2213,6 +2213,14 @@ body.ef-skin .ef-analysis-context {
   border-radius: 6px;
   background: var(--ef-accent-soft);
 }
+/* 分析页：消息复制按钮（悬停显现，不打扰阅读） */
+body.ef-skin .ef-msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  opacity: 0;
+  transition: opacity 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-msg:hover .ef-msg-actions { opacity: 1; }
 /* 分析页：快捷提问 */
 body.ef-skin .ef-analysis-suggest {
   display: flex;

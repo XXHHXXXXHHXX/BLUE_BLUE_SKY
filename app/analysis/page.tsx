@@ -33,6 +33,7 @@ import {
   DeleteOutlined,
   BranchesOutlined,
   ArrowRightOutlined,
+  CopyOutlined,
   DownloadOutlined,
   EditOutlined,
   FileAddOutlined,
@@ -45,6 +46,7 @@ import { useTestReportStore } from '../../src/stores/testReportStore';
 import { useAnalysisTreeStore } from '../../src/stores/analysisTreeStore';
 import { useAiContextStore } from '../../src/stores/aiContextStore';
 import { getClientId } from '../../src/utils/clientId';
+import { copyText } from '../../src/utils/clipboard';
 import TreeGraph from '../../src/components/analysis/TreeGraph';
 import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
@@ -911,6 +913,21 @@ export default function AnalysisPage() {
                           {m.role === 'assistant' ? (
                             <div className="ai-markdown"><ReactMarkdown>{m.content}</ReactMarkdown></div>
                           ) : <Text>{m.content}</Text>}
+                          <div className="ef-msg-actions">
+                            <Tooltip title="复制这条内容">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<CopyOutlined />}
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  const ok = await copyText(m.content);
+                                  if (ok) message.success('已复制');
+                                  else message.warning('复制失败，请手动选择文本');
+                                }}
+                              />
+                            </Tooltip>
+                          </div>
                         </div>
                       </div>
                     ))}
