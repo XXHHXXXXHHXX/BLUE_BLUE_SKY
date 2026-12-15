@@ -74,6 +74,29 @@ export function copyWorkspace(fromDir: string, toDir: string) {
   fs.cpSync(fromDir, toDir, { recursive: true });
 }
 
+/** 为子节点预置工作目录：复制父节点已有文件，不覆盖已有
+ *
+ * 必须真实复制而不是硬链接：否则子节点编辑文件会连带改掉父节点的同名文件，
+ * 破坏分支隔离。报告数据文件都很小，复制成本可忽略。
+ */
+export function seedWorkspace(fromDir: string, toDir: string) {
+  fs.mkdirSync(toDir, { recursive: true });
+  if (!fs.existsSync(fromDir)) return;
+  for (const d of fs.readdirSync(fromDir, { withFileTypes: true })) {
+    const src = path.join(fromDir, d.name);
+    const dst = path.join(toDir, d.name);
+    if (d.isDirectory()) seedWorkspace(src, dst);
+    else if (!fs.existsSync(dst)) {
+      try {
+        // 超大文件（用户上传的原始数据）不随每次派生复制，避免目录体积指数增长
+        if (fs.statSync(src).size <= 8 * 1024 * 1024) fs.copyFileSync(src, dst);
+      } catch {
+        /* 忽略单个文件失败 */
+      }
+    }
+  }
+}
+
 function normalizeTree(input: AnalysisTree): AnalysisTree {
   const rawNodes = (Array.isArray(input.nodes) ? input.nodes : []).slice(-MAX_NODES).map(normalizeNode);
   // 超出上限被裁掉的祖先可能仍被引用：过滤掉悬空父引用，避免节点在图上变成孤立的“伪根”

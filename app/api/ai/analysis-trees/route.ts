@@ -6,11 +6,14 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
+import fs from 'fs';
 import {
   loadTrees,
   upsertTree,
   deleteTree,
   nodeWorkspaceDir,
+  nodeWorkspacePath,
+  seedWorkspace,
 } from '../../../../src/server/storage/analysisTreeStore';
 import { makeRootNode } from '../../../../src/server/ai/analysisTreeLogic';
 import { writeReportsToDir } from '../../../../src/server/ai/reportToCsv';
@@ -45,7 +48,19 @@ export async function POST(request: NextRequest) {
     };
 
     if (body.tree?.id) {
-      return NextResponse.json({ success: true, trees: upsertTree(clientId, body.tree) });
+      // 新追加的子节点：把父节点工作目录继承过来，
+      // 否则切到新节点后「工作目录」是空的，AI 也看不到之前写入的数据
+      const tree = body.tree;
+      for (const node of tree.nodes || []) {
+        const dir = nodeWorkspacePath(tree.id, node.id);
+        if (fs.existsSync(dir)) continue;
+        const parent = (node.parents || [])
+          .map((pid) => tree.nodes.find((n) => n.id === pid))
+          .find(Boolean);
+        if (parent) seedWorkspace(nodeWorkspacePath(tree.id, parent.id), dir);
+        else fs.mkdirSync(dir, { recursive: true });
+      }
+      return NextResponse.json({ success: true, trees: upsertTree(clientId, tree) });
     }
 
     const create = body.create || {};
