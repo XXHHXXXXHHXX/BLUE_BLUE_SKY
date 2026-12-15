@@ -731,7 +731,16 @@ export default function AnalysisPage() {
             <div
               key={t.id}
               className={`ef-tree-item${t.id === activeTreeId ? ' is-active' : ''}`}
-              onClick={() => { treeStore.setActiveTree(t.id); treeStore.setActiveNode(t.nodes[t.nodes.length - 1]?.id || null); }}
+              onClick={() => {
+                treeStore.setActiveTree(t.id);
+                let remembered: string | null = null;
+                try { remembered = window.localStorage.getItem(`blue_sky_active_node:${t.id}`); } catch { /* 忽略 */ }
+                const target =
+                  (remembered && t.nodes.find((n) => n.id === remembered)?.id) ||
+                  t.nodes[t.nodes.length - 1]?.id ||
+                  null;
+                treeStore.setActiveNode(target);
+              }}
             >
               <span className="ef-tree-item-name" title={t.title}>{t.title}</span>
               <span className="ef-tree-item-meta">{t.nodes.length} 节点</span>
