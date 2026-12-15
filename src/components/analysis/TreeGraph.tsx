@@ -98,6 +98,22 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
   const [renameText, setRenameText] = useState('');
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
+  // 当前选中节点的祖先链（高亮整条分支路径，便于看清「我在哪条线上」）
+  const activeChain = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeNodeId) return set;
+    const byId = new Map(tree.nodes.map((n) => [n.id, n]));
+    const walk = (id: string) => {
+      if (set.has(id)) return;
+      const node = byId.get(id);
+      if (!node) return;
+      set.add(id);
+      for (const p of node.parents) walk(p);
+    };
+    walk(activeNodeId);
+    return set;
+  }, [tree.nodes, activeNodeId]);
+
   // 选中节点变化时把它滚到可见区
   useEffect(() => {
     if (!activeNodeId) return;
@@ -211,8 +227,12 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                   key={`${pid}-${p.node.id}`}
                   d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
                   fill="none"
-                  stroke={p.node.kind === 'merge' ? '#8b5cf6' : '#b6c6dc'}
-                  strokeWidth={1.6}
+                  stroke={
+                    activeChain.has(p.node.id) && activeChain.has(pid)
+                      ? '#1677ff'
+                      : p.node.kind === 'merge' ? '#8b5cf6' : '#b6c6dc'
+                  }
+                  strokeWidth={activeChain.has(p.node.id) && activeChain.has(pid) ? 2.2 : 1.6}
                 />
               );
             }),
@@ -235,8 +255,12 @@ const TreeGraph: React.FC<TreeGraphProps> = ({ tree, activeNodeId, onSelect, onF
                   width={NODE_W}
                   height={NODE_H}
                   rx={4}
-                  fill={isMergeSel ? '#ede9fe' : isActive ? '#e6f4ff' : '#ffffff'}
-                  stroke={isMergeSel ? '#8b5cf6' : isActive ? '#1677ff' : '#e3e9f2'}
+                  fill={
+                    isMergeSel ? '#ede9fe' : isActive ? '#e6f4ff' : activeChain.has(p.node.id) ? '#f2f8ff' : '#ffffff'
+                  }
+                  stroke={
+                    isMergeSel ? '#8b5cf6' : isActive ? '#1677ff' : activeChain.has(p.node.id) ? '#9cc3f5' : '#e3e9f2'
+                  }
                   strokeWidth={isActive || isMergeSel ? 2 : 1}
                 />
                 <rect width={4} height={NODE_H} rx={2} fill={kindColor} />
