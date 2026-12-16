@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
-import { Drawer, Input, Button, Space, FloatButton, List, Card, Typography, Tag, Collapse, Alert, Tooltip } from 'antd';
+import { Drawer, Input, Button, Space, FloatButton, List, Card, Typography, Tag, Collapse, Alert, Tooltip, Spin } from 'antd';
 import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import AIPluginPanel from './AIPluginPanel';
@@ -70,6 +70,8 @@ interface ChatMessage {
   role: MessageRole;
   content: string;
   loading?: boolean;
+  /** 推理模型的实时思考文本（仅本轮展示，不落库） */
+  reasoning?: string;
   toolCalls?: ToolCallInfo[];
   toolResults?: ToolResultInfo[];
   steps?: StepInfo[];
@@ -100,6 +102,7 @@ interface AIResponse {
 }
 
 type StreamEvent =
+  | { type: 'reasoning-delta'; text: string }
   | { type: 'text-delta'; text: string }
   | {
       type: 'tool-call';
@@ -238,6 +241,22 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
   const [activeSessionId, setActiveSessionId] = useState<string>(sessions[0].id);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  /** 本轮已运行秒数 / 距上次收到事件的秒数：区分「仍在跑」与「卡住/挂掉」 */
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [idleSec, setIdleSec] = useState(0);
+  const lastEventAtRef = useRef(Date.now());
+  useEffect(() => {
+    if (!isLoading) return;
+    const startedAt = Date.now();
+    lastEventAtRef.current = Date.now();
+    setElapsedSec(0);
+    setIdleSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+      setIdleSec(Math.floor((Date.now() - lastEventAtRef.current) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isLoading]);
   const [showTrace, setShowTrace] = useState(false);
   const [pluginPanelOpen, setPluginPanelOpen] = useState(false);
   /** bypass 模式：跳过写操作确认，权限完全交给 AI（保存在本浏览器） */
@@ -339,6 +358,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
       messages: session.messages.map((m) => {
         const copy = { ...m };
         delete copy.loading;
+        delete copy.reasoning;
         if (!copy.pendingApprovals || copy.pendingApprovals.length === 0) {
           delete copy.apiMessages;
           delete copy.rawParts;
@@ -491,7 +511,12 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
       };
 
       const handleStreamEvent = (event: StreamEvent) => {
+        // 任何事件都代表连接仍然活着（用于「仍在运行」判定）
+        lastEventAtRef.current = Date.now();
         switch (event.type) {
+          case 'reasoning-delta':
+            updateAssistant((msg) => ({ ...msg, reasoning: (msg.reasoning || '') + event.text }));
+            break;
           case 'text-delta':
             localParts.push({ type: 'text', text: event.text });
             updateAssistant((msg) => ({
@@ -1107,10 +1132,29 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
               ))}
             </div>
           )}
+          {!isUser && msg.reasoning && (
+            <div
+              style={{
+                marginTop: 8,
+                padding: '6px 10px',
+                borderLeft: '2px dashed #d9d9d9',
+                fontSize: 12,
+                color: '#8c8c8c',
+                whiteSpace: 'pre-wrap',
+                maxHeight: 160,
+                overflow: 'auto',
+              }}
+            >
+              <div style={{ fontSize: 11, marginBottom: 2 }}>思考过程</div>
+              {msg.reasoning}
+            </div>
+          )}
           {isThinking && (
             <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <Spin size="small" />
               <Text type="secondary" style={{ fontSize: 12 }}>
-                AI 正在运行
+                AI 正在运行 · 已 {elapsedSec}s
+                {idleSec >= 20 ? `（已 ${idleSec}s 无新事件，可能在等模型）` : ''}
               </Text>
               {lastToolCall && (
                 <Tag color="blue" style={{ margin: 0 }}>

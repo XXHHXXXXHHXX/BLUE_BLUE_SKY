@@ -177,6 +177,25 @@ export default function AnalysisPage() {
   const [liveTools, setLiveTools] = useState<string[]>([]);
   /** 本轮实时的 Agent 轨迹（思考/工具/结果） */
   const [liveSteps, setLiveSteps] = useState<AnalysisStep[]>([]);
+  /** 本轮流式已运行秒数（让用户判断是在跑还是已挂掉） */
+  const [elapsedSec, setElapsedSec] = useState(0);
+  /** 距上次收到任何事件的秒数（长时间无响应时提示可能卡住） */
+  const [idleSec, setIdleSec] = useState(0);
+  /** 本轮流式失败的原因（流中断时持久展示，避免 message 一闪而过） */
+  const [streamError, setStreamError] = useState('');
+  const lastEventAtRef = useRef(Date.now());
+  useEffect(() => {
+    if (!streaming) return;
+    const startedAt = Date.now();
+    lastEventAtRef.current = Date.now();
+    setElapsedSec(0);
+    setIdleSec(0);
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+      setIdleSec(Math.floor((Date.now() - lastEventAtRef.current) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [streaming]);
   /** 当前选中的历史节点高亮（点击思维导图时定位到具体消息） */
   const [focusTurn, setFocusTurn] = useState<number | null>(null);
   /** bypass：跳过所有写操作确认（保存在本浏览器） */
@@ -320,6 +339,9 @@ export default function AnalysisPage() {
 
   useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
 
+  /** 上一条轨迹是工具结果（用于显示「正在整理结果」状态） */
+  const lastStepIsResult = () => liveSteps.length > 0 && liveSteps[liveSteps.length - 1].type === 'result';
+
   /** 每个节点自己的画布块（同一次渲染多次产出同 id 时以最后一次为准） */
   const canvasOfNode = useCallback((node: AnalysisTreeNode) => {
     const map = new Map<string, AnalysisCanvasBlock>();
@@ -408,6 +430,7 @@ export default function AnalysisPage() {
         .join('\n\n');
 
       setStreaming(true);
+      setStreamError('');
       setLiveText('');
       setLiveReasoning('');
       setLiveCanvas([]);
@@ -441,7 +464,14 @@ export default function AnalysisPage() {
             message.info('已停止，已保留当前产出');
           }
         } else {
-          message.error((e as Error).message || '分析失败');
+          const msg = (e as Error).message || '分析失败';
+          setStreamError(msg);
+          // 断流但已产出部分内容：照常落节点，避免结果丢失
+          if (ctx.text.trim() || ctx.accCanvas.length > 0) {
+            ctx.text = `${ctx.text}\n\n_（连接中断，以上为已生成的部分结果）_`;
+            commitTurn(ctx);
+          }
+          message.error(msg);
         }
       } finally {
         setStreaming(false);
@@ -508,6 +538,8 @@ export default function AnalysisPage() {
           if (!line.startsWith('data: ')) continue;
           let ev: StreamEvent;
           try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+          // 每收到一个事件就刷新活动时间，用于判断「仍在跑」还是「长时间无响应」
+          lastEventAtRef.current = Date.now();
           if (ev.type === 'reasoning-delta' && ev.text) {
             setLiveReasoning((prev) => prev + ev.text);
           } else if (ev.type === 'text-delta' && ev.text) {
@@ -1132,6 +1164,9 @@ export default function AnalysisPage() {
               <Button type="text" icon={<DownloadOutlined />} onClick={exportTree}>导出</Button>
             </Tooltip>
           )}
+          {streaming && (
+            <Tag color="processing" bordered={false}>{elapsedSec}s</Tag>
+          )}
           {activeTree && (
             <div className="ef-branch-path" title="当前分支（从根到选中节点）">
               {nodeChain.map((n) => n.title).filter(Boolean).slice(-4).join(' › ')}
@@ -1322,6 +1357,25 @@ export default function AnalysisPage() {
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
+                    {/* 运行状态条：始终保留一个转圈 + 当前阶段 + 已用时，用来区分「仍在跑」和「挂掉」 */}
+                    <div className={`ef-running-bar${idleSec >= 20 ? ' is-idle' : ''}`}>
+                      <Spin size="small" />
+                      <span className="ef-running-label">
+                        {liveSteps.length > 0 && liveSteps[liveSteps.length - 1].type === 'tool'
+                          ? `正在调用 ${liveSteps[liveSteps.length - 1].toolName || '工具'}…`
+                          : lastStepIsResult()
+                            ? '正在整理结果…'
+                            : liveReasoning
+                              ? '正在思考…'
+                              : liveText
+                                ? '正在输出…'
+                                : '正在思考…'}
+                      </span>
+                      <span className="ef-running-elapsed">已运行 {elapsedSec}s</span>
+                      {idleSec >= 20 && (
+                        <span className="ef-running-idle">已 {idleSec}s 无新事件，可能在等模型或网络较慢</span>
+                      )}
+                    </div>
                     {liveSteps.length > 0 && (
                       <div className="ef-live-steps">
                         {liveSteps.map((s, i) => (
@@ -1342,9 +1396,24 @@ export default function AnalysisPage() {
                         <div className="ef-live-reasoning-body">{liveReasoning}</div>
                       </div>
                     )}
-                    {liveText ? <div className="ai-markdown"><ReactMarkdown>{liveText}</ReactMarkdown></div> : <Spin size="small" />}
+                    {liveText && <div className="ai-markdown"><ReactMarkdown>{liveText}</ReactMarkdown></div>}
                     {liveCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
-                    {!liveText && liveSteps.length === 0 && <Spin size="small" />}
+                  </div>
+                </div>
+              )}
+              {!streaming && streamError && (
+                <div className="ef-msg assistant">
+                  <div className="ef-msg-role">AI</div>
+                  <div className="ef-msg-body">
+                    <div className="ef-stream-error">
+                      <Text strong style={{ color: 'var(--ef-danger)' }}>本轮运行已中断</Text>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                        {streamError}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
+                        已产出的内容（如有）已作为节点保留，可直接重新提问。
+                      </Text>
+                    </div>
                   </div>
                 </div>
               )}
