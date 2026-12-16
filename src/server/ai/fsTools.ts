@@ -35,7 +35,10 @@ export function getWorkspaceRoot(): string {
 
 /** 把相对路径解析到沙箱内；越界返回 null */
 export function resolveSafePath(relativePath: string): string | null {
-  const root = getWorkspaceRoot();
+  // 必须先把 root 规范化再做前缀比较：getWorkspaceRoot 可能返回含正斜杠的路径
+  // （AI_WORKSPACE_ROOT 手写 / 调用方拼接），而 path.resolve 会统一成本机分隔符，
+  // 直接用原始字符串比较会把所有路径都判成越界（分析页文件工具全部失效）。
+  const root = path.resolve(getWorkspaceRoot());
   const raw = String(relativePath ?? '').replace(/\\/g, '/').trim();
   if (raw.includes('\0')) return null;
   // 绝对路径一律按相对沙箱根处理，避免直接访问系统路径

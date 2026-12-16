@@ -150,9 +150,10 @@ function createMapper(state: {
   approvalToolNames: Set<string>;
   bypass?: boolean;
   blocked: Set<string>;
+  executedTools: string[];
   send: (event: AgentSseEvent) => void;
 }) {
-  const { clientSideToolNames, approvalToolNames, bypass, blocked, send } = state;
+  const { clientSideToolNames, approvalToolNames, bypass, blocked, executedTools, send } = state;
 
   return function map(event: AgentEvent): void {
     switch (event.type) {
@@ -205,6 +206,7 @@ function createMapper(state: {
       }
       case 'tool_execution_end': {
         if (blocked.has(event.toolCallId)) return;
+        executedTools.push(event.toolName);
         const text = Array.isArray(event.result?.content)
           ? event.result.content
               .map((c: { type: string; text?: string }) => (c.type === 'text' ? c.text : ''))
@@ -286,12 +288,18 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           }
         };
         const blocked = new Set<string>();
+        const executedTools: string[] = [];
+        let emittedText = false;
         const map = createMapper({
           clientSideToolNames: prepared.clientSideToolNames,
           approvalToolNames: prepared.approvalToolNames,
           bypass: input.bypass,
           blocked,
-          send,
+          executedTools,
+          send: (event: AgentSseEvent) => {
+            if (event.type === 'text-delta' && typeof event.text === 'string' && event.text.trim()) emittedText = true;
+            send(event);
+          },
         });
 
         // 审批续跑时服务端已执行的结果先推给前端
@@ -322,6 +330,17 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
             const history = messages.slice(0, -1);
             prepared.agent.state.messages = history;
             await prepared.agent.prompt(last as AgentMessage);
+          }
+          if (!emittedText) {
+            // 模型只调了工具、没给任何结论就结束：用户看到的会是「一片空白」。
+            // 这里补一句可见说明，让用户知道做完了什么、还能继续问什么。
+            const doneTools = [...new Set(executedTools)];
+            send({
+              type: 'text-delta',
+              text: doneTools.length
+                ? `\n\n已完成 ${doneTools.length} 项操作（${doneTools.join('、')}）。结果已展示在界面上，需要我进一步解读或继续处理，直接说。`
+                : '\n\n这一轮没有产生可展示的结果，请补充更具体的要求，我再试一次。',
+            });
           }
           if (prepared.hitTurnLimit()) {
             // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束

@@ -30,6 +30,8 @@ export interface AiToolSpec {
   clientSide?: boolean;
   /** 仅在这些场景注册；不填表示所有场景。用于把画布/剖析等专用工具限制在数据分析页 */
   capabilities?: ToolCapability[];
+  /** 在这些场景里隐藏。用于「通用工具但在某个场景明显只会添乱」的情况（如分析页里跳转回分析页） */
+  excludeCapabilities?: ToolCapability[];
 }
 
 export interface AiPlugin {

@@ -39,6 +39,8 @@ export const uiPlugin: AiPlugin = {
       description:
         `切换页面。可用路径：${PAGE_ROUTES.map((r) => `${r.path}（${r.label}）`).join('、')}`,
       clientSide: true,
+      // 分析页里模型容易把「画图」误解为「跳去分析页」，直接隐藏，避免空转一轮
+      excludeCapabilities: ['analysis'],
       inputSchema: z.object({
         path: z.string().describe('目标页面路径，如 /design、/test/jobs'),
       }),
