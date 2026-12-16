@@ -1,10 +1,66 @@
 /** 报告相关工具的实现（从 analyze 路由抽出，便于插件化与单测） */
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
+import fs from 'fs';
 import path from 'path';
 import { getReportById, loadReports, loadFolders, type TestReportData, type ReportFolderData } from '../storage/reportStore';
 
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'utils', 'analysis_engine.py');
-const PYTHON_CMD = process.platform === 'win32' ? 'python' : 'python3';
+
+/** 解析可用的 Python 解释器
+ *
+ * Windows 上 `python` / `python3` 常指向 Microsoft Store 的占位程序，或干脆不在 PATH
+ * （本机实测：node 里 spawn('python') 直接 ENOENT，只有 `py` 能用）。
+ * 这里按优先级探测一次并缓存：环境变量 AI_PYTHON_CMD → python3 → python → py → 常见安装路径。
+ */
+let cachedPython: string | null = null;
+
+function resolvePythonCmd(): string {
+  if (cachedPython) return cachedPython;
+  if (process.env.AI_PYTHON_CMD) {
+    cachedPython = process.env.AI_PYTHON_CMD;
+    return cachedPython;
+  }
+
+  const candidates = process.platform === 'win32'
+    ? ['python3', 'python', 'py']
+    : ['python3', 'python'];
+  for (const cmd of candidates) {
+    const probe = spawnSync(cmd, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+    if (!probe.error && probe.status === 0) {
+      cachedPython = cmd;
+      return cmd;
+    }
+  }
+
+  // PATH 不可用：按常见安装位置兜底
+  if (process.platform === 'win32') {
+    const roots = [
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Python', 'bin', 'python.exe'),
+      process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python'),
+      'C:/Python313/python.exe',
+      'C:/Python312/python.exe',
+      'C:/Python311/python.exe',
+    ].filter(Boolean) as string[];
+    for (const root of roots) {
+      if (root.endsWith('.exe') && fs.existsSync(root)) {
+        cachedPython = root;
+        return root;
+      }
+      if (!fs.existsSync(root)) continue;
+      // 目录形式：扫 python3xx 子目录
+      for (const sub of fs.readdirSync(root)) {
+        const exe = path.join(root, sub, 'python.exe');
+        if (fs.existsSync(exe)) {
+          cachedPython = exe;
+          return exe;
+        }
+      }
+    }
+  }
+
+  cachedPython = process.platform === 'win32' ? 'py' : 'python3';
+  return cachedPython;
+}
 
 export function buildFolderTree(
   folders: ReportFolderData[],
@@ -107,7 +163,7 @@ export async function runSmartAnalysis(
   });
 
   return new Promise((resolve, reject) => {
-    const python = spawn(PYTHON_CMD, [PYTHON_SCRIPT], {
+    const python = spawn(resolvePythonCmd(), [PYTHON_SCRIPT], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
     });
@@ -135,11 +191,19 @@ export async function runSmartAnalysis(
         resolve({ rawOutput: stdout.trim() });
       }
     });
-    python.on('error', (err) => reject(err));
-    setTimeout(() => {
+    python.on('error', (err) => {
+      // 解释器缺失时给出可操作的提示，而不是裸 ENOENT
+      const msg =
+        (err as NodeJS.ErrnoException).code === 'ENOENT'
+          ? '未找到 Python 解释器（智能分析引擎需要 Python 3）。请安装 Python 或设置环境变量 AI_PYTHON_CMD 指向解释器路径。'
+          : err.message;
+      reject(new Error(msg));
+    });
+    const timer = setTimeout(() => {
       python.kill('SIGTERM');
       reject(new Error('Python 分析引擎超时'));
-    }, 30000);
+    }, 30_000);
+    python.on('close', () => clearTimeout(timer));
   });
 }
 

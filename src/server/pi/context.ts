@@ -254,6 +254,8 @@ export interface CompactOptions {
   apiKey?: string;
   contextWindow: number;
   signal?: AbortSignal;
+  /** system prompt + 工具声明的固定占用（token）；压缩阈值要扣掉它 */
+  reservedOverheadTokens?: number;
 }
 
 /**
@@ -270,9 +272,12 @@ export async function compactHistory(
   const tokensBefore = totalTokens(messages);
   // 预留：窗口的 8%，夹在 [2k, 16k]（小窗口不能被固定 16k 直接吃光）
   const reserveTokens = Math.min(16_384, Math.max(2_048, Math.floor(options.contextWindow * 0.08)));
-  const settings = { enabled: true, reserveTokens, keepRecentTokens: Math.floor(options.contextWindow * 0.15) };
+  // system prompt 与工具声明是每轮必带的固定开销，压缩阈值和可用预算都要扣掉
+  const overhead = Math.max(0, options.reservedOverheadTokens ?? 0);
+  const effectiveWindow = Math.max(1000, options.contextWindow - overhead);
+  const settings = { enabled: true, reserveTokens, keepRecentTokens: Math.floor(effectiveWindow * 0.15) };
 
-  if (!shouldCompact(tokensBefore, options.contextWindow, settings)) {
+  if (!shouldCompact(tokensBefore, effectiveWindow, settings)) {
     return { messages, compacted: false, tokensBefore };
   }
 
@@ -305,7 +310,7 @@ export async function compactHistory(
       options.streamFn,
     );
     // 摘要自身也受窗口约束（小窗口下不能一段摘要就占满），最多占预算的 35%
-    const summaryAllowance = Math.floor(Math.max(1000, options.contextWindow - reserveTokens) * 0.35 * 2);
+    const summaryAllowance = Math.floor(Math.max(1000, effectiveWindow - reserveTokens) * 0.35 * 2);
     const summaryMessage: AgentMessage = {
       role: 'user',
       content:
@@ -315,14 +320,14 @@ export async function compactHistory(
     };
     const merged = [summaryMessage, ...recent];
     // 摘要 + 原文仍可能超过窗口（例如最近一轮本身就巨大），再压一次
-    if (totalTokens(merged) > options.contextWindow - reserveTokens) {
-      return { messages: fitToBudget(merged, options.contextWindow, reserveTokens), compacted: true, tokensBefore };
+    if (totalTokens(merged) > effectiveWindow - reserveTokens) {
+      return { messages: fitToBudget(merged, effectiveWindow, reserveTokens), compacted: true, tokensBefore };
     }
     return { messages: merged, compacted: true, tokensBefore };
   } catch (err) {
     console.warn('[AI Agent] 摘要压缩失败，降级为截断最近轮次:', err instanceof Error ? err.message : err);
     // 降级也要保证不超窗口：单条消息可能本身就几万 token，按比例压到预算内
-    return { messages: fitToBudget(recent, options.contextWindow, reserveTokens), compacted: true, tokensBefore };
+    return { messages: fitToBudget(recent, effectiveWindow, reserveTokens), compacted: true, tokensBefore };
   }
 }
 

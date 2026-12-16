@@ -16,12 +16,15 @@ import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
 import type { AiToolSpec, ToolCapability } from '../ai/pluginTypes';
+import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
 import { getPiRuntime } from './model';
 
-/** 单轮最多几次「模型 → 工具 → 模型」循环（与旧实现的 isStepCount(8) 对齐） */
-const MAX_TURNS = 8;
+/** 单轮最多几次「模型 → 工具 → 模型」循环。
+ * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示，
+ * 这里放宽到 12，并在触顶时补一条可见说明（见 runPiStream）。 */
+const MAX_TURNS = 12;
 
 export interface PiRunInput {
   messages: RawMessage[];
@@ -50,6 +53,8 @@ export interface PreparedPiRun {
   /** 压缩后的 pi 消息（不含最后的 prompt 消息时用于构造） */
   model: Model<any>;
   streamFn: StreamFn;
+  /** 本轮是否因触顶轮数而被强制结束（运行时据此给用户一条说明） */
+  hitTurnLimit: () => boolean;
 }
 
 /** 组装一次 pi 运行（不触发模型，便于测试与日志） */
@@ -70,6 +75,13 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     systemCharLimit(inputBudget),
   );
 
+  // system prompt 与工具声明是每轮固定开销，压缩阈值要先扣掉它们，
+  // 否则大工具表（69~82 个）会让「压到窗口内」的历史实际仍然超标
+  const toolDeclaration = JSON.stringify(tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters })));
+  const overheadTokens =
+    estimateTokens({ role: 'system', content: system, timestamp: 0 } as never) +
+    estimateTokens({ role: 'user', content: toolDeclaration, timestamp: 0 } as never);
+
   const { messages, preExecuted } = await convertHistory(input.messages, {
     clientId: input.clientId,
     specs,
@@ -80,11 +92,13 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     streamFn,
     apiKey: process.env.AI_API_KEY,
     contextWindow: model.contextWindow,
+    reservedOverheadTokens: overheadTokens,
   });
 
   const continuation = compact.messages.length > 0 && compact.messages[compact.messages.length - 1].role === 'toolResult';
 
   let turns = 0;
+  let cappedByLimit = false;
   const agent = new Agent({
     initialState: {
       systemPrompt: system,
@@ -106,7 +120,11 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     },
     finishTurn: async () => {
       turns += 1;
-      return turns >= MAX_TURNS ? { action: 'end' as const } : undefined;
+      if (turns >= MAX_TURNS) {
+        cappedByLimit = true;
+        return { action: 'end' as const };
+      }
+      return undefined;
     },
   });
 
@@ -114,6 +132,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     agent,
     system,
     specs,
+    hitTurnLimit: () => cappedByLimit,
     clientSideToolNames,
     approvalToolNames,
     preExecuted,
@@ -241,9 +260,10 @@ function parseToolText(text: string): unknown {
 /** 运行一次 pi Agent，返回 SSE 流 */
 export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uint8Array>> {
   const prepared = await preparePiRun(input);
+  const afterTokens = prepared.agent.state.messages.reduce((acc, m) => acc + estimateTokens(m), 0);
   console.info(
     `[AI Agent] pi 运行：窗口 ${prepared.model.contextWindow} · 历史 ${prepared.tokensBefore} tokens` +
-      `${prepared.compacted ? ' · 已自动压缩' : ''} · 工具 ${prepared.specs.length} 个`,
+      `${prepared.compacted ? ' · 已自动压缩 → ' + afterTokens + ' tokens' : ''} · 工具 ${prepared.specs.length} 个`,
   );
   if (prepared.preExecuted.length) {
     console.info(`[AI Agent] 审批通过并已执行 ${prepared.preExecuted.length} 个工具`);
@@ -252,9 +272,13 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
   const encoder = new TextEncoder();
 
   const pump = (): ReadableStream<Uint8Array> => {
+    let unsubscribe: (() => void) | null = null;
+    let finished = false;
+
     return new ReadableStream<Uint8Array>({
       async start(controller) {
         const send = (data: AgentSseEvent) => {
+          if (finished) return;
           try {
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
           } catch {
@@ -280,7 +304,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           });
         }
 
-        const unsubscribe = prepared.agent.subscribe(async (event: AgentEvent) => {
+        unsubscribe = prepared.agent.subscribe(async (event: AgentEvent) => {
           map(event);
         });
 
@@ -299,17 +323,35 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
             prepared.agent.state.messages = history;
             await prepared.agent.prompt(last as AgentMessage);
           }
+          if (prepared.hitTurnLimit()) {
+            // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束
+            send({
+              type: 'text-delta',
+              text: '\n\n（本轮操作已达到单次上限，先停在这里。可以回复「继续」让我接着做，或把任务拆小一些。）',
+            });
+          }
           send({ type: 'done' });
         } catch (err) {
           send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
         } finally {
-          unsubscribe();
+          finished = true;
+          unsubscribe?.();
           try {
             controller.close();
           } catch {
             /* 已关闭 */
           }
         }
+      },
+      cancel() {
+        // 客户端断开（关抽屉/刷新/点取消）：中止 pi 运行，别让工具继续跑
+        finished = true;
+        try {
+          prepared.agent.abort();
+        } catch {
+          /* 已结束 */
+        }
+        unsubscribe?.();
       },
     });
   };

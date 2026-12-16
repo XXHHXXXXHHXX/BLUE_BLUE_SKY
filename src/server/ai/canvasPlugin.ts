@@ -23,8 +23,11 @@ export const canvasPlugin: AiPlugin = {
     '展示步骤或过程用 renderTimeline，展示结论文字用 renderMarkdown。' +
     '如果已经调用过 runSmartAnalysis，直接把它的返回结果传给 renderAnalysisResult，一次渲染整套分析视图（推荐）。' +
     '用户说「画出来/可视化/让我看看/展示一下」时，直接调用这些工具，不要只在文字里描述。' +
+    '画图前必须有真实数据：没有数据就先读文件/查报告，不要用占位或编造的数字画。' +
     '同一个 id 再次调用会更新该块（可用于让图表/公式随分析推进而变幻）；' +
-    '开始新话题时先调用 clearCanvas 清空画布。' +
+    '当前已经在数据分析页，不要再调用 navigateTo/selectReport 跳转或选报告；' +
+    '除非用户明确说「换个话题/重来」，否则不要调用 clearCanvas，直接渲染即可（同 id 会覆盖旧块）。' +
+    '把「剖析 → 建模 → 画图」压缩在尽量少的轮次里：读完数据后一次把需要的图表和结论都渲染出来。' +
     '公式请用纯文本写法（如 R² = 1 − SS_res / SS_tot、φ_j = Σ w_j x_j），不要用 LaTeX 的 \\frac{} / \\sum_{} 语法。',
   tools: [
     {

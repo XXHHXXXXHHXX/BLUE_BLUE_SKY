@@ -56,13 +56,29 @@ export async function POST(request: NextRequest) {
         '\n你的工作目录里保留着这些分析产出的文件，可随时读取。'
       : undefined;
 
-    // 提示 AI 工作目录里已有数据文件（选报告/追加/上传时写入）
-    const workspaceHint = workspaceRoot
-      ? '你的工作目录里有 reports-index.json 以及每份报告的 .csv 与 .json 文件，也可能有用户手动上传或编辑的文件：' +
-        '分析前先用 listDataFiles 看有哪些数据（非 CSV 用 listDirectory 看），再用 profileData 剖析 CSV（列类型/样本/分布/相关），' +
-        '然后结合用户想论证的结论选合适的图（renderChart 等）画出，不要凭空编造数据。' +
-        '若数据文件不在索引里（用户新上传的），直接按文件名读取即可。'
-      : '';
+    // 提示 AI 工作目录里有什么。必须按真实内容描述：
+    // 旧文案无条件说「有 reports-index.json」，而新建的空节点目录里其实什么都没有，
+    // 模型会照着提示反复找文件、查报告列表，白白烧掉好几轮。
+    let workspaceHint = '';
+    if (workspaceRoot) {
+      const { readdirSync, existsSync } = await import('fs');
+      let files: string[] = [];
+      try {
+        files = existsSync(workspaceRoot)
+          ? readdirSync(workspaceRoot).filter((f) => !f.startsWith('.')).slice(0, 30)
+          : [];
+      } catch {
+        files = [];
+      }
+      workspaceHint = files.length
+        ? `你的工作目录里有这些文件：${files.join('、')}。` +
+          '分析前先用 listDataFiles 看可分析的数据（非 CSV 用 listDirectory 看全部），' +
+          '再用 profileData 剖析（列类型/样本/分布/相关），然后结合用户想论证的结论选图（renderChart 等）画出，不要凭空编造数据。' +
+          '若需要的文件不在列表里，再考虑用 readFile 按文件名读取。'
+        : '你的工作目录当前是空的（没有任何数据文件）。' +
+          '如果用户提到报告，用 listReports + getReportDetail 取数据，再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；' +
+          '不要在工作目录里反复找文件。';
+    }
     const fullExtra = [extraSystem, workspaceHint].filter(Boolean).join('\n\n') || undefined;
 
     // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
