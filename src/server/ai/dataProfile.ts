@@ -38,6 +38,10 @@ export interface DataProfile {
   columns: number;
   profiles: ColumnProfile[];
   correlations?: Array<{ a: string; b: string; r: number }>;
+  /** 内容完全相同的列（常见的重复采集列，画图时只保留一列） */
+  duplicateColumns?: Array<{ keep: string; duplicates: string[] }>;
+  /** 数值列两两之间的单峰/拐点特征，帮助选图与判断最优区间 */
+  relationships?: Array<{ x: string; y: string; shape: 'linear' | 'peak' | 'valley' | 'flat'; bestX?: number; peakY?: number; r: number }>;
   suggestions: string[];
   warnings: string[];
 }
@@ -183,6 +187,75 @@ export function profileCsv(fileLabel: string, text: string): DataProfile {
     correlations = correlations.slice(0, 12);
   }
 
+  // 重复列：内容完全相同（数值也相同）的列只保留第一列
+  const duplicateColumns: Array<{ keep: string; duplicates: string[] }> = [];
+  const seenCols = new Map<string, string>();
+  for (let ci = 0; ci < headers.length; ci++) {
+    const signature = rows.map((r) => (r[ci] ?? '').trim()).join('');
+    if (seenCols.has(signature)) {
+      const keep = seenCols.get(signature)!;
+      const entry = duplicateColumns.find((d) => d.keep === keep);
+      if (entry) entry.duplicates.push(headers[ci]);
+      else duplicateColumns.push({ keep, duplicates: [headers[ci]] });
+    } else {
+      seenCols.set(signature, headers[ci]);
+    }
+  }
+
+  // 数值列两两关系：判断线性 / 单峰（有最优区间）/ 单谷 / 平坦
+  const relationships: NonNullable<DataProfile['relationships']> = [];
+  // 只保留 i<j 的组合（双向会重复）；跳过重复列
+  const duplicateNames = new Set(duplicateColumns.flatMap((d) => d.duplicates));
+  for (let i = 0; i < numericCols.length; i++) {
+    for (let j = i + 1; j < numericCols.length; j++) {
+      const xName = numericCols[i].name;
+      const yName = numericCols[j].name;
+      if (duplicateNames.has(xName) || duplicateNames.has(yName)) continue;
+      const xi = headers.indexOf(xName);
+      const yi = headers.indexOf(yName);
+      const pairs: Array<[number, number]> = [];
+      for (const r of rows) {
+        const x = (r[xi] ?? '').trim();
+        const y = (r[yi] ?? '').trim();
+        if (isNumeric(x) && isNumeric(y)) pairs.push([Number(x), Number(y)]);
+      }
+      if (pairs.length < 5) continue;
+      pairs.sort((a, b) => a[0] - b[0]);
+      const rxy = pearson(pairs.map((p) => p[0]), pairs.map((p) => p[1]));
+      // 按 x 分箱看 y 均值走向，识别单峰/单谷
+      const buckets = new Map<number, number[]>();
+      const uniqueX = [...new Set(pairs.map((p) => p[0]))];
+      const span = uniqueX.length;
+      for (const [x, y] of pairs) {
+        const idx = span <= 8 ? uniqueX.indexOf(x) : Math.floor(((x - uniqueX[0]) / (uniqueX[span - 1] - uniqueX[0] || 1)) * 7);
+        if (!buckets.has(idx)) buckets.set(idx, []);
+        buckets.get(idx)!.push(y);
+      }
+      const means = [...buckets.entries()].sort((a, b) => a[0] - b[0]).map(([, ys]) => ys.reduce((a, b) => a + b, 0) / ys.length);
+      let shape: 'linear' | 'peak' | 'valley' | 'flat' = 'linear';
+      let bestX: number | undefined;
+      let peakY: number | undefined;
+      if (means.length >= 3) {
+        const maxIdx = means.indexOf(Math.max(...means));
+        const minIdx = means.indexOf(Math.min(...means));
+        const range = Math.max(...means) - Math.min(...means);
+        const avg = means.reduce((a, b) => a + b, 0) / means.length;
+        if (range < Math.abs(avg) * 0.03) shape = 'flat';
+        else if (maxIdx > 0 && maxIdx < means.length - 1 && Math.abs(rxy) < 0.85) {
+          shape = 'peak';
+          const key = [...buckets.keys()].sort((a, b) => a - b)[maxIdx];
+          bestX = uniqueX[Math.min(uniqueX.length - 1, Math.max(0, Math.round((key / Math.max(1, buckets.size - 1)) * (uniqueX.length - 1))))] ?? undefined;
+          peakY = +Math.max(...means).toFixed(4);
+        } else if (minIdx > 0 && minIdx < means.length - 1 && Math.abs(rxy) < 0.85) {
+          shape = 'valley';
+        }
+      }
+      if (shape !== 'linear' || Math.abs(rxy) >= 0.5) {
+        relationships.push({ x: xName, y: yName, shape, bestX, peakY, r: +rxy.toFixed(3) });
+      }
+    }
+  }
+
   // 建议与警告
   const suggestions: string[] = [];
   const warnings: string[] = [];
@@ -198,6 +271,25 @@ export function profileCsv(fileLabel: string, text: string): DataProfile {
   const skewed = numericCols.filter((p) => Math.abs(p.skew || 0) > 1);
   if (skewed.length) warnings.push(`列 ${skewed.map((p) => p.name).join('、')} 高度偏态，考虑对数轴或中位数。`);
   if (numericCols.length >= 3) warnings.push('避免双 Y 轴；维度太多时建议拆成多个子图。');
+  if (duplicateColumns.length) {
+    warnings.push(
+      '存在内容完全相同的重复列：' +
+        duplicateColumns.map((d) => `${d.keep} = ${d.duplicates.join('/')}`).join('；') +
+        '。分析时只保留一列，避免重复计入。',
+    );
+  }
+  const relSuggestions = new Set<string>();
+  for (const rel of relationships.filter((x) => x.shape === 'peak' || x.shape === 'valley')) {
+    const text =
+      rel.shape === 'peak' && rel.bestX !== undefined
+        ? `${rel.y} 随 ${rel.x} 呈单峰关系（约在 ${rel.x}=${rel.bestX} 附近见顶，峰值约 ${rel.peakY}），` +
+          '适合散点图 + 分箱均值折线，并在结论里指出最优区间，不要简单说「正相关」。'
+        : `${rel.y} 随 ${rel.x} 呈单谷关系，注意存在低谷区间。`;
+    if (!relSuggestions.has(text)) {
+      relSuggestions.add(text);
+      suggestions.push(text);
+    }
+  }
   warnings.push('避免饼图表达连续分布；超过 8 类不建议用饼图。');
 
   return {
@@ -206,6 +298,8 @@ export function profileCsv(fileLabel: string, text: string): DataProfile {
     columns: headers.length,
     profiles,
     correlations,
+    duplicateColumns: duplicateColumns.length ? duplicateColumns : undefined,
+    relationships: relationships.length ? relationships : undefined,
     suggestions,
     warnings,
   };
