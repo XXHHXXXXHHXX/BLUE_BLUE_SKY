@@ -1303,17 +1303,33 @@ body.ef-skin .ant-empty .ant-empty-image {
   filter: grayscale(1);
 }
 
-/* 进度条：墨色，完成时黄块 */
+/* 进度条：运行中蓝、完成绿、异常红（按状态区分，不要一律蓝） */
 body.ef-skin .ant-progress-track {
-  background: var(--ef-accent) !important;
+  background: var(--ef-accent);
   border-radius: 0 !important;
 }
 body.ef-skin .ant-progress-inner {
   background: var(--ef-chip);
   border-radius: 0 !important;
 }
+/* percent 到 100 时 antd 自动加 status-success；这里显式压成绿色，
+   否则上面的通用规则会把它也染成蓝色，看起来像还在跑 */
+body.ef-skin .ant-progress-status-success .ant-progress-track,
 body.ef-skin .ant-progress-track-success {
   background: #52c41a !important;
+}
+body.ef-skin .ant-progress-status-success .ant-progress-indicator {
+  color: #52c41a !important;
+}
+body.ef-skin .ant-progress-status-exception .ant-progress-track {
+  background: var(--ant-color-error) !important;
+}
+/* 环形进度同理：完成绿、异常红 */
+body.ef-skin .ant-progress-status-success .ant-progress-circle-path {
+  stroke: #52c41a !important;
+}
+body.ef-skin .ant-progress-status-exception .ant-progress-circle-path {
+  stroke: var(--ant-color-error) !important;
 }
 body.ef-skin .ant-progress-text {
   color: var(--ef-ink-2);
