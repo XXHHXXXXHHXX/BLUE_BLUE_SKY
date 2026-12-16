@@ -57,6 +57,9 @@ import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode 
 
 const { Text, Title } = Typography;
 
+/** 分析树回传给模型的最近完整对话轮数；更早的只保留脉络摘要，避免上下文翻倍 */
+const MAX_CHAIN_TURNS = 10;
+
 interface StreamEvent {
   type: string;
   text?: string;
@@ -418,15 +421,25 @@ export default function AnalysisPage() {
 
       const chain = collectAncestors(tree, tipId);
       const baseMessages: Msg[] = [];
-      for (const n of chain) for (const t of n.turns) baseMessages.push({ role: t.role, content: t.content });
+      // 只回传最近若干轮完整对话：更早的上下文已在下面压成「脉络摘要」，
+      // 两者都全量回传会让同一份内容进两遍，轻松把上下文顶爆。
+      const allTurns = chain.flatMap((n) => n.turns);
+      for (const t of allTurns.slice(-MAX_CHAIN_TURNS)) baseMessages.push({ role: t.role, content: t.content });
       // 起点节点只有一条 assistant 说明；对话历史必须以 user 开头才稳妥，这里补成起点背景
       if (baseMessages.length > 0 && baseMessages[0].role === 'assistant') {
         baseMessages[0] = { role: 'user', content: `【分析起点·已选报告与数据文件】\n${String(baseMessages[0].content)}` };
       }
       baseMessages.push({ role: 'user', content: userText });
 
+      // 祖先脉络只保留「各节点标题 + 每轮开头摘要」，作为 system 里的背景，
+      // 不再塞完整正文（完整正文已在 baseMessages 的最近轮次里）。
       const ancestorContext = chain
-        .map((n) => `【${n.kind === 'merge' ? '合并点' : n.kind === 'root' ? '起点' : '分析步骤'} · ${n.title}】\n${n.turns.map((t) => `${t.role === 'user' ? '用户' : '助手'}：${t.content}`).join('\n')}`)
+        .map((n) => {
+          const lines = n.turns
+            .map((t) => `${t.role === 'user' ? '用户' : '助手'}：${String(t.content).slice(0, 180)}`)
+            .join('\n');
+          return `【${n.kind === 'merge' ? '合并点' : n.kind === 'root' ? '起点' : '分析步骤'} · ${n.title}】\n${lines}`;
+        })
         .join('\n\n');
 
       setStreaming(true);

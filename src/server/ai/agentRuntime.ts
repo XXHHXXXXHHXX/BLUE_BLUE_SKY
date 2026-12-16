@@ -17,7 +17,7 @@
  */
 import { streamText, tool, isStepCount } from 'ai';
 import { buildToolRegistry } from './pluginRegistry';
-import { trimMessagesForModel } from './messageTrim';
+import { trimMessagesForModel, clipSystemPrompt } from './messageTrim';
 import { aiProvider } from './provider';
 import { runWithWorkspaceRoot } from './workspaceContext';
 import type { AiToolSpec, ToolCapability } from './pluginTypes';
@@ -158,7 +158,9 @@ export function prepareAgent(input: AgentRunInput): PreparedAgent {
   const { tools, promptHints, skipped } = buildToolRegistry(input.capability);
   const { tools: sdkTools, clientSideToolNames, approvalToolNames } = buildToolSet(tools, input.clientId);
 
-  const system = buildSystemPrompt(promptHints, input.bypass, input.extraSystem);
+  // system prompt 也要限长：分析树的祖先脉络（extraSystem）随分支增长，
+  // 不截断会单独把上下文顶爆
+  const system = clipSystemPrompt(buildSystemPrompt(promptHints, input.bypass, input.extraSystem));
 
   // 注意：ai@7.0.44 的 ToolApprovalStatus 中 user-approval 的 reason 是 `never`
   // （后续版本才放宽为 string），这里不能带 reason，提示文案在前端/SSE 层补。

@@ -16,6 +16,10 @@ export const MAX_TOOL_RESULT_CHARS = 4000;
 export const MAX_TEXT_CHARS = 20000;
 /** 输入 token 预算（模型上限 512k，留足输出与工具 schema 余量） */
 export const MAX_INPUT_TOKENS = 180000;
+/** system prompt（含祖先脉络等 extraSystem）保留的最大字符数 */
+export const MAX_SYSTEM_CHARS = 20000;
+/** 分析树链路回传的对话轮次上限（更早的交给祖先脉络摘要） */
+export const MAX_CHAIN_TURNS = 10;
 /** 最多保留的消息条数 */
 export const MAX_MESSAGES = 120;
 
@@ -33,6 +37,11 @@ function partToText(part: ContentPart): string {
   } catch {
     return String(part);
   }
+}
+
+/** 截断 system prompt：保留开头（角色/规则）与结尾（当前上下文） */
+export function clipSystemPrompt(system: string, max = MAX_SYSTEM_CHARS): string {
+  return clip(system, max);
 }
 
 /** 截断字符串，保留头尾便于模型理解 */
@@ -79,6 +88,20 @@ function trimMessageContent(content: unknown): unknown {
         return { ...part, input: { _note: clip(inputText, MAX_TOOL_RESULT_CHARS) } };
       }
       return part;
+    }
+    return part;
+  });
+}
+
+/** 把单条消息压到指定字符预算内（超长字符串直接头尾裁剪） */
+function stripToBudget(msg: ChatMessage, maxChars: number): unknown {
+  if (typeof msg.content === 'string') return clip(msg.content, maxChars);
+  if (!Array.isArray(msg.content)) return msg.content;
+  return msg.content.map((raw) => {
+    if (!raw || typeof raw !== 'object') return raw;
+    const part = raw as ContentPart;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      return { ...part, text: clip(part.text, maxChars) };
     }
     return part;
   });
@@ -210,7 +233,21 @@ export function trimMessagesForModel(messages: ChatMessage[]): {
     total += turnTokens;
   }
 
-  const keptTurns = kept.length > 0 ? kept : [turns[turns.length - 1] || []];
+  let keptTurns = kept.length > 0 ? kept : [turns[turns.length - 1] || []];
+
+  // 3.5 硬兜底：最新一轮自身就可能超预算（例如把整份报告贴进一条消息），
+  //     此时只保留它的「最后一条 user 消息」并再次截断，否则请求会被模型直接拒掉。
+  if (keptTurns.length === 1) {
+    const only = keptTurns[0];
+    const onlyTokens = only.reduce((acc, m) => acc + messageTokens(m), 0);
+    if (onlyTokens > MAX_INPUT_TOKENS) {
+      const lastUser = [...only].reverse().find((m) => m.role === 'user');
+      const fallback = lastUser || only[only.length - 1];
+      // 单条仍超预算时按字符比例再压一次（2 字符≈1 token）
+      keptTurns = [[{ ...fallback, content: trimMessageContent(stripToBudget(fallback, MAX_INPUT_TOKENS * 2)) }]];
+    }
+  }
+
   let result = keptTurns.flat();
   // 4. 防止首条是孤立 tool 消息
   result = dropDanglingPrefix(result);
