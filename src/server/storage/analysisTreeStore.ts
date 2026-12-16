@@ -1,7 +1,13 @@
-/** 数据分析树的服务端存储
+/** 数据分析树的服务端存储（全局共享 + 目录归档）
  *
- * 结构：`.data/analysis-trees.json` → `{ [clientId]: AnalysisTree[] }`
- * 按浏览器 clientId 隔离，与 AI 会话存储保持一致。
+ * 结构：`.data/analysis-trees.json`
+ *   { version: 2, trees: AnalysisTree[], folders: AnalysisFolder[] }
+ *
+ * 说明：
+ * - 分析树不再是「每个 clientId 各自一份」，而是服务器全局可见（多人共用同一份数据），
+ *   每条树记录 `ownerClientId` 表明创建者，便于 UI 显示归属。
+ * - 旧格式 `{ [clientId]: AnalysisTree[] }` 会在首次读取时自动迁移到新格式。
+ * - 目录（folder）与报告目录类似，用 parentId 组织成树。
  *
  * 同时负责每个节点的工作目录：
  *   `.data/analysis-workspaces/<treeId>/<nodeId>/`
@@ -9,41 +15,85 @@
  */
 import fs from 'fs';
 import path from 'path';
-import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
+import type { AnalysisTree, AnalysisTreeNode, AnalysisFolder } from '../../types/analysisTree';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const TREES_FILE = path.join(DATA_DIR, 'analysis-trees.json');
 const WORKSPACES_DIR = path.join(DATA_DIR, 'analysis-workspaces');
 
-/** 单个 client 最多保留的树数 */
-const MAX_TREES = 40;
-/** 单棵树最多节点数 */
+/** 全局最多保留的树数 / 单棵树最多节点数 */
+const MAX_TREES = 500;
 const MAX_NODES = 400;
 
-type TreeMap = Record<string, AnalysisTree[]>;
+interface TreeData {
+  version: 2;
+  trees: AnalysisTree[];
+  folders: AnalysisFolder[];
+}
+
+type LegacyMap = Record<string, AnalysisTree[]>;
 
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-function loadAll(): TreeMap {
+let cache: TreeData | null = null;
+
+/** 判断是否为旧格式（按 clientId 分组的 map） */
+function isLegacy(raw: unknown): raw is LegacyMap {
+  return Boolean(raw) && typeof raw === 'object' && !Array.isArray(raw) && !('trees' in (raw as object));
+}
+
+function migrateLegacy(map: LegacyMap): TreeData {
+  const trees: AnalysisTree[] = [];
+  for (const [clientId, list] of Object.entries(map)) {
+    if (!Array.isArray(list)) continue;
+    for (const tree of list) {
+      if (!tree || !tree.id) continue;
+      trees.push({ ...tree, ownerClientId: tree.ownerClientId || clientId, folderId: tree.folderId ?? null });
+    }
+  }
+  return { version: 2, trees, folders: [] };
+}
+
+function writeFile(data: TreeData) {
+  ensureDir();
+  const tmp = `${TREES_FILE}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(data));
+  fs.renameSync(tmp, TREES_FILE);
+  cache = data;
+}
+
+function readFile(): TreeData {
   try {
-    if (!fs.existsSync(TREES_FILE)) return {};
+    if (!fs.existsSync(TREES_FILE)) return { version: 2, trees: [], folders: [] };
     const raw = fs.readFileSync(TREES_FILE, 'utf-8');
-    if (!raw.trim()) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as TreeMap) : {};
+    if (!raw.trim()) return { version: 2, trees: [], folders: [] };
+    const parsed: unknown = JSON.parse(raw);
+    if (isLegacy(parsed)) {
+      const migrated = migrateLegacy(parsed);
+      writeFile(migrated);
+      return migrated;
+    }
+    const data = parsed as Partial<TreeData>;
+    return {
+      version: 2,
+      trees: Array.isArray(data.trees) ? data.trees : [],
+      folders: Array.isArray(data.folders) ? data.folders : [],
+    };
   } catch (err) {
     console.error('[AnalysisTree] 读取失败:', err);
-    return {};
+    return { version: 2, trees: [], folders: [] };
   }
 }
 
-function saveAll(map: TreeMap) {
-  ensureDir();
-  const tmp = `${TREES_FILE}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(map));
-  fs.renameSync(tmp, TREES_FILE);
+function loadAll(): TreeData {
+  if (!cache) cache = readFile();
+  return cache;
+}
+
+function saveAll(data: TreeData) {
+  writeFile(data);
 }
 
 /** id 只允许字母数字与 - _，避免 ../ 之类的路径穿越 */
@@ -109,6 +159,9 @@ function normalizeTree(input: AnalysisTree): AnalysisTree {
     nodes,
     createdAt: Number(input.createdAt) || Date.now(),
     updatedAt: Number(input.updatedAt) || Date.now(),
+    ownerClientId: input.ownerClientId ? String(input.ownerClientId) : undefined,
+    ownerName: input.ownerName ? String(input.ownerName) : undefined,
+    folderId: input.folderId ?? null,
   };
 }
 
@@ -120,33 +173,47 @@ function normalizeNode(n: AnalysisTreeNode): AnalysisTreeNode {
     title: typeof n.title === 'string' ? n.title : '节点',
     turns: Array.isArray(n.turns) ? n.turns.slice(-40) : [],
     canvas: Array.isArray(n.canvas) ? n.canvas.slice(-60) : [],
+    steps: Array.isArray(n.steps) ? n.steps.slice(-120) : undefined,
     createdAt: Number(n.createdAt) || Date.now(),
   };
 }
 
-export function loadTrees(clientId: string): AnalysisTree[] {
-  const all = loadAll();
-  return (all[clientId] || []).map(normalizeTree);
+/** 全局列出所有分析树（多用户共享） */
+export function loadTrees(): AnalysisTree[] {
+  return loadAll().trees.map(normalizeTree).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export function upsertTree(clientId: string, tree: AnalysisTree): AnalysisTree[] {
+export function getTree(treeId: string): AnalysisTree | undefined {
+  return loadTrees().find((t) => t.id === treeId);
+}
+
+/** 新增或更新一棵树（按 id 覆盖） */
+export function upsertTree(tree: AnalysisTree): AnalysisTree[] {
   const all = loadAll();
-  const list = all[clientId] || [];
   const normalized = normalizeTree(tree);
+  const list = all.trees;
   const idx = list.findIndex((t) => t.id === normalized.id);
-  if (idx >= 0) list[idx] = normalized;
-  else list.push(normalized);
-  // 超出上限丢弃最旧的（按 updatedAt）
+  if (idx >= 0) {
+    // 保留原有的归属信息，避免前端只回传部分字段时丢失
+    const prev = list[idx];
+    list[idx] = {
+      ...normalized,
+      ownerClientId: normalized.ownerClientId || prev.ownerClientId,
+      ownerName: normalized.ownerName || prev.ownerName,
+      folderId: normalized.folderId ?? prev.folderId ?? null,
+    };
+  } else {
+    list.push(normalized);
+  }
   list.sort((a, b) => b.updatedAt - a.updatedAt);
-  all[clientId] = list.slice(0, MAX_TREES);
+  if (list.length > MAX_TREES) list.splice(MAX_TREES);
   saveAll(all);
-  return all[clientId];
+  return loadTrees();
 }
 
-export function deleteTree(clientId: string, treeId: string): AnalysisTree[] {
+export function deleteTree(treeId: string): AnalysisTree[] {
   const all = loadAll();
-  const list = (all[clientId] || []).filter((t) => t.id !== treeId);
-  all[clientId] = list;
+  all.trees = all.trees.filter((t) => t.id !== treeId);
   saveAll(all);
   // 清理该树的工作目录
   try {
@@ -155,5 +222,49 @@ export function deleteTree(clientId: string, treeId: string): AnalysisTree[] {
   } catch (err) {
     console.error('[AnalysisTree] 清理工作目录失败:', err);
   }
-  return list;
+  return loadTrees();
+}
+
+// ==================== 目录（归档） ====================
+
+export function loadTreeFolders(): AnalysisFolder[] {
+  return loadAll().folders.slice().sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export function saveTreeFolders(folders: AnalysisFolder[]) {
+  const all = loadAll();
+  all.folders = folders;
+  saveAll(all);
+}
+
+/** 收集某目录及其全部子目录 id（用于按目录过滤树） */
+export function collectFolderIds(folderId: string, folders: AnalysisFolder[]): Set<string> {
+  const ids = new Set<string>([folderId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const f of folders) {
+      if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
+        ids.add(f.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
+}
+
+/** 删除目录（含子目录），目录内的树移回未分类 */
+export function deleteTreeFolder(folderId: string): { removedFolders: number; movedTrees: number } {
+  const all = loadAll();
+  const ids = collectFolderIds(folderId, all.folders);
+  let moved = 0;
+  for (const tree of all.trees) {
+    if (tree.folderId && ids.has(tree.folderId)) {
+      tree.folderId = null;
+      moved++;
+    }
+  }
+  all.folders = all.folders.filter((f) => !ids.has(f.id));
+  saveAll(all);
+  return { removedFolders: ids.size, movedTrees: moved };
 }

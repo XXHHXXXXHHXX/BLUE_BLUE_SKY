@@ -40,6 +40,7 @@ import {
   FolderOpenOutlined,
   MessageOutlined,
   SearchOutlined,
+  PartitionOutlined,
 } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import { useTestReportStore } from '../../src/stores/testReportStore';
@@ -52,7 +53,7 @@ import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
 import { applyCanvasTool, mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
-import type { AnalysisCanvasBlock, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
+import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
 
@@ -60,7 +61,8 @@ interface StreamEvent {
   type: string;
   text?: string;
   toolCall?: { toolName: string; input: unknown; toolCallId?: string; clientSide?: boolean };
-  toolResult?: { toolName: string; output: unknown; toolCallId?: string };
+  toolResult?: { toolName: string; output: unknown; toolCallId?: string; input?: unknown };
+  toolError?: { toolName: string; error: string; toolCallId?: string };
   approval?: {
     approvalId: string;
     toolCallId: string;
@@ -77,6 +79,37 @@ const CANVAS_TOOLS = new Set([
 ]);
 
 type Msg = { role: string; content: unknown };
+
+/** 工具参数摘要（限长，避免步骤列表被超长 JSON 撑爆） */
+function summarizeInput(input: unknown): string {
+  try {
+    const s = typeof input === 'string' ? input : JSON.stringify(input);
+    return s.length > 240 ? `${s.slice(0, 240)}…` : s;
+  } catch {
+    return '';
+  }
+}
+
+/** 工具结果摘要（只取关键字段，避免把整张表写进步骤轨迹） */
+function summarizeOutput(output: unknown): string {
+  if (output === null || output === undefined) return '';
+  try {
+    if (Array.isArray(output)) return `返回 ${output.length} 项`;
+    if (typeof output === 'object') {
+      const obj = output as Record<string, unknown>;
+      if (typeof obj.error === 'string') return `错误：${obj.error}`;
+      if (typeof obj.message === 'string') return obj.message.slice(0, 240);
+      if (typeof obj.success === 'boolean') return obj.success ? '成功' : '失败';
+      const keys = Object.keys(obj).slice(0, 6);
+      const s = JSON.stringify(Object.fromEntries(keys.map((k) => [k, obj[k]])));
+      return s.length > 240 ? `${s.slice(0, 240)}…` : s;
+    }
+    const s = String(output);
+    return s.length > 240 ? `${s.slice(0, 240)}…` : s;
+  } catch {
+    return '';
+  }
+}
 
 interface ToolCallLite {
   toolCallId: string;
@@ -103,6 +136,8 @@ interface ResumeCtx {
   /** 累计的助手文本 */
   text: string;
   accCanvas: AnalysisCanvasBlock[];
+  /** 累计的 Agent 过程轨迹（思考 / 工具 / 结果 / 审批） */
+  steps: AnalysisStep[];
   /** 本轮所有客户端工具调用（含已执行） */
   calls: ToolCallLite[];
   /** toolCallId → 执行结果与工具名 */
@@ -135,14 +170,30 @@ export default function AnalysisPage() {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [liveText, setLiveText] = useState('');
+  /** 实时推理文本（推理模型才有） */
+  const [liveReasoning, setLiveReasoning] = useState('');
   const [liveCanvas, setLiveCanvas] = useState<AnalysisCanvasBlock[]>([]);
   /** 本轮已调用的工具（按到达顺序），让用户看到 AI 在做什么 */
   const [liveTools, setLiveTools] = useState<string[]>([]);
+  /** 本轮实时的 Agent 轨迹（思考/工具/结果） */
+  const [liveSteps, setLiveSteps] = useState<AnalysisStep[]>([]);
+  /** 当前选中的历史节点高亮（点击思维导图时定位到具体消息） */
+  const [focusTurn, setFocusTurn] = useState<number | null>(null);
+  /** bypass：跳过所有写操作确认（保存在本浏览器） */
+  const [bypass, setBypass] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('blue_sky_analysis_bypass') === '1';
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('blue_sky_analysis_bypass', bypass ? '1' : '0'); } catch { /* 忽略 */ }
+  }, [bypass]);
   /** 重命名分析树 */
   const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
-  const [rightTab, setRightTab] = useState<'chat' | 'workspace'>('chat');
+  const [rightTab, setRightTab] = useState<'chat' | 'workspace' | 'mindmap'>('chat');
+  /** 历史节点 DOM 引用，思维导图点击时滚动定位 */
+  const nodeRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalLite[]>([]);
   /** 暂停等待确认前模型已输出的文字（确认卡片上方回显） */
   const [pendingText, setPendingText] = useState('');
@@ -157,11 +208,40 @@ export default function AnalysisPage() {
   const listRef = useRef<HTMLDivElement>(null);
 
   const [treeQuery, setTreeQuery] = useState('');
+  /** 当前浏览的目录：null=全部，'__none__'=未分类，其余为目录 id */
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const filteredTrees = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
-    if (!q) return trees;
-    return trees.filter((t) => t.title.toLowerCase().includes(q));
-  }, [trees, treeQuery]);
+    let list = trees;
+    if (activeFolderId === '__none__') list = list.filter((t) => !t.folderId);
+    else if (activeFolderId) list = list.filter((t) => t.folderId === activeFolderId);
+    if (!q) return list;
+    return list.filter((t) => t.title.toLowerCase().includes(q));
+  }, [trees, treeQuery, activeFolderId]);
+  const folders = treeStore.folders;
+  const folderName = (id?: string | null) => folders.find((f) => f.id === id)?.name;
+  /** 每个目录下的树数量（含子目录），用于侧边展示 */
+  const folderCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    const childIds = (rootId: string) => {
+      const ids = new Set([rootId]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const f of folders) {
+          if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) { ids.add(f.id); grew = true; }
+        }
+      }
+      return ids;
+    };
+    const uncategorized = trees.filter((t) => !t.folderId).length;
+    map.set('__none__', uncategorized);
+    for (const f of folders) {
+      const ids = childIds(f.id);
+      map.set(f.id, trees.filter((t) => t.folderId && ids.has(t.folderId)).length);
+    }
+    return map;
+  }, [trees, folders]);
 
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
   const activeNodeId = treeStore.activeNodeId || activeTree?.nodes[activeTree.nodes.length - 1]?.id || null;
@@ -263,6 +343,7 @@ export default function AnalysisPage() {
         title: requestedTitle || (picked.length === 1 ? picked[0].name : `${picked.length} 份报告分析`),
         reportIds: pickerKeys,
         reportSummary: summary,
+        folderId: activeFolderId && activeFolderId !== '__none__' ? activeFolderId : null,
       });
       if (tree?.nodes[0]) {
         setSelectedReportIds(pickerKeys);
@@ -289,6 +370,7 @@ export default function AnalysisPage() {
           { role: 'assistant', content: ctx.text || '（未返回文本）', createdAt: Date.now() },
         ],
         canvas: ctx.accCanvas,
+        steps: ctx.steps,
         createdAt: Date.now(),
       };
       treeStore.appendNode(ctx.treeId, node);
@@ -327,8 +409,10 @@ export default function AnalysisPage() {
 
       setStreaming(true);
       setLiveText('');
+      setLiveReasoning('');
       setLiveCanvas([]);
       setLiveTools([]);
+      setLiveSteps([]);
       setPendingApprovals([]);
       pendingCtxRef.current = null;
 
@@ -340,6 +424,7 @@ export default function AnalysisPage() {
         messages: baseMessages,
         text: '',
         accCanvas: [],
+        steps: [],
         calls: [],
         results: new Map(),
         approvals: [],
@@ -361,8 +446,10 @@ export default function AnalysisPage() {
       } finally {
         setStreaming(false);
         setLiveText('');
+        setLiveReasoning('');
         setLiveCanvas([]);
         setLiveTools([]);
+        setLiveSteps([]);
         abortRef.current = null;
       }
     },
@@ -390,6 +477,7 @@ export default function AnalysisPage() {
           treeId: ctx.treeId,
           nodeId: ctx.tipId,
           ancestorContext: ctx.ancestorContext,
+          bypass,
         }),
         signal: controller.signal,
       });
@@ -420,7 +508,9 @@ export default function AnalysisPage() {
           if (!line.startsWith('data: ')) continue;
           let ev: StreamEvent;
           try { ev = JSON.parse(line.slice(6)); } catch { continue; }
-          if (ev.type === 'text-delta' && ev.text) {
+          if (ev.type === 'reasoning-delta' && ev.text) {
+            setLiveReasoning((prev) => prev + ev.text);
+          } else if (ev.type === 'text-delta' && ev.text) {
             roundText += ev.text;
             ctx.text += ev.text;
             setLiveText(ctx.text);
@@ -430,6 +520,15 @@ export default function AnalysisPage() {
             roundCalls.push(call);
             ctx.calls.push(call);
             setLiveTools((prev) => [...prev, ev.toolCall!.toolName]);
+            const toolStep: AnalysisStep = {
+              type: 'tool',
+              toolName: ev.toolCall.toolName,
+              toolCallId: id,
+              detail: summarizeInput(ev.toolCall.input),
+              createdAt: Date.now(),
+            };
+            ctx.steps.push(toolStep);
+            setLiveSteps([...ctx.steps]);
             if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
               const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
               ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
@@ -442,9 +541,37 @@ export default function AnalysisPage() {
             if (ev.toolResult.toolCallId) {
               ctx.results.set(ev.toolResult.toolCallId, { toolName: ev.toolResult.toolName, output: ev.toolResult.output });
             }
+            ctx.steps.push({
+              type: 'result',
+              toolName: ev.toolResult.toolName,
+              toolCallId: ev.toolResult.toolCallId,
+              detail: summarizeOutput(ev.toolResult.output),
+              ok: !(ev.toolResult.output as { error?: unknown } | null)?.error,
+              createdAt: Date.now(),
+            });
+            setLiveSteps([...ctx.steps]);
+          } else if (ev.type === 'tool-error' && ev.toolError) {
+            const te = ev.toolError;
+            ctx.steps.push({
+              type: 'result',
+              toolName: te.toolName,
+              toolCallId: te.toolCallId,
+              detail: te.error,
+              ok: false,
+              createdAt: Date.now(),
+            });
+            setLiveSteps([...ctx.steps]);
           } else if (ev.type === 'tool-approval-request' && ev.approval) {
             roundApprovals.push(ev.approval);
             ctx.approvals.push(ev.approval);
+            ctx.steps.push({
+              type: 'approval',
+              toolName: ev.approval.toolName,
+              toolCallId: ev.approval.toolCallId,
+              detail: summarizeInput(ev.approval.input),
+              createdAt: Date.now(),
+            });
+            setLiveSteps([...ctx.steps]);
           } else if (ev.type === 'step-finish') {
             finishReason = ev.finishReason || '';
           } else if (ev.type === 'done') {
@@ -468,8 +595,10 @@ export default function AnalysisPage() {
         setPendingText(ctx.text);
         setStreaming(false);
         setLiveText('');
+        setLiveReasoning('');
         setLiveCanvas([]);
         setLiveTools([]);
+        setLiveSteps([]);
         return;
       }
 
@@ -508,11 +637,13 @@ export default function AnalysisPage() {
       commitTurn(ctx);
       setStreaming(false);
       setLiveText('');
+      setLiveReasoning('');
       setLiveCanvas([]);
       setLiveTools([]);
+      setLiveSteps([]);
       abortRef.current = null;
     },
-    [commitTurn],
+    [commitTurn, bypass],
   );
 
   /** 用户确认/拒绝写操作后，回传审批结果并继续 */
@@ -791,6 +922,95 @@ export default function AnalysisPage() {
             onChange={(e) => setTreeQuery(e.target.value)}
           />
         )}
+        {/* 目录归档：全部 / 未分类 / 各目录（含计数） */}
+        {folders.length > 0 || trees.length > 0 ? (
+          <div className="ef-tree-folders">
+            <Button
+              size="small"
+              type={activeFolderId === null ? 'primary' : 'text'}
+              onClick={() => setActiveFolderId(null)}
+            >
+              全部（{trees.length}）
+            </Button>
+            <Button
+              size="small"
+              type={activeFolderId === '__none__' ? 'primary' : 'text'}
+              onClick={() => setActiveFolderId('__none__')}
+            >
+              未分类（{folderCounts.get('__none__') || 0}）
+            </Button>
+            {folders.map((f) => (
+              <Space.Compact key={f.id} size="small">
+                <Button
+                  size="small"
+                  type={activeFolderId === f.id ? 'primary' : 'text'}
+                  onClick={() => setActiveFolderId(f.id)}
+                >
+                  {f.name}（{folderCounts.get(f.id) || 0}）
+                </Button>
+                <Button
+                  size="small"
+                  type="text"
+                  title="重命名目录"
+                  onClick={() => {
+                    let next = f.name;
+                    Modal.confirm({
+                      title: '重命名目录',
+                      content: <Input defaultValue={f.name} onChange={(e) => { next = e.target.value; }} />,
+                      okText: '保存',
+                      cancelText: '取消',
+                      onOk: async () => {
+                        if (next.trim()) await treeStore.renameFolder(f.id, next.trim());
+                      },
+                    });
+                  }}
+                >
+                  <EditOutlined />
+                </Button>
+                <Button
+                  size="small"
+                  type="text"
+                  danger
+                  title="删除目录（目录内分析树移回未分类）"
+                  onClick={() => {
+                    Modal.confirm({
+                      title: '删除这个目录？',
+                      content: '目录及其子目录会被删除，里面的分析树会移回未分类，不会被删除。',
+                      okText: '删除',
+                      okButtonProps: { danger: true },
+                      cancelText: '取消',
+                      onOk: async () => {
+                        await treeStore.removeFolder(f.id);
+                        if (activeFolderId === f.id) setActiveFolderId(null);
+                      },
+                    });
+                  }}
+                >
+                  <DeleteOutlined />
+                </Button>
+              </Space.Compact>
+            ))}
+            <Button
+              size="small"
+              type="dashed"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                let name = '';
+                Modal.confirm({
+                  title: '新建分析树目录',
+                  content: <Input placeholder="目录名称" onChange={(e) => { name = e.target.value; }} />,
+                  okText: '创建',
+                  cancelText: '取消',
+                  onOk: async () => {
+                    if (name.trim()) await treeStore.createFolder(name.trim());
+                  },
+                });
+              }}
+            >
+              新建目录
+            </Button>
+          </div>
+        ) : null}
         <div className="ef-tree-list">
           {filteredTrees.map((t) => (
             <div
@@ -810,7 +1030,23 @@ export default function AnalysisPage() {
               <span className="ef-tree-item-name" title={t.title}>{t.title}</span>
               <span className="ef-tree-item-meta">
                 {t.nodes.length} 节点 · {leavesOf(t).length} 分支
+                {folderName(t.folderId) ? ` · ${folderName(t.folderId)}` : ''}
+                {t.ownerClientId ? ` · ${t.ownerClientId.slice(0, 6)}` : ''}
               </span>
+              <Tooltip title="移动到目录">
+                <Select
+                  size="small"
+                  style={{ width: 86 }}
+                  value={t.folderId || '__none__'}
+                  popupMatchSelectWidth={false}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(v) => { void treeStore.moveTree(t.id, v === '__none__' ? null : v); }}
+                  options={[
+                    { value: '__none__', label: '未分类' },
+                    ...folders.map((f) => ({ value: f.id, label: f.name })),
+                  ]}
+                />
+              </Tooltip>
               <Tooltip title="重命名分析树">
                 <Button
                   size="small"
@@ -852,6 +1088,24 @@ export default function AnalysisPage() {
         <div className="ef-analysis-tabs">
           <Button type={rightTab === 'chat' ? 'primary' : 'text'} icon={<MessageOutlined />} onClick={() => setRightTab('chat')}>对话</Button>
           <Button type={rightTab === 'workspace' ? 'primary' : 'text'} icon={<FolderOpenOutlined />} onClick={() => setRightTab('workspace')}>工作目录</Button>
+          <Tooltip title="从根到当前节点的思维链 / 分析思路，点击可定位到对话中的位置">
+            <Button
+              type={rightTab === 'mindmap' ? 'primary' : 'text'}
+              icon={<PartitionOutlined />}
+              onClick={() => setRightTab('mindmap')}
+            >
+              思维链
+            </Button>
+          </Tooltip>
+          <Tooltip title="Bypass：跳过所有写操作确认，全部权限交给 AI（仅本浏览器生效）">
+            <Tag
+              style={{ cursor: 'pointer', marginInlineStart: 'auto' }}
+              color={bypass ? 'red' : 'default'}
+              onClick={() => setBypass((v) => !v)}
+            >
+              Bypass {bypass ? '已开启' : '关闭'}
+            </Tag>
+          </Tooltip>
           {activeTree && activeNodeId && hasChildren && (
             <Tooltip title="当前节点已有后续，跳到这条分支的末端继续">
               <Button
@@ -894,6 +1148,75 @@ export default function AnalysisPage() {
                 refreshKey={refreshKey}
                 onAsk={(text) => { setInput(text); setRightTab('chat'); }}
               />
+            </div>
+          ) : <Empty description="请选择分析树与节点" style={{ marginTop: 80 }} />
+        ) : rightTab === 'mindmap' ? (
+          activeTree && nodeChain.length > 0 ? (
+            <div className="ef-mindmap">
+              <div className="ef-mindmap-head">
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  从根到「{activeNode?.title || '当前节点'}」的完整思维链；点击任一节点跳到对话中对应位置。
+                </Text>
+              </div>
+              <div className="ef-mindmap-body">
+                {nodeChain.map((node, idx) => {
+                  const stepCount = idx;
+                  return (
+                    <div key={node.id} className="ef-mindmap-item">
+                      <div className="ef-mindmap-rail">
+                        <span className={`ef-mindmap-dot${node.id === activeNodeId ? ' is-active' : ''}`} />
+                        {idx < nodeChain.length - 1 && <span className="ef-mindmap-line" />}
+                      </div>
+                      <div
+                        className={`ef-mindmap-card${node.id === activeNodeId ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setRightTab('chat');
+                          // 目标节点可能被折叠，先展开全部历史再定位
+                          setShowFullHistory(true);
+                          setFocusTurn(stepCount);
+                          // 等切换到对话 Tab 渲染后再滚动定位
+                          window.requestAnimationFrame(() => {
+                            const el = nodeRefs.current.get(node.id);
+                            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            window.setTimeout(() => setFocusTurn(null), 1600);
+                          });
+                        }}
+                      >
+                        <div className="ef-mindmap-card-head">
+                          <Tag
+                            color={node.kind === 'merge' ? 'purple' : node.kind === 'root' ? 'blue' : 'default'}
+                            bordered={false}
+                          >
+                            {node.kind === 'merge' ? '合并' : node.kind === 'root' ? '起点' : `第 ${idx} 步`}
+                          </Tag>
+                          <span className="ef-mindmap-card-title">{node.title}</span>
+                        </div>
+                        {node.turns.find((t) => t.role === 'user') && (
+                          <div className="ef-mindmap-q">
+                            问：{node.turns.find((t) => t.role === 'user')!.content.slice(0, 60)}
+                          </div>
+                        )}
+                        {node.steps && node.steps.length > 0 && (
+                          <div className="ef-mindmap-steps">
+                            {node.steps.map((s, i) => (
+                              <div key={i} className={`ef-mindmap-step is-${s.type}${s.ok === false ? ' is-error' : ''}`}>
+                                <span className="ef-mindmap-step-icon">
+                                  {s.type === 'tool' ? '⚙' : s.type === 'result' ? (s.ok === false ? '✕' : '✓') : '!'}
+                                </span>
+                                <span>{s.toolName}</span>
+                                {s.detail && <span className="ef-mindmap-step-detail" title={s.detail}>{s.detail}</span>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {node.canvas.length > 0 && (
+                          <div className="ef-mindmap-meta">{node.canvas.length} 个可视化块</div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           ) : <Empty description="请选择分析树与节点" style={{ marginTop: 80 }} />
         ) : (
@@ -953,7 +1276,8 @@ export default function AnalysisPage() {
                 return (
                   <div
                     key={node.id}
-                    className="ef-history-node"
+                    ref={(el) => { if (el) nodeRefs.current.set(node.id, el); else nodeRefs.current.delete(node.id); }}
+                    className={`ef-history-node${focusTurn === stepsBack ? ' is-focused' : ''}`}
                     onClick={() => treeStore.setActiveNode(node.id)}
                   >
                     <div className="ef-history-node-head">
@@ -998,15 +1322,29 @@ export default function AnalysisPage() {
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
-                    {liveTools.length > 0 && (
-                      <div className="ef-live-tools">
-                        {liveTools.slice(-6).map((t, i) => (
-                          <Tag key={`${t}-${i}`} color="blue" bordered={false}>{t}</Tag>
+                    {liveSteps.length > 0 && (
+                      <div className="ef-live-steps">
+                        {liveSteps.map((s, i) => (
+                          <div key={i} className={`ef-live-step is-${s.type}${s.ok === false ? ' is-error' : ''}`}>
+                            <span className="ef-live-step-icon">
+                              {s.type === 'tool' ? '⚙' : s.type === 'result' ? (s.ok === false ? '✕' : '✓') : '!'}
+                            </span>
+                            <span className="ef-live-step-name">{s.toolName || '步骤'}</span>
+                            {s.detail && <span className="ef-live-step-detail" title={s.detail}>{s.detail}</span>}
+                            {s.type === 'approval' && <span className="ef-live-step-detail">待确认</span>}
+                          </div>
                         ))}
+                      </div>
+                    )}
+                    {liveReasoning && (
+                      <div className="ef-live-reasoning">
+                        <div className="ef-live-reasoning-head">思考过程</div>
+                        <div className="ef-live-reasoning-body">{liveReasoning}</div>
                       </div>
                     )}
                     {liveText ? <div className="ai-markdown"><ReactMarkdown>{liveText}</ReactMarkdown></div> : <Spin size="small" />}
                     {liveCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
+                    {!liveText && liveSteps.length === 0 && <Spin size="small" />}
                   </div>
                 </div>
               )}

@@ -11,6 +11,9 @@
  * 竖排的原因：左栏宽度有限，横向生长会很快撑出横向滚动条，
  * 而纵向空间更充裕（历史对话本身也是纵向滚动的习惯）。
  *
+ * 合并模式可勾选「其他分析树」，把它们也画在同一张图上（下方分块显示），
+ * 直接点击多个节点（含跨树）即可融合；融合后的树本身就会包含这些外部节点。
+ *
  * 不引入额外图库，纯 SVG，随容器滚动。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -27,12 +30,20 @@ const NODE_H = 48;
 const GAP_X = 8;
 /** 层与层（父 → 子）的纵向间距，留出连线的弯曲空间 */
 const GAP_Y = 52;
+/** 外部树分块之间的间距 */
+const BLOCK_GAP = 44;
 
 interface Positioned {
   node: AnalysisTreeNode;
+  /** 全局唯一键：树 id + 节点 id */
+  key: string;
+  /** 所属分析树 id */
+  treeId: string;
   x: number;
   y: number;
   depth: number;
+  /** 是否是外部引入的树 */
+  external: boolean;
 }
 
 /** 计算每个节点到根的最长路径深度 */
@@ -54,7 +65,19 @@ function computeDepths(tree: AnalysisTree): Map<string, number> {
   return memo;
 }
 
-function layout(tree: AnalysisTree): { nodes: Positioned[]; width: number; height: number } {
+interface TreeBlock {
+  tree: AnalysisTree;
+  nodes: Positioned[];
+  height: number;
+  external: boolean;
+}
+
+/** 单棵树的分层布局（坐标从 0 开始） */
+function layoutOne(
+  tree: AnalysisTree,
+  external: boolean,
+  keyPrefix = '',
+): { block: TreeBlock; maxCols: number } {
   const depths = computeDepths(tree);
   const columns = new Map<number, AnalysisTreeNode[]>();
   for (const n of tree.nodes) {
@@ -62,7 +85,6 @@ function layout(tree: AnalysisTree): { nodes: Positioned[]; width: number; heigh
     if (!columns.has(d)) columns.set(d, []);
     columns.get(d)!.push(n);
   }
-  // 每列内按创建时间排序
   for (const arr of columns.values()) arr.sort((a, b) => a.createdAt - b.createdAt);
 
   const nodes: Positioned[] = [];
@@ -72,16 +94,17 @@ function layout(tree: AnalysisTree): { nodes: Positioned[]; width: number; heigh
     arr.forEach((node, i) => {
       nodes.push({
         node,
+        key: `${keyPrefix}${tree.id}::${node.id}`,
+        treeId: tree.id,
+        external,
         depth: d,
-        // 竖排：层深决定纵坐标，同层序号决定横坐标
         x: i * (NODE_W + GAP_X),
         y: d * (NODE_H + GAP_Y),
       });
     });
   }
-  const width = maxCols * (NODE_W + GAP_X);
   const height = (Math.max(0, ...columns.keys()) + 1) * (NODE_H + GAP_Y);
-  return { nodes, width, height };
+  return { block: { tree, nodes, height, external }, maxCols };
 }
 
 export interface ExternalMergeSource {
@@ -113,17 +136,46 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
   onDeleteBranch,
   onRename,
 }) => {
-  const { nodes, width, height } = useMemo(() => layout(tree), [tree]);
-  const posById = useMemo(() => new Map(nodes.map((p) => [p.node.id, p])), [nodes]);
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeSel, setMergeSel] = useState<string[]>([]);
   /** 跨树融合选中的其他树节点（treeId + nodeId） */
   const [externalSel, setExternalSel] = useState<ExternalMergeSource[]>([]);
-  const [externalTreeId, setExternalTreeId] = useState<string>('');
-  const [externalNodeId, setExternalNodeId] = useState<string>('');
+  /** 合并模式下展示在拓扑图上的其他树 */
+  const [shownTreeIds, setShownTreeIds] = useState<string[]>([]);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameText, setRenameText] = useState('');
   const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  /** 所有需要渲染的树：本树 + 合并模式下勾选的外部树 */
+  const shownTrees = useMemo<Array<{ tree: AnalysisTree; external: boolean }>>(() => {
+    const list: Array<{ tree: AnalysisTree; external: boolean }> = [{ tree, external: false }];
+    if (mergeMode) {
+      for (const id of shownTreeIds) {
+        const t = otherTrees.find((x) => x.id === id);
+        if (t) list.push({ tree: t, external: true });
+      }
+    }
+    return list;
+  }, [tree, mergeMode, shownTreeIds, otherTrees]);
+
+  /** 组合布局：分块纵向堆叠，块内各自分层 */
+  const { nodes, width, height, blocks } = useMemo(() => {
+    const blocks: TreeBlock[] = [];
+    let offsetY = 0;
+    let width = 0;
+    for (const entry of shownTrees) {
+      const { block, maxCols } = layoutOne(entry.tree, entry.external);
+      const shifted = block.nodes.map((p) => ({ ...p, y: p.y + offsetY }));
+      blocks.push({ ...block, nodes: shifted });
+      width = Math.max(width, maxCols * (NODE_W + GAP_X));
+      offsetY += block.height + BLOCK_GAP;
+    }
+    return { nodes: blocks.flatMap((b) => b.nodes), width, height: Math.max(0, offsetY - BLOCK_GAP), blocks };
+  }, [shownTrees]);
+
+  const posByKey = useMemo(() => new Map(nodes.map((p) => [p.key, p])), [nodes]);
+
+  const activeKey = activeNodeId ? `${tree.id}::${activeNodeId}` : '';
 
   // 当前选中节点的祖先链（高亮整条分支路径，便于看清「我在哪条线上」）
   const activeChain = useMemo(() => {
@@ -143,15 +195,15 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
 
   // 选中节点变化时把它滚到可见区
   useEffect(() => {
-    if (!activeNodeId) return;
-    const pos = posById.get(activeNodeId);
+    if (!activeKey) return;
+    const pos = posByKey.get(activeKey);
     const el = canvasRef.current;
     if (pos && el) {
       const targetX = Math.max(0, pos.x - el.clientWidth / 2 + NODE_W / 2);
       const targetY = Math.max(0, pos.y - el.clientHeight / 2 + NODE_H / 2);
       el.scrollTo({ left: targetX, top: targetY, behavior: 'smooth' });
     }
-  }, [activeNodeId, posById]);
+  }, [activeKey, posByKey]);
 
   // 合并选择模式下按 Esc 退出
   useEffect(() => {
@@ -161,31 +213,41 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
         setMergeMode(false);
         setMergeSel([]);
         setExternalSel([]);
+        setShownTreeIds([]);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [mergeMode]);
 
-  const toggleMergeSel = (id: string) => {
+  const toggleLocal = (id: string) => {
     setMergeSel((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
-
-  const handleClick = (id: string) => {
-    if (mergeMode) {
-      toggleMergeSel(id);
-    } else {
-      onSelect(id);
-    }
+  const toggleExternal = (treeId: string, nodeId: string) => {
+    setExternalSel((prev) =>
+      prev.some((s) => s.treeId === treeId && s.nodeId === nodeId)
+        ? prev.filter((s) => !(s.treeId === treeId && s.nodeId === nodeId))
+        : [...prev, { treeId, nodeId }],
+    );
   };
 
-  const activeNode = activeNodeId ? posById.get(activeNodeId)?.node : undefined;
+  const handleClick = (p: Positioned) => {
+    if (!mergeMode) {
+      if (!p.external) onSelect(p.node.id);
+      return;
+    }
+    if (p.external) toggleExternal(p.treeId, p.node.id);
+    else toggleLocal(p.node.id);
+  };
+
+  const selectedCount = mergeSel.length + externalSel.length;
+  const activeNode = activeNodeId ? tree.nodes.find((n) => n.id === activeNodeId) : undefined;
 
   return (
     <div className="ef-tree-graph">
       <div className="ef-tree-toolbar">
         {!mergeMode ? (
-          <Space size={6}>
+          <Space size={6} wrap>
             <Tooltip title="从当前选中节点分叉出一条独立分支">
               <Button
                 size="small"
@@ -196,8 +258,17 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
                 Fork
               </Button>
             </Tooltip>
-            <Tooltip title="选择多个节点融合成一个合并节点；也可引入其他分析树里的节点一起融合">
-              <Button size="small" icon={<MergeCellsOutlined />} onClick={() => { setMergeMode(true); setMergeSel([]); setExternalSel([]); setExternalTreeId(''); setExternalNodeId(''); }}>
+            <Tooltip title="选择多个节点融合成一个合并节点；也可把其他分析树画到同一张图上直接点选">
+              <Button
+                size="small"
+                icon={<MergeCellsOutlined />}
+                onClick={() => {
+                  setMergeMode(true);
+                  setMergeSel([]);
+                  setExternalSel([]);
+                  setShownTreeIds([]);
+                }}
+              >
                 Merge
               </Button>
             </Tooltip>
@@ -235,74 +306,54 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
             )}
           </Space>
         ) : (
-          <Space size={6} wrap>
+          <Space size={6} wrap style={{ width: '100%' }}>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              本树已选 {mergeSel.length} 个节点{externalSel.length > 0 ? ` + 外部 ${externalSel.length} 个` : ''}
+              已选 {mergeSel.length} 个节点{externalSel.length > 0 ? ` + 外部 ${externalSel.length} 个` : ''}
             </Text>
             <Button
               size="small"
               type="primary"
               icon={<PlusOutlined />}
-              disabled={mergeSel.length + externalSel.length < 2}
+              disabled={selectedCount < 2}
               onClick={() => {
                 onMerge(mergeSel, externalSel);
                 setMergeMode(false);
                 setMergeSel([]);
                 setExternalSel([]);
+                setShownTreeIds([]);
               }}
             >
               融合
             </Button>
-            <Button size="small" onClick={() => { setMergeMode(false); setMergeSel([]); setExternalSel([]); }}>取消</Button>
+            <Button
+              size="small"
+              onClick={() => {
+                setMergeMode(false);
+                setMergeSel([]);
+                setExternalSel([]);
+                setShownTreeIds([]);
+              }}
+            >
+              取消
+            </Button>
             {otherTrees.length > 0 && (
               <Space size={4} wrap style={{ width: '100%', marginTop: 4 }}>
-                <Text type="secondary" style={{ fontSize: 12 }}>引入其他树：</Text>
+                <Text type="secondary" style={{ fontSize: 12 }}>其他分析树：</Text>
                 <Select
                   size="small"
-                  style={{ minWidth: 130 }}
-                  placeholder="选择分析树"
-                  value={externalTreeId || undefined}
-                  onChange={(v) => { setExternalTreeId(v); setExternalNodeId(''); }}
-                  options={otherTrees.map((t) => ({ value: t.id, label: t.title }))}
-                />
-                <Select
-                  size="small"
-                  style={{ minWidth: 150 }}
-                  placeholder="选择节点"
-                  value={externalNodeId || undefined}
-                  disabled={!externalTreeId}
-                  onChange={setExternalNodeId}
-                  options={(otherTrees.find((t) => t.id === externalTreeId)?.nodes || []).map((n) => ({
-                    value: n.id,
-                    label: `${n.kind === 'merge' ? '合并' : n.kind === 'root' ? '起点' : '分析'} · ${n.title}`,
-                  }))}
-                />
-                <Button
-                  size="small"
-                  disabled={!externalTreeId || !externalNodeId}
-                  onClick={() => {
-                    if (!externalTreeId || !externalNodeId) return;
-                    if (externalSel.some((s) => s.treeId === externalTreeId && s.nodeId === externalNodeId)) return;
-                    setExternalSel((prev) => [...prev, { treeId: externalTreeId, nodeId: externalNodeId }]);
-                    setExternalNodeId('');
+                  mode="multiple"
+                  style={{ minWidth: 200, maxWidth: '100%' }}
+                  placeholder="选中后其节点会画到下面的拓扑图上"
+                  value={shownTreeIds}
+                  onChange={(vals) => {
+                    setShownTreeIds(vals);
+                    // 取消展示时同步移除其已选节点
+                    const keep = new Set(vals);
+                    setExternalSel((prev) => prev.filter((s) => keep.has(s.treeId)));
                   }}
-                >
-                  加入
-                </Button>
-                {externalSel.map((s) => {
-                  const t = otherTrees.find((x) => x.id === s.treeId);
-                  const n = t?.nodes.find((x) => x.id === s.nodeId);
-                  return (
-                    <Tag
-                      key={`${s.treeId}-${s.nodeId}`}
-                      closable
-                      color="purple"
-                      onClose={() => setExternalSel((prev) => prev.filter((p) => !(p.treeId === s.treeId && p.nodeId === s.nodeId)))}
-                    >
-                      {t?.title || '外部'}｜{n?.title || s.nodeId}
-                    </Tag>
-                  );
-                })}
+                  options={otherTrees.map((t) => ({ value: t.id, label: `${t.title}（${t.nodes.length} 节点）` }))}
+                  maxTagCount={2}
+                />
               </Space>
             )}
           </Space>
@@ -311,63 +362,84 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
 
       <div className="ef-tree-canvas" ref={canvasRef}>
         <svg width={Math.max(width, 320)} height={Math.max(height, 120)}>
-          {/* 连线 */}
-          {nodes.map((p) =>
-            p.node.parents.map((pid) => {
-              const from = posById.get(pid);
-              if (!from) return null;
-              // 竖排：从父节点底边中点，连到子节点顶边中点
-              const x1 = from.x + NODE_W / 2;
-              const y1 = from.y + NODE_H;
-              const x2 = p.x + NODE_W / 2;
-              const y2 = p.y;
-              const my = (y1 + y2) / 2;
-              return (
-                <path
-                  key={`${pid}-${p.node.id}`}
-                  d={`M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`}
+          {/* 外部树的分块标题与虚线框 */}
+          {blocks.map((b) => {
+            if (!b.external || b.nodes.length === 0) return null;
+            const minY = Math.min(...b.nodes.map((n) => n.y)) - 26;
+            const maxX = Math.max(...b.nodes.map((n) => n.x)) + NODE_W;
+            return (
+              <g key={`blk-${b.tree.id}`}>
+                <text x={4} y={minY + 12} fontSize={11} fontWeight={700} fill="#8b5cf6">
+                  外部 · {b.tree.title}
+                </text>
+                <rect
+                  x={-4}
+                  y={minY}
+                  width={maxX + 8}
+                  height={b.height + 6}
                   fill="none"
-                  stroke={
-                    activeChain.has(p.node.id) && activeChain.has(pid)
-                      ? '#1677ff'
-                      : p.node.kind === 'merge' ? '#8b5cf6' : '#b6c6dc'
-                  }
-                  strokeWidth={activeChain.has(p.node.id) && activeChain.has(pid) ? 2.2 : 1.6}
+                  stroke="#c4b5fd"
+                  strokeDasharray="4 4"
+                  rx={6}
                 />
-              );
-            }),
+              </g>
+            );
+          })}
+
+          {/* 连线 */}
+          {blocks.map((b) =>
+            b.nodes.map((p) =>
+              p.node.parents.map((pid) => {
+                const from = posByKey.get(`${p.treeId}::${pid}`);
+                if (!from) return null;
+                const x1 = from.x + NODE_W / 2;
+                const y1 = from.y + NODE_H;
+                const x2 = p.x + NODE_W / 2;
+                const y2 = p.y;
+                const my = (y1 + y2) / 2;
+                const inActive = !p.external && activeChain.has(p.node.id) && activeChain.has(pid);
+                return (
+                  <path
+                    key={`${p.key}-${pid}`}
+                    d={`M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`}
+                    fill="none"
+                    stroke={inActive ? '#1677ff' : p.external ? '#c4b5fd' : p.node.kind === 'merge' ? '#8b5cf6' : '#b6c6dc'}
+                    strokeWidth={inActive ? 2.2 : 1.6}
+                  />
+                );
+              }),
+            ),
           )}
 
           {/* 节点 */}
           {nodes.map((p) => {
-            const isActive = p.node.id === activeNodeId;
-            const isMergeSel = mergeSel.includes(p.node.id);
+            const isActive = !p.external && p.node.id === activeNodeId;
+            const isMergeSel = p.external
+              ? externalSel.some((s) => s.treeId === p.treeId && s.nodeId === p.node.id)
+              : mergeSel.includes(p.node.id);
+            const inActive = !p.external && activeChain.has(p.node.id);
             const kindColor =
-              p.node.kind === 'merge' ? '#8b5cf6' : p.node.kind === 'root' ? '#1677ff' : '#12b5a5';
+              p.node.kind === 'merge' ? '#8b5cf6' : p.node.kind === 'root' ? '#1677ff' : p.external ? '#a855f7' : '#12b5a5';
             return (
               <g
-                key={p.node.id}
+                key={p.key}
                 transform={`translate(${p.x}, ${p.y})`}
                 style={{ cursor: 'pointer' }}
-                onClick={() => handleClick(p.node.id)}
+                onClick={() => handleClick(p)}
               >
-                {/* 悬停提示：完整标题 + 父节点数（合并节点会显示多父） */}
                 <title>
                   {`${p.node.title}\n类型：${
                     p.node.kind === 'merge' ? '合并节点' : p.node.kind === 'root' ? '根节点' : '分析节点'
-                  }｜${p.node.turns.length} 轮｜父节点 ${p.node.parents.length}`}
+                  }｜${p.node.turns.length} 轮｜父节点 ${p.node.parents.length}${p.external ? '\n（外部分析树）' : ''}`}
                 </title>
                 <rect
                   width={NODE_W}
                   height={NODE_H}
                   rx={4}
-                  fill={
-                    isMergeSel ? '#ede9fe' : isActive ? '#e6f4ff' : activeChain.has(p.node.id) ? '#f2f8ff' : '#ffffff'
-                  }
-                  stroke={
-                    isMergeSel ? '#8b5cf6' : isActive ? '#1677ff' : activeChain.has(p.node.id) ? '#9cc3f5' : '#e3e9f2'
-                  }
+                  fill={isMergeSel ? '#ede9fe' : isActive ? '#e6f4ff' : inActive ? '#f2f8ff' : '#ffffff'}
+                  stroke={isMergeSel ? '#8b5cf6' : isActive ? '#1677ff' : inActive ? '#9cc3f5' : p.external ? '#d8ccfb' : '#e3e9f2'}
                   strokeWidth={isActive || isMergeSel ? 2 : 1}
+                  strokeDasharray={p.external ? '4 2' : undefined}
                 />
                 <rect width={4} height={NODE_H} rx={2} fill={kindColor} />
                 <text x={12} y={19} fontSize={12} fontWeight={700} fill="#1b2534">

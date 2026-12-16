@@ -1,14 +1,15 @@
 /** 数据分析树 Store
  *
- * 管理多棵分析树的列表、当前激活树与当前节点（会话）。
- * 树的持久化在服务端（按 clientId 隔离）；这里缓存当前工作副本。
+ * 管理多棵分析树的列表、目录（归档）、当前激活树与当前节点（会话）。
+ * 树的持久化在服务端（全局共享，多用户可见）；这里缓存当前工作副本。
  */
 import { create } from 'zustand';
-import type { AnalysisTree, AnalysisTreeNode } from '../types/analysisTree';
+import type { AnalysisTree, AnalysisTreeNode, AnalysisFolder } from '../types/analysisTree';
 import { getClientId } from '../utils/clientId';
 
 interface AnalysisTreeState {
   trees: AnalysisTree[];
+  folders: AnalysisFolder[];
   activeTreeId: string | null;
   /** 当前会话挂在哪个节点（新分析会追加到该节点下） */
   activeNodeId: string | null;
@@ -23,9 +24,13 @@ interface AnalysisTreeState {
   activeNode: () => AnalysisTreeNode | undefined;
 
   fetchTrees: () => Promise<void>;
-  createTree: (input: { title?: string; reportIds: string[]; reportSummary: string }) => Promise<AnalysisTree | null>;
+  createTree: (input: { title?: string; reportIds: string[]; reportSummary: string; folderId?: string | null }) => Promise<AnalysisTree | null>;
   saveTree: (tree: AnalysisTree) => Promise<void>;
   removeTree: (treeId: string) => Promise<void>;
+  moveTree: (treeId: string, folderId: string | null) => Promise<void>;
+  createFolder: (name: string, parentId?: string | null) => Promise<void>;
+  renameFolder: (folderId: string, name: string) => Promise<void>;
+  removeFolder: (folderId: string) => Promise<void>;
 
   /** 往指定树追加节点（流式期间用户切走时，结果仍写回原树） */
   appendNode: (treeId: string, node: AnalysisTreeNode) => void;
@@ -37,6 +42,7 @@ function headers() {
 
 export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   trees: [],
+  folders: [],
   activeTreeId: null,
   activeNodeId: null,
   loading: false,
@@ -75,12 +81,10 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   fetchTrees: async () => {
     set({ loading: true });
     try {
-      const res = await fetch(`/api/ai/analysis-trees?clientId=${encodeURIComponent(getClientId())}`, {
-        headers: headers(),
-      });
-      const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[] };
+      const res = await fetch('/api/ai/analysis-trees', { headers: headers() });
+      const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
       const trees = data.trees || [];
-      set({ trees, loaded: true });
+      set({ trees, folders: data.folders || [], loaded: true });
       if (!get().activeTreeId && trees.length) {
         // 优先恢复上次查看的树（localStorage），失效则退回第一棵
         let remembered: string | null = null;
@@ -99,9 +103,14 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       headers: headers(),
       body: JSON.stringify({ create: input }),
     });
-    const data = (await res.json()) as { success?: boolean; tree?: AnalysisTree; trees?: AnalysisTree[] };
+    const data = (await res.json()) as { success?: boolean; tree?: AnalysisTree; trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
     if (data.tree && data.trees) {
-      set({ trees: data.trees, activeTreeId: data.tree.id, activeNodeId: data.tree.nodes[0]?.id || null });
+      set({
+        trees: data.trees,
+        folders: data.folders || get().folders,
+        activeTreeId: data.tree.id,
+        activeNodeId: data.tree.nodes[0]?.id || null,
+      });
       return data.tree;
     }
     return null;
@@ -113,8 +122,8 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       headers: headers(),
       body: JSON.stringify({ tree }),
     });
-    const data = (await res.json()) as { trees?: AnalysisTree[] };
-    if (data.trees) set({ trees: data.trees });
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
+    if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
   },
 
   removeTree: async (treeId) => {
@@ -122,10 +131,11 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       method: 'DELETE',
       headers: headers(),
     });
-    const data = (await res.json()) as { trees?: AnalysisTree[] };
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
     if (data.trees) {
       set((s) => ({
         trees: data.trees || [],
+        folders: data.folders || s.folders,
         activeTreeId: s.activeTreeId === treeId ? data.trees?.[0]?.id || null : s.activeTreeId,
         // 删掉的正是当前节点所在树时，节点选择也要一并清掉
         activeNodeId: s.activeTreeId === treeId ? data.trees?.[0]?.nodes[data.trees[0].nodes.length - 1]?.id || null : s.activeNodeId,
@@ -134,6 +144,45 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
         try { window.localStorage.setItem('blue_sky_active_tree', get().activeTreeId!); } catch { /* 忽略 */ }
       }
     }
+  },
+
+  moveTree: async (treeId, folderId) => {
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'PATCH',
+      headers: headers(),
+      body: JSON.stringify({ op: 'moveTree', treeId, folderId }),
+    });
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
+    if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
+  },
+
+  createFolder: async (name, parentId = null) => {
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'PATCH',
+      headers: headers(),
+      body: JSON.stringify({ op: 'createFolder', name, parentId }),
+    });
+    const data = (await res.json()) as { folders?: AnalysisFolder[] };
+    if (data.folders) set({ folders: data.folders });
+  },
+
+  renameFolder: async (folderId, name) => {
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'PATCH',
+      headers: headers(),
+      body: JSON.stringify({ op: 'renameFolder', folderId, name }),
+    });
+    const data = (await res.json()) as { folders?: AnalysisFolder[] };
+    if (data.folders) set({ folders: data.folders });
+  },
+
+  removeFolder: async (folderId) => {
+    const res = await fetch(`/api/ai/analysis-trees?folderId=${encodeURIComponent(folderId)}`, {
+      method: 'DELETE',
+      headers: headers(),
+    });
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
+    if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
   },
 
   appendNode: (treeId, node) => {

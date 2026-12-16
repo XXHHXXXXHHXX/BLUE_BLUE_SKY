@@ -21,10 +21,6 @@ import { writeReportsToDir } from '../../../../../src/server/ai/reportToCsv';
 import { getReportById } from '../../../../../src/server/storage/reportStore';
 import type { AnalysisTree, AnalysisTreeNode } from '../../../../../src/types/analysisTree';
 
-function resolveClientId(request: NextRequest): string {
-  return request.headers.get('x-client-id') || request.nextUrl.searchParams.get('clientId') || '';
-}
-
 /** 把多份 reports-index.json 合成一份（按 csv 文件名去重） */
 function mergeIndexInto(srcIndex: string, dstIndex: string) {
   type Entry = { csv?: string; [k: string]: unknown };
@@ -67,8 +63,6 @@ function overlayCopy(from: string, to: string) {
 }
 
 export async function POST(request: NextRequest) {
-  const clientId = resolveClientId(request);
-  if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
   try {
     const body = (await request.json()) as {
       op: 'fork' | 'merge' | 'deleteBranch' | 'rename' | 'addReports';
@@ -80,7 +74,7 @@ export async function POST(request: NextRequest) {
       title?: string;
       reportIds?: string[];
     };
-    const trees = loadTrees(clientId);
+    const trees = loadTrees();
     const tree = trees.find((t) => t.id === body.treeId);
     if (!tree) return NextResponse.json({ success: false, message: '分析树不存在' }, { status: 404 });
 
@@ -94,7 +88,7 @@ export async function POST(request: NextRequest) {
         nodes: tree.nodes.map((n) => (n.id === node.id ? { ...n, title: title.slice(0, 40) } : n)),
         updatedAt: Date.now(),
       };
-      return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next) });
+      return NextResponse.json({ success: true, tree: next, trees: upsertTree(next) });
     }
 
     // 往当前节点工作目录追加报告数据（不新增节点，供本分支后续分析使用）
@@ -116,7 +110,7 @@ export async function POST(request: NextRequest) {
       };
       return NextResponse.json({
         success: true,
-        trees: upsertTree(clientId, next),
+        trees: upsertTree(next),
         added: written.map((f) => f.csvFile),
         skipped: ids.length - fresh.length,
       });
@@ -154,7 +148,7 @@ export async function POST(request: NextRequest) {
           console.error('[AnalysisTree] 清理节点目录失败:', id, err);
         }
       }
-      return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), removed: [...doomed] });
+      return NextResponse.json({ success: true, tree: next, trees: upsertTree(next), removed: [...doomed] });
     }
 
     if (body.op === 'fork') {
@@ -165,7 +159,7 @@ export async function POST(request: NextRequest) {
       // 复制源节点工作目录到新节点
       copyWorkspace(nodeWorkspaceDir(tree.id, from.id), nodeWorkspaceDir(tree.id, node.id));
       const next: AnalysisTree = { ...tree, nodes: [...tree.nodes, node], updatedAt: Date.now() };
-      return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), newNodeId: node.id });
+      return NextResponse.json({ success: true, tree: next, trees: upsertTree(next), newNodeId: node.id });
     }
 
     // merge（同树节点 + 可选的「其他分析树」节点）
@@ -247,7 +241,7 @@ export async function POST(request: NextRequest) {
     mergedNodes.push(node);
 
     const next: AnalysisTree = { ...tree, nodes: mergedNodes, updatedAt: Date.now() };
-    return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), newNodeId: node.id });
+    return NextResponse.json({ success: true, tree: next, trees: upsertTree(next), newNodeId: node.id });
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '操作失败' },

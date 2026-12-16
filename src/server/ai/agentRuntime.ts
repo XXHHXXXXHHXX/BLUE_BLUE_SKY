@@ -12,8 +12,8 @@
  * 3. **降耦合**：路由只负责解析请求与返回 Response，不再关心工具包装/流式协议细节。
  *
  * 自定义 SSE 事件（前端 AIAnalysisAssistant 依赖以下 type，改动需前后端同步）：
- *   text-delta | tool-call | tool-approval-request | tool-result | tool-error |
- *   step-finish | error | done
+ *   text-delta | reasoning-delta | tool-call | tool-approval-request | tool-result |
+ *   tool-error | step-finish | error | done
  */
 import { streamText, tool, isStepCount } from 'ai';
 import { buildToolRegistry } from './pluginRegistry';
@@ -190,6 +190,9 @@ export function mapStreamPart(
   clientSideToolNames: Set<string>,
 ): AgentSseEvent | null {
   switch (part.type) {
+    case 'reasoning-delta':
+      // 推理模型的思考过程：前端实时流式展示「AI 在想什么」
+      return { type: 'reasoning-delta', text: part.text ?? part.delta ?? '' };
     case 'text-delta':
       return { type: 'text-delta', text: part.text };
     case 'tool-call':

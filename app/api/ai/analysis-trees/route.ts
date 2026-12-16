@@ -1,6 +1,7 @@
-/** 数据分析树 API：列表 / 新建 / 保存 / 删除
+/** 数据分析树 API：列表 / 新建 / 保存 / 删除 / 目录归档
  *
- * 按浏览器 clientId 隔离。树的节点、每个节点的工作目录都在服务端管理。
+ * 分析树服务器全局可见（多人共享同一份数据），`x-client-id` 仅用于记录创建者归属。
+ * 目录归档：GET 返回 trees + folders；PATCH 移动树到目录/管理目录；DELETE 支持删除目录。
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,10 @@ import {
   loadTrees,
   upsertTree,
   deleteTree,
+  getTree,
+  loadTreeFolders,
+  saveTreeFolders,
+  deleteTreeFolder,
   nodeWorkspaceDir,
   nodeWorkspacePath,
   seedWorkspace,
@@ -18,17 +23,19 @@ import {
 import { makeRootNode } from '../../../../src/server/ai/analysisTreeLogic';
 import { writeReportsToDir } from '../../../../src/server/ai/reportToCsv';
 import { getReportById } from '../../../../src/server/storage/reportStore';
-import type { AnalysisTree } from '../../../../src/types/analysisTree';
+import type { AnalysisTree, AnalysisFolder } from '../../../../src/types/analysisTree';
 
 function resolveClientId(request: NextRequest): string {
   return request.headers.get('x-client-id') || request.nextUrl.searchParams.get('clientId') || '';
 }
 
-export async function GET(request: NextRequest) {
-  const clientId = resolveClientId(request);
-  if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
+export async function GET() {
   try {
-    return NextResponse.json({ success: true, trees: loadTrees(clientId) });
+    return NextResponse.json({
+      success: true,
+      trees: loadTrees(),
+      folders: loadTreeFolders(),
+    });
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '读取分析树失败' },
@@ -37,14 +44,13 @@ export async function GET(request: NextRequest) {
   }
 }
 
-/** 新建树：body 传 title / reportIds / reportSummary，服务端生成根节点与根工作目录 */
+/** 新建树 / 保存树 */
 export async function POST(request: NextRequest) {
   const clientId = resolveClientId(request);
-  if (!clientId) return NextResponse.json({ success: false, message: '缺少 clientId' }, { status: 400 });
   try {
     const body = (await request.json()) as {
       tree?: AnalysisTree;
-      create?: { title?: string; reportIds?: string[]; reportSummary?: string };
+      create?: { title?: string; reportIds?: string[]; reportSummary?: string; folderId?: string | null };
     };
 
     if (body.tree?.id) {
@@ -60,7 +66,7 @@ export async function POST(request: NextRequest) {
         if (parent) seedWorkspace(nodeWorkspacePath(tree.id, parent.id), dir);
         else fs.mkdirSync(dir, { recursive: true });
       }
-      return NextResponse.json({ success: true, trees: upsertTree(clientId, tree) });
+      return NextResponse.json({ success: true, trees: upsertTree(tree), folders: loadTreeFolders() });
     }
 
     const create = body.create || {};
@@ -79,6 +85,8 @@ export async function POST(request: NextRequest) {
       nodes: [root],
       createdAt: Date.now(),
       updatedAt: Date.now(),
+      ownerClientId: clientId || undefined,
+      folderId: create.folderId ?? null,
     };
     const rootDir = nodeWorkspaceDir(tree.id, root.id);
     if (reports.length > 0) {
@@ -96,7 +104,7 @@ export async function POST(request: NextRequest) {
         },
       ];
     }
-    return NextResponse.json({ success: true, tree, trees: upsertTree(clientId, tree) });
+    return NextResponse.json({ success: true, tree, trees: upsertTree(tree), folders: loadTreeFolders() });
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '保存分析树失败' },
@@ -105,14 +113,71 @@ export async function POST(request: NextRequest) {
   }
 }
 
-export async function DELETE(request: NextRequest) {
-  const clientId = resolveClientId(request);
-  const treeId = request.nextUrl.searchParams.get('treeId') || '';
-  if (!clientId || !treeId) {
-    return NextResponse.json({ success: false, message: '缺少 clientId 或 treeId' }, { status: 400 });
-  }
+/** PATCH：移动树到目录 / 新建目录 / 重命名目录 */
+export async function PATCH(request: NextRequest) {
   try {
-    return NextResponse.json({ success: true, trees: deleteTree(clientId, treeId) });
+    const body = (await request.json()) as {
+      op?: 'moveTree' | 'createFolder' | 'renameFolder';
+      treeId?: string;
+      folderId?: string | null;
+      name?: string;
+      parentId?: string | null;
+    };
+    if (body.op === 'createFolder') {
+      const name = (body.name || '').trim();
+      if (!name) return NextResponse.json({ success: false, message: '目录名称不能为空' }, { status: 400 });
+      const folders = loadTreeFolders();
+      if (folders.some((f) => f.parentId === (body.parentId ?? null) && f.name === name)) {
+        return NextResponse.json({ success: false, message: '同一目录下已存在同名文件夹' }, { status: 400 });
+      }
+      const folder: AnalysisFolder = {
+        id: `af-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        parentId: body.parentId ?? null,
+        createdAt: Date.now(),
+      };
+      folders.push(folder);
+      saveTreeFolders(folders);
+      return NextResponse.json({ success: true, folders: loadTreeFolders() });
+    }
+    if (body.op === 'renameFolder') {
+      const name = (body.name || '').trim();
+      if (!body.folderId || !name) {
+        return NextResponse.json({ success: false, message: '缺少目录或名称' }, { status: 400 });
+      }
+      const folders = loadTreeFolders();
+      const folder = folders.find((f) => f.id === body.folderId);
+      if (!folder) return NextResponse.json({ success: false, message: '目录不存在' }, { status: 404 });
+      folder.name = name;
+      saveTreeFolders(folders);
+      return NextResponse.json({ success: true, folders: loadTreeFolders() });
+    }
+    // moveTree
+    if (!body.treeId) return NextResponse.json({ success: false, message: '缺少 treeId' }, { status: 400 });
+    const tree = getTree(body.treeId);
+    if (!tree) return NextResponse.json({ success: false, message: '分析树不存在' }, { status: 404 });
+    const next: AnalysisTree = { ...tree, folderId: body.folderId ?? null, updatedAt: Date.now() };
+    return NextResponse.json({ success: true, trees: upsertTree(next), folders: loadTreeFolders() });
+  } catch (error) {
+    return NextResponse.json(
+      { success: false, message: error instanceof Error ? error.message : '更新分析树失败' },
+      { status: 500 },
+    );
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const treeId = request.nextUrl.searchParams.get('treeId') || '';
+  const folderId = request.nextUrl.searchParams.get('folderId') || '';
+  try {
+    if (folderId) {
+      const result = deleteTreeFolder(folderId);
+      return NextResponse.json({ success: true, trees: loadTrees(), folders: loadTreeFolders(), ...result });
+    }
+    if (!treeId) {
+      return NextResponse.json({ success: false, message: '缺少 treeId 或 folderId' }, { status: 400 });
+    }
+    return NextResponse.json({ success: true, trees: deleteTree(treeId), folders: loadTreeFolders() });
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '删除分析树失败' },

@@ -2241,6 +2241,141 @@ body.ef-skin .ef-history-node {
   transition: border-color 0.12s var(--ef-ease);
 }
 body.ef-skin .ef-history-node:hover { border-left-color: var(--ef-accent); }
+body.ef-skin .ef-history-node.is-focused {
+  border-left-color: var(--ef-accent);
+  background: var(--ef-accent-soft);
+  animation: ef-focus-pulse 1.5s var(--ef-ease) 1;
+}
+@keyframes ef-focus-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ef-accent) 45%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
+
+/* 分析树目录归档 */
+body.ef-skin .ef-tree-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 0;
+  flex: none;
+}
+body.ef-skin .ef-tree-folders .ant-space-compact { display: inline-flex; }
+
+/* 实时 Agent 轨迹 */
+body.ef-skin .ef-live-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--ef-rule-soft);
+  border-radius: 4px;
+  background: var(--ef-chip);
+}
+body.ef-skin .ef-live-step {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ef-ink-2);
+  overflow: hidden;
+}
+body.ef-skin .ef-live-step.is-error { color: var(--ef-danger); }
+body.ef-skin .ef-live-step-name { font-weight: 600; flex: none; }
+body.ef-skin .ef-live-step-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ef-ink-3);
+  font-family: var(--ef-font-mono);
+}
+body.ef-skin .ef-live-reasoning {
+  margin-bottom: 8px;
+  border-left: 2px dashed var(--ef-rule);
+  padding: 4px 10px;
+}
+body.ef-skin .ef-live-reasoning-head { font-size: 11px; color: var(--ef-ink-3); margin-bottom: 2px; }
+body.ef-skin .ef-live-reasoning-body {
+  font-size: 12px;
+  color: var(--ef-ink-2);
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+
+/* 思维链导图 */
+body.ef-skin .ef-mindmap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+body.ef-skin .ef-mindmap-head { padding: 10px 14px; border-bottom: 1px solid var(--ef-rule); flex: none; }
+body.ef-skin .ef-mindmap-body { flex: 1; overflow: auto; padding: 14px; }
+body.ef-skin .ef-mindmap-item { display: flex; gap: 10px; }
+body.ef-skin .ef-mindmap-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 16px;
+  flex: none;
+}
+body.ef-skin .ef-mindmap-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ef-panel);
+  border: 2px solid var(--ef-ink-3);
+  margin-top: 6px;
+  flex: none;
+}
+body.ef-skin .ef-mindmap-dot.is-active { border-color: var(--ef-accent); background: var(--ef-accent-soft); }
+body.ef-skin .ef-mindmap-line { flex: 1; width: 2px; background: var(--ef-rule); margin: 2px 0; }
+body.ef-skin .ef-mindmap-card {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--ef-rule);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  background: var(--ef-panel);
+  transition: border-color 0.12s var(--ef-ease), background 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-mindmap-card:hover { border-color: var(--ef-accent); }
+body.ef-skin .ef-mindmap-card.is-active { border-color: var(--ef-accent); background: var(--ef-accent-soft); }
+body.ef-skin .ef-mindmap-card-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+body.ef-skin .ef-mindmap-card-title { font-size: 12px; font-weight: 600; color: var(--ef-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.ef-skin .ef-mindmap-q { font-size: 12px; color: var(--ef-ink-2); margin-bottom: 4px; }
+body.ef-skin .ef-mindmap-meta { font-size: 11px; color: var(--ef-ink-3); }
+body.ef-skin .ef-mindmap-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--ef-rule-soft);
+}
+body.ef-skin .ef-mindmap-step {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--ef-ink-3);
+  overflow: hidden;
+}
+body.ef-skin .ef-mindmap-step.is-error { color: var(--ef-danger); }
+body.ef-skin .ef-mindmap-step-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ef-font-mono);
+}
 body.ef-skin .ef-history-node-head {
   display: flex;
   align-items: center;
