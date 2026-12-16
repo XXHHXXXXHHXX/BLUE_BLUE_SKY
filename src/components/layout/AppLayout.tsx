@@ -128,7 +128,8 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         >
           <div className="ef-brand">
             <div className="ef-brand-mark">
-              <span className="ef-seal" aria-hidden="true">蓝</span>
+              {/* 用浏览器标签页同一个图标（app/icon.png），与 favicon 保持一致 */}
+              <img className="ef-seal" src="/icon.png" alt="" aria-hidden="true" />
               <div>
                 <div className="ef-brand-cn">蓝天系统</div>
                 <div className="ef-brand-en">POWER DOMAIN</div>

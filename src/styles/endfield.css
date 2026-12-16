@@ -341,15 +341,13 @@ body.ef-skin .ef-brand .ef-brand-mark {
   gap: 10px;
 }
 body.ef-skin .ef-brand .ef-seal {
-  display: grid;
-  place-items: center;
+  display: block;
   width: 30px;
   height: 30px;
   flex: none;
-  background: linear-gradient(-45deg, transparent 6px, var(--ef-accent) 6.5px);
-  color: #ffffff;
-  font-size: 15px;
-  font-weight: 800;
+  object-fit: contain;
+  /* 图标本身是浅蓝底白云，圆角与其它控件保持一致，避免方角突兀 */
+  border-radius: 4px;
 }
 body.ef-skin .ef-brand .ef-brand-cn {
   color: var(--ef-ink);
