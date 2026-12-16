@@ -89,7 +89,8 @@ const ReportPicker: React.FC<ReportPickerProps> = ({
     }
   }, [open, fetchReports]);
 
-  const folderTree = useMemo(() => getFolderTree(), [getFolderTree]);
+  // 同上：getFolderTree 稳定不变，必须把 folders 放进依赖，否则目录列表刷不出来
+  const folderTree = useMemo(() => getFolderTree(), [getFolderTree, folders]);
 
   const folderReportCounts = useMemo(() => {
     const counts: Record<string, number> = {};
