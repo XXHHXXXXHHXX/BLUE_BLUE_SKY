@@ -2261,6 +2261,34 @@ body.ef-skin .ef-tree-folders {
 }
 body.ef-skin .ef-tree-folders .ant-space-compact { display: inline-flex; }
 
+/* 蓝天操作助手入口：固定在左下角的小方块
+   （不用 antd FloatButton，其 fixed 定位会被 .ant-btn 的 relative 覆盖） */
+body.ef-skin .ef-assistant-launcher {
+  position: fixed;
+  left: 24px;
+  bottom: 24px;
+  z-index: 1100;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--ef-accent);
+  background: var(--ef-accent);
+  color: var(--ef-panel);
+  font-size: 20px;
+  cursor: pointer;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ef-ink) 18%, transparent);
+  transition: background-color 0.14s var(--ef-ease), transform 0.14s var(--ef-ease);
+}
+body.ef-skin .ef-assistant-launcher:hover {
+  background: var(--ef-accent-hover);
+  transform: translateY(-1px);
+}
+body.ef-skin .ef-assistant-launcher:active { transform: translateY(0) scale(0.96); }
+body.ef-skin .ef-assistant-launcher .anticon { font-size: 20px; }
+
 /* 运行状态条：单个转圈 + 阶段 + 计时，避免出现两个圈 */
 body.ef-skin .ef-running-bar {
   display: flex;

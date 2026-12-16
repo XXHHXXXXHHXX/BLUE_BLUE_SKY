@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
-import { Drawer, Input, Button, Space, FloatButton, List, Card, Typography, Tag, Collapse, Alert, Tooltip, Spin } from 'antd';
+import { Drawer, Input, Button, Space, List, Card, Typography, Tag, Collapse, Alert, Tooltip, Spin } from 'antd';
 import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
 import AIPluginPanel from './AIPluginPanel';
@@ -1193,13 +1193,17 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
 
   return (
     <>
-      <FloatButton
-        icon={<RobotOutlined />}
-        type="primary"
-        style={{ right: 24, bottom: 24 }}
+      {/* 自绘入口：antd FloatButton 依赖 position:fixed，会被皮肤里 .ant-btn 的
+          position:relative 覆盖，退化成文档流里的一大块，因此这里直接用固定定位的小方块 */}
+      <button
+        type="button"
+        className="ef-assistant-launcher"
         onClick={() => setOpen(true)}
-        tooltip="蓝天操作助手"
-      />
+        title="蓝天操作助手"
+        aria-label="蓝天操作助手"
+      >
+        <RobotOutlined />
+      </button>
       <Drawer
         title={
           <Space>
