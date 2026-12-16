@@ -42,6 +42,7 @@ export interface PreparedPiRun {
   agent: Agent;
   system: string;
   specs: AiToolSpec[];
+  registeredNames: Set<string>;
   clientSideToolNames: Set<string>;
   approvalToolNames: Set<string>;
   /** 审批通过后服务端已经执行完的结果（需先推给前端） */
@@ -63,7 +64,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
   if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
 
   const { model, streamFn } = await getPiRuntime();
-  const { tools, clientSideToolNames, approvalToolNames } = buildPiTools(specs, input.clientId);
+  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, input.clientId);
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
   const inputBudget = Math.max(
@@ -132,6 +133,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     agent,
     system,
     specs,
+    registeredNames,
     hitTurnLimit: () => cappedByLimit,
     clientSideToolNames,
     approvalToolNames,
@@ -146,6 +148,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
 
 /** 把 pi 事件映射为 SSE 事件（纯函数式，便于单测；运行时状态放在闭包里） */
 function createMapper(state: {
+  registeredNames: Set<string>;
   clientSideToolNames: Set<string>;
   approvalToolNames: Set<string>;
   bypass?: boolean;
@@ -153,7 +156,7 @@ function createMapper(state: {
   executedTools: string[];
   send: (event: AgentSseEvent) => void;
 }) {
-  const { clientSideToolNames, approvalToolNames, bypass, blocked, executedTools, send } = state;
+  const { registeredNames, clientSideToolNames, approvalToolNames, bypass, blocked, executedTools, send } = state;
 
   return function map(event: AgentEvent): void {
     switch (event.type) {
@@ -165,6 +168,12 @@ function createMapper(state: {
           send({ type: 'reasoning-delta', text: sub.delta });
         } else if (sub.type === 'toolcall_end') {
           const call = sub.toolCall;
+          // 模型偶尔会幻觉出不存在的工具名（例如本场景已隐藏的跳转工具）。
+          // 不推给前端（前端无法执行、也没有对应 UI），记一笔即可；pi 会把它当未知工具报错。
+          if (!registeredNames.has(call.name)) {
+            console.warn(`[AI Agent] 模型调用了未注册工具 ${call.name}，已忽略该 tool-call`);
+            return;
+          }
           const isClient = clientSideToolNames.has(call.name);
           if (isClient || (!bypass && approvalToolNames.has(call.name))) {
             blocked.add(call.id);
@@ -291,6 +300,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
         const executedTools: string[] = [];
         let emittedText = false;
         const map = createMapper({
+          registeredNames: prepared.registeredNames,
           clientSideToolNames: prepared.clientSideToolNames,
           approvalToolNames: prepared.approvalToolNames,
           bypass: input.bypass,

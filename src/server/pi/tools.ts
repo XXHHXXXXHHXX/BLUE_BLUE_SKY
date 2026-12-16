@@ -38,6 +38,8 @@ function toText(output: unknown): string {
 
 export interface PiToolSet {
   tools: AgentTool<any>[];
+  /** 本次真正注册的工具名（用于拦截模型幻觉出的不存在工具） */
+  registeredNames: Set<string>;
   clientSideToolNames: Set<string>;
   approvalToolNames: Set<string>;
 }
@@ -89,6 +91,7 @@ export function buildPiTools(specs: AiToolSpec[], clientId?: string): PiToolSet 
 
   return {
     tools,
+    registeredNames: new Set(specs.map((s) => s.name)),
     clientSideToolNames: new Set(specs.filter((s) => s.clientSide).map((s) => s.name)),
     approvalToolNames: new Set(specs.filter((s) => s.requiresApproval).map((s) => s.name)),
   };
