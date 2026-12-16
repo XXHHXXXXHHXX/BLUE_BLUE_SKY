@@ -1,7 +1,8 @@
 /** 分析树的分叉 / 合并 / 删分支操作（需要服务端管理节点工作目录）
  *
  * POST { op:'fork', treeId, fromNodeId }        → 新建分支节点，复制源节点工作目录
- * POST { op:'merge', treeId, nodeIds }          → 新建合并节点，融合多个节点工作目录
+ * POST { op:'merge', treeId, nodeIds, sources }  → 新建合并节点，融合多个节点工作目录；
+ *      sources 可带其他分析树的节点 [{ treeId, nodeId }]，会先在目标树里克隆为「外部引入」节点再一起融合
  * POST { op:'deleteBranch', treeId, fromNodeId } → 删除节点及其全部后代，清理工作目录
  * POST { op:'rename', treeId, fromNodeId, title } → 重命名节点
  * POST { op:'addReports', treeId, fromNodeId, reportIds } → 把报告数据追加进该节点工作目录
@@ -18,7 +19,7 @@ import { loadTrees, upsertTree, nodeWorkspaceDir, nodeWorkspacePath, copyWorkspa
 import { makeTurnNode, collectAncestors } from '../../../../../src/server/ai/analysisTreeLogic';
 import { writeReportsToDir } from '../../../../../src/server/ai/reportToCsv';
 import { getReportById } from '../../../../../src/server/storage/reportStore';
-import type { AnalysisTree } from '../../../../../src/types/analysisTree';
+import type { AnalysisTree, AnalysisTreeNode } from '../../../../../src/types/analysisTree';
 
 function resolveClientId(request: NextRequest): string {
   return request.headers.get('x-client-id') || request.nextUrl.searchParams.get('clientId') || '';
@@ -74,6 +75,8 @@ export async function POST(request: NextRequest) {
       treeId: string;
       fromNodeId?: string;
       nodeIds?: string[];
+      /** 跨树融合：其他分析树里的节点 */
+      sources?: Array<{ treeId?: string; nodeId?: string }>;
       title?: string;
       reportIds?: string[];
     };
@@ -165,38 +168,85 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), newNodeId: node.id });
     }
 
-    // merge
+    // merge（同树节点 + 可选的「其他分析树」节点）
     const ids = Array.isArray(body.nodeIds) ? body.nodeIds : [];
-    if (ids.length < 2) return NextResponse.json({ success: false, message: '至少选择两个节点' }, { status: 400 });
-    const sources = tree.nodes.filter((n) => ids.includes(n.id));
-    if (sources.length < 2) return NextResponse.json({ success: false, message: '源节点不足' }, { status: 400 });
+    const external = (Array.isArray(body.sources) ? body.sources : [])
+      .filter((s) => s && s.treeId && s.nodeId && s.treeId !== tree.id);
+    if (ids.length < 2 && ids.length + external.length < 2) {
+      return NextResponse.json({ success: false, message: '至少选择两个节点' }, { status: 400 });
+    }
+    const localSources = tree.nodes.filter((n) => ids.includes(n.id));
+    if (localSources.length + external.length < 2) {
+      return NextResponse.json({ success: false, message: '源节点不足' }, { status: 400 });
+    }
 
-    // 合并节点自身不复制来源画布：两条来源链已在祖先链里完整呈现，重复挂载会让同一张图出现多次
+    // 合并节点自身不复制来源画布：来源链已在祖先链里完整呈现，重复挂载会让同一张图出现多次
+    const mergedNodes = [...tree.nodes];
+    interface MergeSource {
+      node: AnalysisTreeNode;
+      contextChain: AnalysisTreeNode[];
+      workspaceFrom: { treeId: string; nodeId: string };
+    }
+    const mergeSources: MergeSource[] = localSources.map((n) => ({
+      node: n,
+      contextChain: collectAncestors(tree, n.id),
+      workspaceFrom: { treeId: tree.id, nodeId: n.id },
+    }));
+
+    // 其他树里的节点：先在本树克隆一个「外部引入」节点（无父节点，成为独立起点），
+    // 再把原节点的工作目录整棵复制过来，之后即可与本地节点一起融合。
+    for (const ext of external) {
+      const srcTree = trees.find((t) => t.id === ext.treeId);
+      if (!srcTree) return NextResponse.json({ success: false, message: `分析树不存在: ${ext.treeId}` }, { status: 404 });
+      const srcNode = srcTree.nodes.find((n) => n.id === ext.nodeId);
+      if (!srcNode) return NextResponse.json({ success: false, message: `节点不存在: ${ext.nodeId}` }, { status: 404 });
+
+      const cloned = makeTurnNode(
+        [],
+        `外部·${srcTree.title}｜${srcNode.title}`.slice(0, 40),
+        srcNode.turns,
+        srcNode.canvas,
+        'turn',
+      );
+      // 复制来源节点工作目录（源树目录 → 本树新节点目录）
+      copyWorkspace(
+        nodeWorkspaceDir(srcTree.id, srcNode.id),
+        nodeWorkspaceDir(tree.id, cloned.id),
+      );
+      mergedNodes.push(cloned);
+      mergeSources.push({
+        node: cloned,
+        contextChain: collectAncestors(srcTree, srcNode.id),
+        workspaceFrom: { treeId: srcTree.id, nodeId: srcNode.id },
+      });
+    }
 
     // 合并节点标题：取来源标题摘要
-    const title = body.title || `合并：${sources.map((s) => s.title).join(' + ').slice(0, 20)}`;
+    const title = body.title || `合并：${mergeSources.map((s) => s.node.title).join(' + ').slice(0, 20)}`;
 
     // 祖先脉络作为合并节点自身的说明（让后续 AI 感知）
     const contextLines: string[] = ['这是一个合并节点，融合了以下分支的分析：'];
-    for (const s of sources) {
-      const chain = collectAncestors(tree, s.id);
-      const summary = chain
+    for (const s of mergeSources) {
+      const summary = s.contextChain
         .flatMap((n) => n.turns.filter((t) => t.role === 'assistant').map((t) => `  · ${n.title}：${t.content.slice(0, 120)}`))
         .join('\n');
-      contextLines.push(`【${s.title}】\n${summary}`);
+      contextLines.push(`【${s.node.title}】\n${summary}`);
     }
 
     const node = makeTurnNode(
-      sources.map((s) => s.id),
+      mergeSources.map((s) => s.node.id),
       title,
       [{ role: 'assistant', content: contextLines.join('\n'), createdAt: Date.now() }],
       [],
       'merge',
     );
     const targetDir = nodeWorkspaceDir(tree.id, node.id);
-    for (const s of sources) overlayCopy(nodeWorkspaceDir(tree.id, s.id), targetDir);
+    for (const s of mergeSources) {
+      overlayCopy(nodeWorkspaceDir(s.workspaceFrom.treeId, s.workspaceFrom.nodeId), targetDir);
+    }
+    mergedNodes.push(node);
 
-    const next: AnalysisTree = { ...tree, nodes: [...tree.nodes, node], updatedAt: Date.now() };
+    const next: AnalysisTree = { ...tree, nodes: mergedNodes, updatedAt: Date.now() };
     return NextResponse.json({ success: true, tree: next, trees: upsertTree(clientId, next), newNodeId: node.id });
   } catch (error) {
     return NextResponse.json(

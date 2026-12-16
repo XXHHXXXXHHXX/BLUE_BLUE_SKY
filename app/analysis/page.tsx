@@ -221,6 +221,23 @@ export default function AnalysisPage() {
     return activeTree.nodes.some((n) => n.parents.includes(activeNodeId));
   }, [activeTree, activeNodeId]);
 
+  const activeNode = useMemo(
+    () => activeTree?.nodes.find((n) => n.id === activeNodeId),
+    [activeTree, activeNodeId],
+  );
+
+  /**
+   * 只有「分支末端」节点能继续对话。
+   * - 根节点只作为起点证据查看（新树也一样），要先 Fork 出一个新分支当起点；
+   * - 任何已有后续的历史节点也只能查看，避免在历史中间意外长出新分叉。
+   */
+  const canChat = Boolean(activeNode) && activeNode!.kind !== 'root' && !hasChildren;
+  const readOnlyReason = !activeNode
+    ? ''
+    : activeNode.kind === 'root'
+      ? '根节点只作为起点证据查看。点 Fork 建一个新分支当起点，即可继续对话'
+      : '这是历史节点，已有后续分析。点 Fork 建一个新分支，即可从它的上下文继续对话';
+
   useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
 
   /** 每个节点自己的画布块（同一次渲染多次产出同 id 时以最后一次为准） */
@@ -285,6 +302,15 @@ export default function AnalysisPage() {
       const tree = treeStore.trees.find((t) => t.id === treeStore.activeTreeId);
       const tipId = treeStore.activeNodeId || tree?.nodes[tree.nodes.length - 1]?.id;
       if (!tree || !tipId) return;
+      const tipNode = tree.nodes.find((n) => n.id === tipId);
+      if (!tipNode) return;
+      // 只有分支末端能继续；根节点/历史节点必须先 Fork
+      if (tipNode.kind === 'root' || tree.nodes.some((n) => n.parents.includes(tipId))) {
+        message.warning(
+          tipNode.kind === 'root' ? '根节点只作证据查看，请先 Fork 一个新分支再提问' : '这是历史节点，请先 Fork 一个新分支再提问',
+        );
+        return;
+      }
 
       const chain = collectAncestors(tree, tipId);
       const baseMessages: Msg[] = [];
@@ -555,12 +581,12 @@ export default function AnalysisPage() {
     } else message.error(data.message || '分叉失败');
   };
 
-  const doMerge = async (nodeIds: string[]) => {
+  const doMerge = async (nodeIds: string[], external?: Array<{ treeId: string; nodeId: string }>) => {
     if (!activeTree) return;
     const res = await fetch('/api/ai/analysis-trees/op', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ op: 'merge', treeId: activeTree.id, nodeIds }),
+      body: JSON.stringify({ op: 'merge', treeId: activeTree.id, nodeIds, sources: external || [] }),
     });
     const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; newNodeId?: string; message?: string };
     if (data.success && data.trees) {
@@ -811,6 +837,7 @@ export default function AnalysisPage() {
           <TreeGraph
             tree={activeTree}
             activeNodeId={activeNodeId}
+            otherTrees={trees.filter((t) => t.id !== activeTree.id)}
             onSelect={(id) => treeStore.setActiveNode(id)}
             onFork={doFork}
             onMerge={doMerge}
@@ -881,8 +908,8 @@ export default function AnalysisPage() {
                   <ol>
                     <li>点击左侧「新建」，选中一份或多份测试报告</li>
                     <li>报告数据会写进这棵树的根节点工作目录（CSV / JSON）</li>
-                    <li>直接用中文提问，例如「对比这几份报告的能效并画柱状图」</li>
-                    <li>每次分析结果会成为一个子节点，可随时 Fork 出新分支或 Merge 融合</li>
+                    <li>根节点只作起点证据查看：点 Fork 建一个分支当起点后开始提问</li>
+                    <li>每次分析结果会成为一个子节点；历史节点只能查看，要继续先 Fork；可 Merge 融合多个节点（含其他分析树）</li>
                   </ol>
                   <Button type="primary" icon={<PlusOutlined />} onClick={() => { setRequestedTitle(''); setPickerKeys([]); setPickerOpen(true); }}>
                     选择报告并新建
@@ -891,12 +918,26 @@ export default function AnalysisPage() {
               )}
               {activeTree && (
                 <div className="ef-analysis-context">
-                  <Tag color={nodeChain.length > 1 ? 'blue' : 'default'}>
+                  <Tag color={canChat ? 'blue' : 'default'}>
                     {nodeChain.length > 1 ? `分支第 ${nodeChain.length - 1} 步` : '起点'}
                   </Tag>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    在此继续会以「{nodeChain[nodeChain.length - 1]?.title || '当前节点'}」为父节点新增子节点；该节点已有后续时会自动形成一条新分支，历史不受影响。
-                  </Text>
+                  {canChat ? (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      在此继续会以「{activeNode?.title || '当前节点'}」为父节点新增子节点，历史不受影响。
+                    </Text>
+                  ) : (
+                    <Space size={8} wrap>
+                      <Text type="secondary" style={{ fontSize: 12 }}>{readOnlyReason}</Text>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<BranchesOutlined />}
+                        onClick={() => activeNodeId && void doFork(activeNodeId)}
+                      >
+                        Fork 新分支
+                      </Button>
+                    </Space>
+                  )}
                 </div>
               )}
               {activeTree && hiddenCount > 0 && (
@@ -1002,7 +1043,7 @@ export default function AnalysisPage() {
                 </div>
               )}
             </div>
-            {activeTree && !streaming && pendingApprovals.length === 0 && nodeChain.length <= 1 && (
+            {activeTree && !streaming && pendingApprovals.length === 0 && canChat && nodeChain.length <= 1 && (
               <div className="ef-analysis-suggest">
                 {[
                   '这几份报告的整体表现如何？',
@@ -1020,14 +1061,20 @@ export default function AnalysisPage() {
               <Input.TextArea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder={activeTree ? '让 AI 分析并画图，例如「对比这几份报告的能效并画柱状图」' : '请先在左侧新建分析树'}
+                placeholder={
+                  !activeTree
+                    ? '请先在左侧新建分析树'
+                    : canChat
+                      ? '让 AI 分析并画图，例如「对比这几份报告的能效并画柱状图」'
+                      : '当前是历史节点，请先 Fork 新分支再继续'
+                }
                 autoSize={{ minRows: 1, maxRows: 4 }}
                 onPressEnter={(e) => { if (!e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-                disabled={!activeTree || streaming || pendingApprovals.length > 0}
+                disabled={!activeTree || !canChat || streaming || pendingApprovals.length > 0}
               />
               {streaming ? (
                 <Button danger onClick={() => abortRef.current?.abort()}>停止</Button>
-              ) : (
+              ) : canChat ? (
                 <Button
                   type="primary"
                   icon={<SendOutlined />}
@@ -1035,6 +1082,15 @@ export default function AnalysisPage() {
                   disabled={!activeTree || pendingApprovals.length > 0}
                 >
                   发送
+                </Button>
+              ) : (
+                <Button
+                  type="primary"
+                  icon={<BranchesOutlined />}
+                  disabled={!activeTree || !activeNodeId}
+                  onClick={() => activeNodeId && void doFork(activeNodeId)}
+                >
+                  Fork 继续
                 </Button>
               )}
             </div>
