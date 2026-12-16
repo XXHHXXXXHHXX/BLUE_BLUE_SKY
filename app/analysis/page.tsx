@@ -177,8 +177,6 @@ export default function AnalysisPage() {
   /** 实时推理文本（推理模型才有） */
   const [liveReasoning, setLiveReasoning] = useState('');
   const [liveCanvas, setLiveCanvas] = useState<AnalysisCanvasBlock[]>([]);
-  /** 本轮已调用的工具（按到达顺序），让用户看到 AI 在做什么 */
-  const [liveTools, setLiveTools] = useState<string[]>([]);
   /** 本轮实时的 Agent 轨迹（思考/工具/结果） */
   const [liveSteps, setLiveSteps] = useState<AnalysisStep[]>([]);
   /** 本轮流式已运行秒数（让用户判断是在跑还是已挂掉） */
@@ -455,7 +453,6 @@ export default function AnalysisPage() {
       setLiveText('');
       setLiveReasoning('');
       setLiveCanvas([]);
-      setLiveTools([]);
       setLiveSteps([]);
       setPendingApprovals([]);
       pendingCtxRef.current = null;
@@ -499,8 +496,7 @@ export default function AnalysisPage() {
         setLiveText('');
         setLiveReasoning('');
         setLiveCanvas([]);
-        setLiveTools([]);
-        setLiveSteps([]);
+          setLiveSteps([]);
         abortRef.current = null;
       }
     },
@@ -572,7 +568,6 @@ export default function AnalysisPage() {
             const call: ToolCallLite = { toolCallId: id, toolName: ev.toolCall.toolName, input: ev.toolCall.input };
             roundCalls.push(call);
             ctx.calls.push(call);
-            setLiveTools((prev) => [...prev, ev.toolCall!.toolName]);
             const toolStep: AnalysisStep = {
               type: 'tool',
               toolName: ev.toolCall.toolName,
@@ -650,8 +645,7 @@ export default function AnalysisPage() {
         setLiveText('');
         setLiveReasoning('');
         setLiveCanvas([]);
-        setLiveTools([]);
-        setLiveSteps([]);
+          setLiveSteps([]);
         return;
       }
 
@@ -692,7 +686,6 @@ export default function AnalysisPage() {
       setLiveText('');
       setLiveReasoning('');
       setLiveCanvas([]);
-      setLiveTools([]);
       setLiveSteps([]);
       abortRef.current = null;
     },
