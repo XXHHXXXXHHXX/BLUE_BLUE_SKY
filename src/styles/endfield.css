@@ -1410,19 +1410,23 @@ body.ef-skin .hardware-node .node-body {
   font-size: 12px;
   gap: 2px;
 }
+/* 字段行统一：字段名与数值紧挨着左对齐，不再两端撑开。
+   之前用 space-between，而部分数值包在 <span> 里（温度/效率/自定义字段），
+   会被当成第二个 flex 项推到最右并加粗，导致不同节点/字段观感不一致。 */
 body.ef-skin .hardware-node .node-body > div {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: baseline;
-  gap: 10px;
+  gap: 4px;
   color: var(--ef-ink-2);
   font-variant-numeric: tabular-nums;
+  font-weight: 400;
 }
 body.ef-skin .hardware-node .node-body > div > span {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
-  font-weight: 600;
-  color: var(--ef-ink);
+  font-weight: 400;
+  color: var(--ef-ink-2);
 }
 body.ef-skin .hardware-node .node-body .anticon,
 body.ef-skin .hardware-node .node-body .ant-typography {
@@ -1433,14 +1437,27 @@ body.ef-skin .hardware-node .node-footer {
   margin-top: 6px;
   padding-top: 6px;
 }
-body.ef-skin .hardware-node .data-row {
+/* data-row 同样左对齐紧贴，覆盖 global.css 里的 space-between，
+   保证温度计这类用 data-row 的节点与其它节点观感一致 */
+body.ef-skin .hardware-node .node-body .data-row {
+  display: flex;
+  justify-content: flex-start;
+  align-items: baseline;
+  gap: 4px;
   color: var(--ef-ink-2);
+  font-weight: 400;
+}
+body.ef-skin .hardware-node .data-row .data-label {
+  color: var(--ef-ink-2);
+  font-weight: 400;
 }
 body.ef-skin .hardware-node .data-row .data-value {
   font-family: var(--ef-font-ui);
   font-stretch: var(--ef-wide);
   font-variant-numeric: tabular-nums;
-  color: var(--ef-ink);
+  font-weight: 400;
+  color: var(--ef-ink-2);
+  margin-left: 0;
 }
 
 /* 类型色：恢复按类型区分（浅色底 + 彩色图标 + 左侧色条），不铺满整卡、不用渐变 */

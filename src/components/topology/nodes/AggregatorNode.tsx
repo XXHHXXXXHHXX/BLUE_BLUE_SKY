@@ -52,7 +52,7 @@ const AggregatorNode: React.FC<NodeProps> = (props) => {
           <div className="node-body">
             <div>上游输出合计（{upstreamCount} 路）: {formatPower(upstreamPower)}</div>
             <div>下游输入合计（{downstreamCount} 路）: {formatPower(downstreamPower)}</div>
-            <div style={{ fontWeight: 600, color: lossColor }}>
+            <div style={{ color: lossColor }}>
               整体链路损耗: {complete ? `${formatPower(loss)} (${lossPercent.toFixed(1)}%)` : '待连线'}
             </div>
             {!complete && (
