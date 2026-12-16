@@ -1,0 +1,328 @@
+/** pi Agent 运行时 → 蓝天 SSE 事件
+ *
+ * 这一层是「底座替换」的核心：
+ * - 用 pi 的 `Agent` 跑工具循环（多轮 tool-call、并发/顺序执行、重试）与上下文；
+ * - 把 pi 的 `AgentEvent` 翻译成前端既有的 SSE 协议，前端不需要改解析逻辑。
+ *
+ * 为什么每次 HTTP 请求都新建一个 Agent：
+ * 蓝天前端本来就是「回传完整历史 + 本轮输入」的无状态协议（审批续跑、
+ * 客户端工具续跑也是拼一条完整历史再发一次）。每次新建 Agent、把历史
+ * 灌进去，行为与旧实现一致，同时让 pi 的压缩作用在每一次请求上。
+ */
+import { Agent, type AgentEvent, type AgentMessage, type StreamFn } from '@earendil-works/pi-agent-core';
+import type { Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import { buildToolRegistry } from '../ai/pluginRegistry';
+import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
+import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
+import { runWithWorkspaceRoot } from '../ai/workspaceContext';
+import type { AiToolSpec, ToolCapability } from '../ai/pluginTypes';
+import { buildPiTools } from './tools';
+import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
+import { getPiRuntime } from './model';
+
+/** 单轮最多几次「模型 → 工具 → 模型」循环（与旧实现的 isStepCount(8) 对齐） */
+const MAX_TURNS = 8;
+
+export interface PiRunInput {
+  messages: RawMessage[];
+  clientId?: string;
+  bypass?: boolean;
+  modelName: string;
+  extraSystem?: string;
+  workspaceRoot?: string;
+  capability?: ToolCapability;
+}
+
+export type AgentSseEvent = Record<string, unknown> & { type: string };
+
+export interface PreparedPiRun {
+  agent: Agent;
+  system: string;
+  specs: AiToolSpec[];
+  clientSideToolNames: Set<string>;
+  approvalToolNames: Set<string>;
+  /** 审批通过后服务端已经执行完的结果（需先推给前端） */
+  preExecuted: Array<{ toolCallId: string; toolName: string; output: unknown; isError: boolean }>;
+  /** 历史是否需要 continue（最后一条是 toolResult）而不是 prompt */
+  continuation: boolean;
+  compacted: boolean;
+  tokensBefore: number;
+  /** 压缩后的 pi 消息（不含最后的 prompt 消息时用于构造） */
+  model: Model<any>;
+  streamFn: StreamFn;
+}
+
+/** 组装一次 pi 运行（不触发模型，便于测试与日志） */
+export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
+  const { tools: specs, promptHints, skipped } = buildToolRegistry(input.capability);
+  if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
+
+  const { model, streamFn } = await getPiRuntime();
+  const { tools, clientSideToolNames, approvalToolNames } = buildPiTools(specs, input.clientId);
+
+  // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
+  const inputBudget = Math.max(
+    1000,
+    model.contextWindow - model.maxTokens - Math.min(16_384, Math.max(2_048, Math.floor(model.contextWindow * 0.08))),
+  );
+  const system = clipSystemPrompt(
+    buildSystemPrompt(promptHints, input.bypass, input.extraSystem),
+    systemCharLimit(inputBudget),
+  );
+
+  const { messages, preExecuted } = await convertHistory(input.messages, {
+    clientId: input.clientId,
+    specs,
+  });
+
+  const compact = await compactHistory(messages, {
+    model,
+    streamFn,
+    apiKey: process.env.AI_API_KEY,
+    contextWindow: model.contextWindow,
+  });
+
+  const continuation = compact.messages.length > 0 && compact.messages[compact.messages.length - 1].role === 'toolResult';
+
+  let turns = 0;
+  const agent = new Agent({
+    initialState: {
+      systemPrompt: system,
+      model,
+      tools,
+      messages: compact.messages,
+    },
+    streamFn,
+    convertToLlm: toLlmMessages,
+    beforeToolCall: async ({ toolCall }) => {
+      // 客户端工具永远交给浏览器执行（bypass 只放行写操作审批，不改变这一点）
+      if (toolCall.name && clientSideToolNames.has(toolCall.name)) {
+        return { block: true, reason: '__deferred_to_client__', terminate: true };
+      }
+      if (!input.bypass && toolCall.name && approvalToolNames.has(toolCall.name)) {
+        return { block: true, reason: '__awaiting_approval__', terminate: true };
+      }
+      return undefined;
+    },
+    finishTurn: async () => {
+      turns += 1;
+      return turns >= MAX_TURNS ? { action: 'end' as const } : undefined;
+    },
+  });
+
+  return {
+    agent,
+    system,
+    specs,
+    clientSideToolNames,
+    approvalToolNames,
+    preExecuted,
+    continuation,
+    compacted: compact.compacted,
+    tokensBefore: compact.tokensBefore,
+    model,
+    streamFn,
+  };
+}
+
+/** 把 pi 事件映射为 SSE 事件（纯函数式，便于单测；运行时状态放在闭包里） */
+function createMapper(state: {
+  clientSideToolNames: Set<string>;
+  approvalToolNames: Set<string>;
+  bypass?: boolean;
+  blocked: Set<string>;
+  send: (event: AgentSseEvent) => void;
+}) {
+  const { clientSideToolNames, approvalToolNames, bypass, blocked, send } = state;
+
+  return function map(event: AgentEvent): void {
+    switch (event.type) {
+      case 'message_update': {
+        const sub = event.assistantMessageEvent;
+        if (sub.type === 'text_delta') {
+          send({ type: 'text-delta', text: sub.delta });
+        } else if (sub.type === 'thinking_delta') {
+          send({ type: 'reasoning-delta', text: sub.delta });
+        } else if (sub.type === 'toolcall_end') {
+          const call = sub.toolCall;
+          const isClient = clientSideToolNames.has(call.name);
+          if (isClient || (!bypass && approvalToolNames.has(call.name))) {
+            blocked.add(call.id);
+            if (isClient) {
+              // 客户端工具：交给浏览器执行后回传
+              send({
+                type: 'tool-call',
+                toolCall: { toolName: call.name, input: call.arguments, toolCallId: call.id, clientSide: true },
+              });
+            } else {
+              // 写操作：先发 tool-call 让前端能展示参数，再发审批请求
+              send({
+                type: 'tool-call',
+                toolCall: { toolName: call.name, input: call.arguments, toolCallId: call.id, clientSide: false },
+              });
+              send({
+                type: 'tool-approval-request',
+                approval: {
+                  approvalId: `approval-${call.id}`,
+                  toolCallId: call.id,
+                  toolName: call.name,
+                  input: call.arguments,
+                  reason: '该操作会改变系统状态，需要你确认',
+                  isAutomatic: false,
+                },
+              });
+            }
+          } else {
+            send({
+              type: 'tool-call',
+              toolCall: { toolName: call.name, input: call.arguments, toolCallId: call.id, clientSide: false },
+            });
+          }
+        } else if (sub.type === 'error') {
+          const msg = sub.error.errorMessage || '模型返回错误';
+          send({ type: 'error', error: msg });
+        }
+        return;
+      }
+      case 'tool_execution_end': {
+        if (blocked.has(event.toolCallId)) return;
+        const text = Array.isArray(event.result?.content)
+          ? event.result.content
+              .map((c: { type: string; text?: string }) => (c.type === 'text' ? c.text : ''))
+              .filter(Boolean)
+              .join('\n')
+          : '';
+        const parsed = parseToolText(text);
+        if (event.isError) {
+          send({
+            type: 'tool-error',
+            toolError: { toolName: event.toolName, error: String(parsed ?? text), toolCallId: event.toolCallId },
+          });
+        } else {
+          send({
+            type: 'tool-result',
+            toolResult: {
+              toolName: event.toolName,
+              output: sanitizeToolOutput(parsed),
+              toolCallId: event.toolCallId,
+            },
+          });
+        }
+        return;
+      }
+      case 'turn_end': {
+        const message = event.message;
+        if (message.role === 'assistant') {
+          const reason = message.stopReason === 'toolUse' ? 'tool-calls' : message.stopReason;
+          send({ type: 'step-finish', finishReason: reason });
+        }
+        return;
+      }
+      case 'agent_end':
+        return;
+      default:
+        return;
+    }
+  };
+}
+
+/** 工具输出在 pi 里是文本；能解析成 JSON 就还原成结构，前端展示更友好 */
+function parseToolText(text: string): unknown {
+  if (!text) return text;
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return text;
+  }
+}
+
+/** 运行一次 pi Agent，返回 SSE 流 */
+export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uint8Array>> {
+  const prepared = await preparePiRun(input);
+  console.info(
+    `[AI Agent] pi 运行：窗口 ${prepared.model.contextWindow} · 历史 ${prepared.tokensBefore} tokens` +
+      `${prepared.compacted ? ' · 已自动压缩' : ''} · 工具 ${prepared.specs.length} 个`,
+  );
+  if (prepared.preExecuted.length) {
+    console.info(`[AI Agent] 审批通过并已执行 ${prepared.preExecuted.length} 个工具`);
+  }
+
+  const encoder = new TextEncoder();
+
+  const pump = (): ReadableStream<Uint8Array> => {
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const send = (data: AgentSseEvent) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+          } catch {
+            /* 流已关闭 */
+          }
+        };
+        const blocked = new Set<string>();
+        const map = createMapper({
+          clientSideToolNames: prepared.clientSideToolNames,
+          approvalToolNames: prepared.approvalToolNames,
+          bypass: input.bypass,
+          blocked,
+          send,
+        });
+
+        // 审批续跑时服务端已执行的结果先推给前端
+        for (const r of prepared.preExecuted) {
+          send({
+            type: r.isError ? 'tool-error' : 'tool-result',
+            ...(r.isError
+              ? { toolError: { toolName: r.toolName, error: JSON.stringify(r.output), toolCallId: r.toolCallId } }
+              : { toolResult: { toolName: r.toolName, output: sanitizeToolOutput(r.output), toolCallId: r.toolCallId } }),
+          });
+        }
+
+        const unsubscribe = prepared.agent.subscribe(async (event: AgentEvent) => {
+          map(event);
+        });
+
+        try {
+          const messages = prepared.agent.state.messages;
+          if (prepared.continuation) {
+            await prepared.agent.continue();
+          } else {
+            const last = messages[messages.length - 1];
+            if (!last || last.role !== 'user') {
+              throw new Error('没有可发送的用户消息');
+            }
+            // 历史里已包含最后一条用户消息；prompt 只追加新消息，
+            // 所以先从 transcript 摘掉它，再用 prompt 送入（保持事件序列完整）
+            const history = messages.slice(0, -1);
+            prepared.agent.state.messages = history;
+            await prepared.agent.prompt(last as AgentMessage);
+          }
+          send({ type: 'done' });
+        } catch (err) {
+          send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
+        } finally {
+          unsubscribe();
+          try {
+            controller.close();
+          } catch {
+            /* 已关闭 */
+          }
+        }
+      },
+    });
+  };
+
+  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, pump) : pump();
+}
+
+/** SSE 响应头 */
+export const SSE_HEADERS = {
+  'Content-Type': 'text/event-stream',
+  'Cache-Control': 'no-cache, no-transform',
+  Connection: 'keep-alive',
+} as const;
+
+/** 供外部复用的类型（避免上游多处 import pi 包） */
+export type { SimpleStreamOptions, StreamFn, Model };

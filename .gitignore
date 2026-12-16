@@ -8,6 +8,10 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
+# 第三方源码副本（pi Agent 底座，仅本地参考；依赖走 npm 包）
+pi-main/
+haloflux-main/
+scipilot-figure-skill-main/
 .next
 dist
 dist-ssr

@@ -4,16 +4,14 @@
  * 任务日志等）单条就可能几十万字符，累积后超过模型上下文直接报
  * `maximum context length` 错误。
  *
- * 设计要点：
- * 1. **预算不再写死**：`budget` 由 `modelInfo.getModelCapabilities()` 在运行时
- *    探测（vLLM 的 max_model_len / 环境变量 / 兜底），模型窗口变大后自动放宽，
- *    不会被旧上限卡住浪费空间；
- * 2. **计数尽量精确**：服务端有 `/tokenize` 时用它，否则按内容类型分流估算
- *    （中文 ~1.9 字符/token、英文 ~4.0、JSON ~2.75），比统一「2 字符/token」
- *    对英文场景省一倍预算；
- * 3. **滚动摘要**：装不下的旧轮次不直接丢弃，而是压成每条一句的摘要放在最前面，
- *    大窗口下能保留的完整轮次更多，小窗口下也不丢「分析过什么」；
- * 4. 裁剪后清理不成对的 tool-call / tool-result（否则 SDK 报 MissingToolResults）。
+ * 现在这个文件只剩两件事：
+ * 1. **前端预裁剪**（`trimMessagesForModel`）：请求发出前按预算裁一次，
+ *    避免把巨型历史发给服务端；预算来自 `/api/ai/model-info` 探测到的窗口。
+ * 2. **system prompt 限长**（`clipSystemPrompt` / `systemCharLimit`）：分析树的
+ *    祖先脉络随分支增长，单独就能把上下文顶爆。
+ *
+ * 服务端的正式压缩已交给 pi 底座（`src/server/pi/context.ts` 的
+ * `compactHistory`，基于 pi-coding-agent 的 LLM 摘要），不再自己实现滚动摘要。
  */
 
 /** 单条工具结果保留的最大字符数 */
@@ -148,44 +146,6 @@ function messageTokens(msg: ChatMessage): number {
   return total;
 }
 
-/** 消息的可读文本（用于摘要） */
-function messageText(msg: ChatMessage): string {
-  if (typeof msg.content === 'string') return msg.content;
-  if (!Array.isArray(msg.content)) return '';
-  return msg.content
-    .map((raw) => {
-      if (!raw || typeof raw !== 'object') return '';
-      const part = raw as ContentPart;
-      if (part.type === 'text' && typeof part.text === 'string') return part.text;
-      if (part.type === 'tool-call') return `[调用 ${String(part.toolName)}]`;
-      if (part.type === 'tool-result') return '[工具结果]';
-      return '';
-    })
-    .filter(Boolean)
-    .join(' ');
-}
-
-/** 把被丢弃的轮次压缩成一段摘要消息（每轮一句） */
-function summarizeTurns(turns: ChatMessage[][], perTurnChars = 160): ChatMessage | null {
-  if (turns.length === 0) return null;
-  const lines: string[] = [];
-  for (const turn of turns) {
-    const user = turn.find((m) => m.role === 'user');
-    const assistant = [...turn].reverse().find((m) => m.role === 'assistant');
-    const q = user ? messageText(user).slice(0, perTurnChars).replace(/\s+/g, ' ') : '';
-    const a = assistant ? messageText(assistant).slice(0, perTurnChars).replace(/\s+/g, ' ') : '';
-    if (!q && !a) continue;
-    lines.push(`- 问：${q}${a ? `\n  答：${a}` : ''}`);
-  }
-  if (lines.length === 0) return null;
-  return {
-    role: 'user',
-    content:
-      `【更早的对话摘要（共 ${turns.length} 轮，原文已省略以节省上下文）】\n` +
-      lines.join('\n'),
-  };
-}
-
 /** 按用户轮次分组：每轮以 user 消息开头，包含其后的 assistant/tool 消息 */
 function groupByTurns(messages: ChatMessage[]): ChatMessage[][] {
   const turns: ChatMessage[][] = [];
@@ -266,143 +226,23 @@ function sanitizeToolPairs(messages: ChatMessage[]): ChatMessage[] {
     });
 }
 
-// ==================== 核心裁剪 ====================
-
-export interface TrimOptions {
-  /** 输入 token 预算；缺省用 DEFAULT_INPUT_BUDGET */
-  inputBudget?: number;
-  /** 精确/自定义 token 计数；缺省用本地估算 */
-  countTokens?: (text: string) => Promise<number>;
-  /** 是否启用滚动摘要（默认 true）；关闭后旧轮次直接丢弃 */
-  summarize?: boolean;
-}
-
-export interface TrimResult {
-  messages: ChatMessage[];
-  trimmed: boolean;
-  droppedTurns: number;
-  /** 是否插入过历史摘要 */
-  summarized: boolean;
-  /** 估算后的输入 token 数 */
-  inputTokens: number;
-}
-
-/** 估算一组消息的 token 数（可异步用精确计数器） */
-async function countMessages(
-  messages: ChatMessage[],
-  countTokens?: (text: string) => Promise<number>,
-): Promise<number> {
-  if (!countTokens) return messages.reduce((acc, m) => acc + messageTokens(m), 0);
-  let total = 0;
-  for (const msg of messages) {
-    const text = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
-    total += await countTokens(text);
-  }
-  return total;
-}
+// ==================== 前端预裁剪（同步） ====================
 
 /**
- * 裁剪发给模型的消息历史（异步版：支持精确计数与滚动摘要）。
+ * 同步裁剪（前端预裁剪）：仅本地估算、不做摘要。
  *
- * 保证：
- * - 单条工具结果不超过 MAX_TOOL_RESULT_CHARS；
- * - 总 token 不超过 inputBudget；
- * - 首条不是孤立 tool 消息；tool-call/result 成对。
- */
-export async function trimMessagesForModelAsync(
-  messages: ChatMessage[],
-  options: TrimOptions = {},
-): Promise<TrimResult> {
-  const budget = Math.max(1000, options.inputBudget ?? DEFAULT_INPUT_BUDGET);
-  const summarize = options.summarize !== false;
-
-  // 1. 单条内容截断
-  const clipped = messages.map((m) => ({ ...m, content: trimMessageContent(m.content) }));
-
-  // 2. 条数上限（保留最新）；预算越大允许保留越多条
-  let working = clipped;
-  const msgLimit = messageLimitFor(budget);
-  if (working.length > msgLimit) working = working.slice(-msgLimit);
-
-  // 3. 从后往前装入轮次，直到预算用完
-  const turns = groupByTurns(working);
-  const kept: ChatMessage[][] = [];
-  const dropped: ChatMessage[][] = [];
-  let total = 0;
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i];
-    const turnTokens = await countMessages(turn, options.countTokens);
-    if (kept.length > 0 && total + turnTokens > budget) {
-      // 剩余更早的轮次全部进入摘要
-      dropped.push(...turns.slice(0, i + 1).reverse());
-      break;
-    }
-    kept.unshift(turn);
-    total += turnTokens;
-  }
-
-  let keptTurns = kept.length > 0 ? kept : [turns[turns.length - 1] || []];
-
-  // 4. 最新一轮自身就超预算：退化为「最后一条 user 消息」并压到预算内
-  if (keptTurns.length === 1) {
-    const only = keptTurns[0];
-    const onlyTokens = await countMessages(only, options.countTokens);
-    if (onlyTokens > budget) {
-      const lastUser = [...only].reverse().find((m) => m.role === 'user');
-      const fallback = lastUser || only[only.length - 1];
-      // 2 字符 ≈ 1 token（保守），再留 10% 余量
-      const maxChars = Math.floor(budget * 2 * 0.9);
-      keptTurns = [[{ ...fallback, content: trimMessageContent(stripToBudget(fallback, maxChars)) }]];
-      if (dropped.length === 0 && turns.length > 1) {
-        dropped.push(...turns.slice(0, -1).reverse());
-      }
-    }
-  }
-
-  let result = keptTurns.flat();
-  // 5. 首条不能是孤立 tool 消息
-  result = dropDanglingPrefix(result);
-  // 6. 清理失配的 tool-call / tool-result
-  result = sanitizeToolPairs(result);
-
-  // 7. 滚动摘要：把丢弃的轮次压成一段放在最前，保住「分析过什么」
-  let summarized = false;
-  if (summarize && dropped.length > 0) {
-    const summary = summarizeTurns(dropped.slice().reverse());
-    if (summary) {
-      const summaryTokens = await countMessages([summary], options.countTokens);
-      // 摘要自身也受预算约束，但优先级高于继续保留完整旧轮
-      if (summaryTokens <= budget * 0.25) {
-        result = [summary, ...result];
-        summarized = true;
-      }
-    }
-  }
-
-  if (result.length === 0 && working.length > 0) {
-    result = sanitizeToolPairs(working.slice(-1));
-  }
-
-  const inputTokens = await countMessages(result, options.countTokens);
-
-  return {
-    messages: result,
-    trimmed: result.length !== messages.length || inputTokens > budget,
-    droppedTurns: turns.length - keptTurns.length,
-    summarized,
-    inputTokens,
-  };
-}
-
-/**
- * 同步裁剪（前端预裁剪 / 无探测能力时使用）：仅本地估算、不做摘要。
- *
- * 服务端会用异步版再裁一次，因此这里可以宽松一些。
+ * 服务端由 pi 底座再做真正的压缩，这里只是避免把巨型历史发出去。
  */
 export function trimMessagesForModel(
   messages: ChatMessage[],
   inputBudget: number = DEFAULT_INPUT_BUDGET,
-): TrimResult {
+): {
+  messages: ChatMessage[];
+  trimmed: boolean;
+  droppedTurns: number;
+  summarized: boolean;
+  inputTokens: number;
+} {
   const budget = Math.max(1000, inputBudget);
   const clipped = messages.map((m) => ({ ...m, content: trimMessageContent(m.content) }));
   let working = clipped;

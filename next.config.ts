@@ -11,6 +11,14 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // pi 底座是 ESM + 动态 import('node:fs') 的服务端库：
+  // 打成 webpack chunk 会把 node: 内置模块解析失败（构建期报 Cannot find module 'node:fs'），
+  // 交给 Node 运行时按原样 require/import 即可。
+  serverExternalPackages: [
+    '@earendil-works/pi-ai',
+    '@earendil-works/pi-agent-core',
+    '@earendil-works/pi-coding-agent',
+  ],
   // 配置webpack以处理服务器端模块
   webpack: (config, { isServer }) => {
     if (!isServer) {

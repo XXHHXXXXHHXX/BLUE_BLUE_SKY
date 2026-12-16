@@ -3,15 +3,18 @@
   "private": true,
   "version": "0.0.0",
   "scripts": {
-    "dev": "NODE_OPTIONS='--max-old-space-size=4096' next dev -p 5173",
-    "build": "NODE_OPTIONS='--max-old-space-size=40960' next build",
-    "start": "NODE_OPTIONS='--max-old-space-size=40960' next start",
+    "dev": "next dev -p 5173",
+    "build": "next build",
+    "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.25",
     "@ai-sdk/react": "^4.0.47",
     "@ant-design/icons": "^6.1.0",
+    "@earendil-works/pi-agent-core": "^1.10.0",
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^12.10.1",

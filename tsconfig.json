@@ -36,6 +36,9 @@
     "dist/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "pi-main",
+    "haloflux-main",
+    "scipilot-figure-skill-main"
   ]
 }
