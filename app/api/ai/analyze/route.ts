@@ -69,7 +69,7 @@ export async function POST(request: NextRequest) {
     // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰
     const capability = treeId && nodeId ? 'analysis' : undefined;
 
-    const stream = runAgentStream({
+    const stream = await runAgentStream({
       messages,
       clientId,
       bypass,

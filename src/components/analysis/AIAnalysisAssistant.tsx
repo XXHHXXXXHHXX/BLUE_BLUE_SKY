@@ -10,6 +10,7 @@ import { useAiContextStore } from '../../stores/aiContextStore';
 import { useRouter } from 'next/navigation';
 import { executeUiAction } from '../../utils/aiUiActions';
 import { trimMessagesForModel } from '../../server/ai/messageTrim';
+import { currentInputBudget, getModelCapabilities } from '../../utils/aiBudget';
 
 const { Text } = Typography;
 const { Panel } = Collapse;
@@ -265,6 +266,11 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
   const [elapsedSec, setElapsedSec] = useState(0);
   const [idleSec, setIdleSec] = useState(0);
   const lastEventAtRef = useRef(Date.now());
+
+  // 启动时拉一次模型上下文能力：前端预裁剪与服务端预算保持一致（窗口变大自动放宽）
+  useEffect(() => {
+    void getModelCapabilities();
+  }, []);
   useEffect(() => {
     if (!isLoading) return;
     const startedAt = Date.now();
@@ -849,8 +855,9 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
       ...history,
       { role: 'user', content: userText + contextHint },
     ];
-    // 前端先裁一次，避免把巨型历史发给服务端（服务端还会再裁一次兜底）
-    const trimmedRequest = trimMessagesForModel(requestMessages).messages;
+    // 前端先裁一次，避免把巨型历史发给服务端（服务端还会再裁一次兜底）。
+    // 预算与服务端探测到的窗口保持一致，窗口变大时不会仍按旧的 180k 裁。
+    const trimmedRequest = trimMessagesForModel(requestMessages, currentInputBudget()).messages;
 
     // 记录本轮请求，审批续跑时作为历史前缀；
     // 同时清掉其他消息上的 apiMessages/rawParts（无待审批时不再需要），
@@ -905,7 +912,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
         { role: 'assistant', content: trimmedContent },
         { role: 'tool', content: toolContent },
       ];
-      const trimmedRequest = trimMessagesForModel(requestMessages).messages;
+      const trimmedRequest = trimMessagesForModel(requestMessages, currentInputBudget()).messages;
 
       // 清掉待确认状态，避免重复点击
       setMessages((prev) =>

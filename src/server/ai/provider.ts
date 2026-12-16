@@ -29,6 +29,9 @@ const agent = new EnvHttpProxyAgent({
 const aiFetch = ((input: Parameters<typeof undiciFetch>[0], init?: Parameters<typeof undiciFetch>[1]) =>
   undiciFetch(input, { ...init, dispatcher: agent })) as unknown as typeof globalThis.fetch;
 
+/** 对外暴露 fetch，供模型信息探测 / 精确 token 计数复用同一套代理与超时配置 */
+export const aiFetchImpl = aiFetch;
+
 export const aiProvider = createOpenAI({
   baseURL: process.env.AI_BASE_URL,
   apiKey: process.env.AI_API_KEY,

@@ -17,7 +17,7 @@
  */
 import { streamText, tool, isStepCount } from 'ai';
 import { buildToolRegistry } from './pluginRegistry';
-import { trimMessagesForModel, clipSystemPrompt } from './messageTrim';
+import { trimMessagesForModel, clipSystemPrompt, systemCharLimit } from './messageTrim';
 import { aiProvider } from './provider';
 import { runWithWorkspaceRoot } from './workspaceContext';
 import type { AiToolSpec, ToolCapability } from './pluginTypes';
@@ -151,6 +151,10 @@ export interface PreparedAgent {
   skipped: Array<{ pluginId: string; toolName: string; reason: string }>;
   trimmed: boolean;
   droppedTurns: number;
+  /** 本轮使用的模型能力（窗口/预算/来源），便于日志排查 */
+  capabilities?: import('./modelInfo').ModelCapabilities;
+  /** 裁剪后估算的输入 token */
+  inputTokens?: number;
 }
 
 /** 准备一次 Agent 运行所需的全部上下文（不触达模型，可单测） */
@@ -183,6 +187,45 @@ export function prepareAgent(input: AgentRunInput): PreparedAgent {
     skipped,
     trimmed,
     droppedTurns,
+  };
+}
+
+/**
+ * 异步准备：在同步版基础上，先探测模型窗口能力，再用精确计数器与滚动摘要裁剪。
+ *
+ * 分离出异步版的原因：探测窗口（/models）与精确计数（/tokenize）都是网络调用，
+ * 不适合放在纯同步的 prepareAgent 里（单测与前端预裁剪会用到同步版）。
+ */
+export async function prepareAgentAsync(input: AgentRunInput): Promise<PreparedAgent> {
+  const base = prepareAgent(input);
+  const { getModelCapabilities, getTokenCounter } = await import('./modelInfo');
+  const capabilities = await getModelCapabilities(input.modelName);
+  const counter = getTokenCounter(input.modelName);
+
+  // system prompt 按预算比例重新限长（窗口越大允许的上下文越宽）
+  const system = clipSystemPrompt(
+    buildSystemPrompt(
+      buildToolRegistry(input.capability).promptHints,
+      input.bypass,
+      input.extraSystem,
+    ),
+    systemCharLimit(capabilities.inputBudget),
+  );
+
+  const { trimMessagesForModelAsync } = await import('./messageTrim');
+  const trimmedResult = await trimMessagesForModelAsync(input.messages, {
+    inputBudget: capabilities.inputBudget,
+    countTokens: counter.count,
+  });
+
+  return {
+    ...base,
+    system,
+    trimmedMessages: trimmedResult.messages,
+    trimmed: trimmedResult.trimmed,
+    droppedTurns: trimmedResult.droppedTurns,
+    capabilities,
+    inputTokens: trimmedResult.inputTokens,
   };
 }
 
@@ -251,12 +294,23 @@ export function mapStreamPart(
   }
 }
 
-/** 运行 Agent 并返回自定义 SSE 流（路由直接返回此 Response body） */
-export function runAgentStream(input: AgentRunInput): ReadableStream<Uint8Array> {
-  const prepared = prepareAgent(input);
+/** 运行 Agent 并返回自定义 SSE 流（路由直接返回此 Response body）
+ *
+ * 异步：先探测模型窗口（/models）与精确分词（/tokenize），按运行时预算裁剪，
+ * 探测失败会自动降级到本地估算，不阻塞对话。
+ */
+export async function runAgentStream(input: AgentRunInput): Promise<ReadableStream<Uint8Array>> {
+  const prepared = await prepareAgentAsync(input);
 
   if (prepared.skipped.length > 0) {
     console.warn('[AI Agent] 部分插件工具被跳过:', prepared.skipped);
+  }
+  if (prepared.capabilities) {
+    const c = prepared.capabilities;
+    console.info(
+      `[AI Agent] 上下文预算：窗口 ${c.contextWindow} · 输出 ${c.maxOutputTokens} · ` +
+        `输入预算 ${c.inputBudget} · 来源 ${c.source} · 实际估算 ${prepared.inputTokens ?? '?'} tokens`,
+    );
   }
   if (prepared.trimmed) {
     console.warn(

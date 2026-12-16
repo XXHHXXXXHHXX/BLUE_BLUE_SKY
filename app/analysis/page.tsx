@@ -53,11 +53,12 @@ import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
 import { applyCanvasTool, mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
+import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudget';
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
 
-/** 分析树回传给模型的最近完整对话轮数；更早的只保留脉络摘要，避免上下文翻倍 */
+/** 分析树回传模型的完整对话轮数下限；实际轮数按输入预算伸缩，避免上下文翻倍 */
 const MAX_CHAIN_TURNS = 10;
 
 interface StreamEvent {
@@ -268,7 +269,12 @@ export default function AnalysisPage() {
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
   const activeNodeId = treeStore.activeNodeId || activeTree?.nodes[activeTree.nodes.length - 1]?.id || null;
 
-  useEffect(() => { void treeStore.fetchTrees(); void fetchReports(); /* eslint-disable-next-line */ }, []);
+  useEffect(() => {
+    void treeStore.fetchTrees();
+    void fetchReports();
+    void getModelCapabilities(); // 提前拉取预算，首轮请求就能按真实窗口裁剪
+    /* eslint-disable-next-line */
+  }, []);
 
   useEffect(() => {
     if (activeTree && !treeStore.activeNodeId) {
@@ -421,10 +427,12 @@ export default function AnalysisPage() {
 
       const chain = collectAncestors(tree, tipId);
       const baseMessages: Msg[] = [];
-      // 只回传最近若干轮完整对话：更早的上下文已在下面压成「脉络摘要」，
-      // 两者都全量回传会让同一份内容进两遍，轻松把上下文顶爆。
+      // 回传最近若干轮完整对话：更早的已在下面压成「脉络摘要」。
+      // 保留轮数随输入预算伸缩——窗口越大，能带上的完整历史越多，不浪费空间。
+      const budget = currentInputBudget();
+      const keepTurns = Math.max(MAX_CHAIN_TURNS, Math.min(200, Math.floor(budget / 4000)));
       const allTurns = chain.flatMap((n) => n.turns);
-      for (const t of allTurns.slice(-MAX_CHAIN_TURNS)) baseMessages.push({ role: t.role, content: t.content });
+      for (const t of allTurns.slice(-keepTurns)) baseMessages.push({ role: t.role, content: t.content });
       // 起点节点只有一条 assistant 说明；对话历史必须以 user 开头才稳妥，这里补成起点背景
       if (baseMessages.length > 0 && baseMessages[0].role === 'assistant') {
         baseMessages[0] = { role: 'user', content: `【分析起点·已选报告与数据文件】\n${String(baseMessages[0].content)}` };
