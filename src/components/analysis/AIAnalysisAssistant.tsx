@@ -2,17 +2,13 @@
 
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import { Drawer, Input, Button, Space, FloatButton, List, Card, Typography, Tag, Collapse, Alert, Tooltip } from 'antd';
-import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FolderOpenOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined, BarChartOutlined } from '@ant-design/icons';
-import { useTestReportStore, type TestReport } from '../../stores/testReportStore';
+import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined } from '@ant-design/icons';
 import ReactMarkdown from 'react-markdown';
-import ReportPicker from './ReportPicker';
 import AIPluginPanel from './AIPluginPanel';
 import { getClientId } from '../../utils/clientId';
 import { useAiContextStore } from '../../stores/aiContextStore';
 import { useRouter } from 'next/navigation';
 import { executeUiAction } from '../../utils/aiUiActions';
-import { executeCanvasAction, isCanvasTool } from '../../utils/aiCanvasActions';
-import { useAiCanvasStore } from '../../stores/aiCanvasStore';
 import { trimMessagesForModel } from '../../server/ai/messageTrim';
 
 const { Text } = Typography;
@@ -231,17 +227,11 @@ function createSession(): ChatSession {
 }
 
 interface AIAnalysisAssistantProps {
-  selectedReportId?: string;
-  selectedReportIds?: string[];
   /** 当前页面路径，仅用于在提示中说明所处页面 */
   pageContext?: string;
 }
 
-const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
-  selectedReportId,
-  selectedReportIds: externalSelectedReportIds,
-  pageContext,
-}) => {
+const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }) => {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<ChatSession[]>(() => [createSession()]);
@@ -249,16 +239,12 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [showTrace, setShowTrace] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [pluginPanelOpen, setPluginPanelOpen] = useState(false);
   /** bypass 模式：跳过写操作确认，权限完全交给 AI（保存在本浏览器） */
   const [bypass, setBypass] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.localStorage.getItem('blue_sky_ai_bypass') === '1';
   });
-  const [selectedReportIds, setSelectedReportIds] = useState<string[]>(
-    externalSelectedReportIds ?? (selectedReportId ? [selectedReportId] : [])
-  );
   const listRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   /** 服务端会话持久化：浏览器 clientId + 保存防抖定时器 */
@@ -267,20 +253,8 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
   /** 待保存的会话（防抖被冲刷时使用最新值，避免闭包过期） */
   const pendingSaveRef = useRef<ChatSession | null>(null);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
-  const { reports, fetchReports } = useTestReportStore();
-  /** 页面写入的选中报告（全局挂载后不再由 props 传递） */
-  const contextReportIds = useAiContextStore((s) => s.selectedReportIds);
-  /** 画布块数（用于悬浮按钮角标，订阅 store 才能实时更新） */
-  const canvasBlockCount = useAiCanvasStore((s) => s.blocks.length);
   /** 页面写入的当前拓扑（拓扑监控/设计页） */
   const contextTopologyId = useAiContextStore((s) => s.selectedTopologyId);
-
-  // 页面选中报告变化时同步到本地选择（用户也可在抽屉内自行改选）
-  useEffect(() => {
-    if (contextReportIds.length > 0) {
-      setSelectedReportIds(contextReportIds);
-    }
-  }, [contextReportIds]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0] || createSession(),
@@ -309,12 +283,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     },
     [activeSessionId]
   );
-
-  useEffect(() => {
-    if (open) {
-      fetchReports();
-    }
-  }, [open, fetchReports]);
 
   /** 首次打开抽屉时从服务端拉取该浏览器的历史会话 */
   useEffect(() => {
@@ -445,18 +413,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     window.localStorage.setItem('blue_sky_ai_bypass', bypass ? '1' : '0');
   }, [bypass]);
 
-  useEffect(() => {
-    // 仅在显式传入 props 时覆盖；全局挂载下选择由 aiContextStore 驱动
-    if (externalSelectedReportIds || selectedReportId) {
-      setSelectedReportIds(externalSelectedReportIds ?? (selectedReportId ? [selectedReportId] : []));
-    }
-  }, [externalSelectedReportIds, selectedReportId]);
-
-  const selectedReports = useMemo(
-    () => selectedReportIds.map((id) => reports.find((r) => r.id === id)).filter(Boolean) as TestReport[],
-    [selectedReportIds, reports]
-  );
-
   const handleNewSession = useCallback(() => {
     if (activeSession && activeSession.messages.length === 0 && activeSession.title === '新会话') {
       return;
@@ -502,20 +458,12 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     [activeSessionId]
   );
 
-  const selectedReportsHint = useMemo(() => {
-    if (selectedReports.length === 0) return '';
-    if (selectedReports.length === 1) return `当前选中报告: ${selectedReports[0].name}`;
-    return `当前选中 ${selectedReports.length} 份报告: ${selectedReports.map((r) => r.name).join('、')}`;
-  }, [selectedReports]);
-
   /** runStream 自身引用（用于客户端工具执行后递归续跑） */
   const runStreamRef = useRef<
     ((messages: Array<{ role: string; content: unknown }>, assistantId: string, depth?: number) => Promise<void>) | null
   >(null);
   /** 客户端工具续跑最大轮数，防止模型反复调界面工具导致无限递归 */
-  const MAX_UI_CONTINUATIONS = 3;
-  /** 纯画布渲染的续跑上限（画布无副作用，允许更多轮以支持「逐步画图/公式变幻」） */
-  const MAX_CANVAS_CONTINUATIONS = 6;
+  const MAX_UI_CONTINUATIONS = 4;
 
   /** 发起一次流式对话；requestMessages 是完整的模型消息历史 */
   const runStream = useCallback(
@@ -526,8 +474,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
 
       /** 本轮出现的客户端工具调用（流结束后由前端执行并续跑） */
       const clientCalls: Array<{ toolCallId: string; toolName: string; input: unknown }> = [];
-      /** 画布工具已在事件到达时即时执行，这里缓存结果供续跑回传 */
-      const earlyResults = new Map<string, unknown>();
       /** 服务端已执行的工具结果（按 toolCallId），续跑时必须一并回传 */
       const serverResults = new Map<string, unknown>();
       /** 本轮是否出现待用户确认的写操作（出现时不自动续跑，等用户点确认） */
@@ -555,23 +501,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
             }));
             break;
           case 'tool-call': {
-            // 画布工具：事件到达即执行，让图表/公式在流式过程中就"长"出来
-            // 不依赖 toolCallId 是否存在——缺失时用本地序号兜底，避免漏渲染
-            const canvasKey = event.toolCall.toolCallId || `local-${clientCalls.length}`;
-            if (event.toolCall.clientSide && isCanvasTool(event.toolCall.toolName)) {
-              try {
-                const r = executeCanvasAction(
-                  event.toolCall.toolName,
-                  (event.toolCall.input as Record<string, unknown>) || {},
-                );
-                earlyResults.set(canvasKey, r);
-              } catch (e) {
-                earlyResults.set(canvasKey, {
-                  ok: false,
-                  message: e instanceof Error ? e.message : '画布渲染失败',
-                });
-              }
-            }
             if (event.toolCall.clientSide && event.toolCall.toolCallId) {
               clientCalls.push({
                 toolCallId: event.toolCall.toolCallId,
@@ -738,30 +667,21 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
         updateAssistant((msg) => ({ ...msg, loading: false }));
 
         // 本轮有客户端工具调用：前端执行真实 UI 动作，再把结果回传续跑
-        // 纯画布渲染无副作用，放宽轮数上限；含界面/业务动作则用严格上限
-        const onlyCanvas = clientCalls.length > 0 && clientCalls.every((c) => isCanvasTool(c.toolName));
-        const limit = onlyCanvas ? MAX_CANVAS_CONTINUATIONS : MAX_UI_CONTINUATIONS;
         if (pendingApprovalCount > 0) {
           // 有待确认的写操作：不自动续跑，等用户点「允许/拒绝」。
           // 此时把本轮已执行的结果存下来，审批续跑时一并回传，避免缺结果。
           const rawParts = buildAssistantParts(localParts);
           const results = collectToolResults(rawParts, serverResults, new Map());
           updateAssistant((msg) => ({ ...msg, toolResultParts: results }));
-        } else if (clientCalls.length > 0 && depth >= limit) {
+        } else if (clientCalls.length > 0 && depth >= MAX_UI_CONTINUATIONS) {
           updateAssistant((msg) => ({
             ...msg,
-            error: onlyCanvas
-              ? '画布渲染轮次过多已停止，如需继续请再发一条消息'
-              : '界面操作次数过多已停止，请确认需求后重新提问',
+            error: '界面/操作动作次数过多已停止，请确认需求后重新提问',
           }));
         } else if (clientCalls.length > 0) {
-          // 先执行前端 UI 动作（画布工具已在事件到达时执行过，复用结果避免重复渲染）
+          // 执行前端 UI 动作（导航/切页/选中/打开面板等）
           const clientOutputs = new Map<string, unknown>();
           for (const call of clientCalls) {
-            if (earlyResults.has(call.toolCallId)) {
-              clientOutputs.set(call.toolCallId, earlyResults.get(call.toolCallId));
-              continue;
-            }
             try {
               clientOutputs.set(
                 call.toolCallId,
@@ -869,15 +789,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     setMessages((prev) => [...prev, userMessage, assistantMessage]);
     setInput('');
 
-    const selectedReportsContext = selectedReports.length
-      ? `\n\n当前用户已选中的报告：\n${selectedReports
-          .map(
-            (r, idx) =>
-              `${idx + 1}. 报告ID: ${r.id}, 名称: ${r.name}, 主机: ${r.config.host}, 样本数: ${r.results.length}`
-          )
-          .join('\n')}\n请优先基于这些报告回答，如需更详细数据可调用 getReportDetail。`
-      : '';
-
     const pageContextHint = [
       pageContext ? `当前页面：${pageContext}` : '',
       contextTopologyId ? `当前拓扑ID：${contextTopologyId}` : '',
@@ -891,7 +802,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     const history = messages.map((m) => ({ role: m.role, content: m.content }));
     const requestMessages = [
       ...history,
-      { role: 'user', content: userText + selectedReportsContext + contextHint },
+      { role: 'user', content: userText + contextHint },
     ];
     // 前端先裁一次，避免把巨型历史发给服务端（服务端还会再裁一次兜底）
     const trimmedRequest = trimMessagesForModel(requestMessages).messages;
@@ -913,7 +824,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     );
 
     await runStream(trimmedRequest, assistantId);
-  }, [input, isLoading, messages, selectedReports, setMessages, runStream, pageContext, contextTopologyId]);
+  }, [input, isLoading, messages, setMessages, runStream, pageContext, contextTopologyId]);
 
   /** 用户对写操作给出确认/拒绝后，把审批结果回传给模型继续 */
   const handleApproval = useCallback(
@@ -972,23 +883,15 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
     handleSend();
   };
 
+  /** 快捷入口：覆盖蓝天的主要操作，引导用户「让 AI 代做」 */
   const quickQuestions = [
-    '最近哪份报告分数最高？',
-    '所有报告的主机分布是怎样的？',
-    '当前选中报告有哪些监控指标？',
-    '对当前选中报告调用智能分析',
-    '生成当前选中报告的 Excel 分析',
-    '生成当前选中报告的 PPT 汇报',
+    '帮我新建一个迭代测试任务',
+    '现在有哪些任务在跑？',
+    '把中止的任务恢复跑完',
+    '帮我整理一下报告目录，并给报告改名',
+    '教我怎么配置一个监控命令',
+    '把拓扑里新增一个 CPU 节点',
   ];
-
-  const handleQuickQuestion = (q: string) => {
-    let final = q;
-    if (selectedReports.length > 0 && (q.includes('当前选中') || q.includes('它'))) {
-      const ids = selectedReports.map((r) => r.id).join(', ');
-      final = `${q}（报告ID: ${ids}）`;
-    }
-    setInput(final);
-  };
 
   const renderTrace = (msg: ChatMessage) => {
     if (!showTrace || (!msg.toolCalls?.length && !msg.steps?.length && !msg.logs?.length)) return null;
@@ -1246,25 +1149,18 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
 
   return (
     <>
-      <FloatButton.Group shape="circle" style={{ right: 24, bottom: 24 }}>
-        <FloatButton
-          icon={<BarChartOutlined />}
-          onClick={() => useAiCanvasStore.getState().setOpen(true)}
-          tooltip={`可视化画布${canvasBlockCount > 0 ? `（${canvasBlockCount} 个视图）` : ''}`}
-          badge={{ count: canvasBlockCount, color: '#722ed1' }}
-        />
-        <FloatButton
-          icon={<RobotOutlined />}
-          type="primary"
-          onClick={() => setOpen(true)}
-          tooltip="AI 分析助手"
-        />
-      </FloatButton.Group>
+      <FloatButton
+        icon={<RobotOutlined />}
+        type="primary"
+        style={{ right: 24, bottom: 24 }}
+        onClick={() => setOpen(true)}
+        tooltip="蓝天操作助手"
+      />
       <Drawer
         title={
           <Space>
             <RobotOutlined />
-            <span>AI 分析助手</span>
+            <span>蓝天操作助手</span>
           </Space>
         }
         placement="right"
@@ -1341,31 +1237,14 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
               {messages.length === 0 && (
                 <div style={{ textAlign: 'center', color: '#8c8c8c', marginTop: 40 }}>
                   <RobotOutlined style={{ fontSize: 32, marginBottom: 12 }} />
-                  <div>你可以问我关于报告数据的任何问题</div>
-                  {selectedReportsHint && <div style={{ marginTop: 8, fontSize: 12 }}>{selectedReportsHint}</div>}
-                  <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
-                    {[
-                      '把这份报告的参数影响画出来',
-                      '用柱状图对比这几组数据',
-                      '分析最优参数并画到画布',
-                    ].map((q) => (
-                      <Button
-                        key={q}
-                        size="small"
-                        icon={<BarChartOutlined />}
-                        onClick={() => setInput(q)}
-                      >
-                        {q}
-                      </Button>
-                    ))}
+                  <div>我是蓝天操作助手，可以直接帮你操作整个系统</div>
+                  <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.9 }}>
+                    不会用某个功能没关系，说一句就行：
+                    <br />
+                    「新建一个迭代测试任务」「看看哪些任务在跑」
+                    <br />
+                    「拓扑里加一个风扇节点」「生成报告 PPT」
                   </div>
-                  {selectedReports.length === 0 && (
-                    <div style={{ marginTop: 16 }}>
-                      <Button size="small" icon={<FolderOpenOutlined />} onClick={() => setPickerOpen(true)}>
-                        从报告管理中选择报告
-                      </Button>
-                    </div>
-                  )}
                 </div>
               )}
               <List dataSource={messages} renderItem={renderMessage} />
@@ -1376,24 +1255,12 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
                 快捷问题
               </Text>
               <Space>
-                {selectedReports.length > 0 && (
-                  <Button size="small" icon={<FolderOpenOutlined />} onClick={() => setPickerOpen(true)}>
-                    选择报告 ({selectedReports.length})
-                  </Button>
-                )}
                 <Button
                   size="small"
                   icon={showTrace ? <EyeInvisibleOutlined /> : <EyeOutlined />}
                   onClick={() => setShowTrace(!showTrace)}
                 >
                   {showTrace ? '隐藏交互过程' : '显示交互过程'}
-                </Button>
-                <Button
-                  size="small"
-                  icon={<BarChartOutlined />}
-                  onClick={() => useAiCanvasStore.getState().setOpen(true)}
-                >
-                  画布
                 </Button>
                 <Button
                   size="small"
@@ -1422,34 +1289,17 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
 
             <Space wrap size="small" style={{ marginBottom: 12 }}>
               {quickQuestions.map((q) => (
-                <Button key={q} size="small" onClick={() => handleQuickQuestion(q)}>
+                <Button key={q} size="small" onClick={() => setInput(q)}>
                   {q}
                 </Button>
               ))}
             </Space>
 
-            {selectedReports.length > 0 && (
-              <div style={{ marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                <Text type="secondary" style={{ fontSize: 12 }}>已选报告:</Text>
-                {selectedReports.map((r) => (
-                  <Tag
-                    key={r.id}
-                    color="blue"
-                    closable
-                    onClose={() => setSelectedReportIds((prev) => prev.filter((id) => id !== r.id))}
-                    style={{ fontSize: 12 }}
-                  >
-                    {r.name}
-                  </Tag>
-                ))}
-              </div>
-            )}
-
             <form onSubmit={onSubmit} style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
               <Input.TextArea
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="输入你的问题，例如：帮我找出分数最高的报告"
+                placeholder="告诉我要做什么，例如：帮我新建一个测试任务 / 把某个拓扑里加个节点"
                 autoSize={{ minRows: 1, maxRows: 4 }}
                 style={{ flex: 1 }}
                 onPressEnter={(e) => {
@@ -1461,19 +1311,6 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({
               />
               <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={isLoading} />
             </form>
-
-            <ReportPicker
-              open={pickerOpen}
-              title="选择报告（支持多选）"
-              mode="multiple"
-              selectedIds={selectedReportIds}
-              maxCount={10}
-              onConfirm={(selected) => {
-                setSelectedReportIds(selected.map((r) => r.id));
-                setPickerOpen(false);
-              }}
-              onCancel={() => setPickerOpen(false)}
-            />
           </div>
         </div>
       </Drawer>

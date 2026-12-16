@@ -18,20 +18,21 @@ const PAGE_ROUTES = [
   { path: '/test/jobs', label: '任务中心' },
   { path: '/optimize', label: '自动寻优' },
   { path: '/optimize/bayesian', label: '贝叶斯优化' },
+  { path: '/optimize/multi', label: '多目标寻优' },
+  { path: '/optimize/factor-mining', label: '因子挖掘' },
   { path: '/analysis', label: '数据分析' },
 ] as const;
 
 export const uiPlugin: AiPlugin = {
   id: 'core.ui-control',
   name: '界面操控',
-  description: '切换页面、切换拓扑、选中报告、高亮配置项、填写表单',
+  description: '切换页面、切换拓扑、高亮配置项、切换测试标签页、打开面板（选中报告/新建分析仅分析页）',
   source: 'builtin',
   promptHint:
-    '你可以直接操控界面：用户说「打开/切到某页」「切换到某个拓扑」「选中某份报告」' +
-    '「高亮/定位某个配置」「帮我填好某个配置」时，直接调用对应界面工具，不要只给文字说明。' +
-    '用户想「看图表/可视化/画出来」时，用画布工具（renderChart 等）把内容画到界面上，' +
-    '不要在文字里罗列数据。' +
-    `可用页面：${PAGE_ROUTES.map((r) => `${r.label}=${r.path}`).join('、')}。`,
+    '你可以直接操控界面：用户说「打开/切到某页」「切换到某个拓扑」「高亮/定位某个配置」' +
+    '「帮我打开用例包库/报告管理」「切换测试标签页」时，直接调用对应界面工具，不要只给文字说明。' +
+    `可用页面：${PAGE_ROUTES.map((r) => `${r.label}=${r.path}`).join('、')}。` +
+    '用户需要操作某个功能却不熟悉入口时，先用 navigateTo/openPanel 带到对应页面或面板，再逐步指导或代做。',
   tools: [
     {
       name: 'navigateTo',
@@ -56,6 +57,7 @@ export const uiPlugin: AiPlugin = {
       description:
         '在数据分析页选中一份或多份报告（会同步给 AI 作为上下文）。可先用 listReports 获取报告 ID',
       clientSide: true,
+      capabilities: ['analysis'],
       inputSchema: z.object({
         reportIds: z.array(z.string()).describe('报告 ID 列表'),
       }),
@@ -66,6 +68,7 @@ export const uiPlugin: AiPlugin = {
         '在数据分析页用指定报告新建一棵分析树，并跳转到该页（用户说「帮我分析这几份报告」「基于这份报告新建分析」时使用）。' +
         '可先用 listReports 获取报告 ID。只建树，具体分析由用户后续提问或你再调用画布工具完成',
       clientSide: true,
+      capabilities: ['analysis'],
       inputSchema: z.object({
         reportIds: z.array(z.string()).describe('作为分析对象的报告 ID 列表'),
         title: z.string().optional().describe('分析树标题，缺省用报告名'),

@@ -14,7 +14,6 @@ import { useBMCSessionStore } from '../../stores/bmcSessionStore';
 import TestPackageLibrary from '../test/TestPackageLibrary';
 import TestReportManager from '../test/TestReportManager';
 import AIAnalysisAssistant from '../analysis/AIAnalysisAssistant';
-import AiCanvas from '../analysis/AiCanvas';
 import ChartTheme from '../common/ChartTheme';
 import HaloDial from './HaloDial';
 import PageTransition from './PageTransition';
@@ -274,8 +273,6 @@ const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       <ChartTheme />
       {/* AI 助手全局挂载：所有页面（含分身页）都能唤起，能力由插件注册中心提供 */}
       <AIAnalysisAssistant pageContext={pathname} />
-      {/* AI 可视化画布：AI 通过 render* 工具把内容画在这里 */}
-      <AiCanvas />
     </Layout>
   );
 };

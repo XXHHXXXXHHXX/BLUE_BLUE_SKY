@@ -24,6 +24,7 @@ import {
 import type { AiPlugin } from './pluginTypes';
 import { topologyPlugin } from './topologyPlugin';
 import { testPlugin } from './testPlugin';
+import { operationPlugin } from './operationPlugin';
 import { uiPlugin } from './uiPlugin';
 import { canvasPlugin } from './canvasPlugin';
 import { fsPlugin } from './fsPlugin';
@@ -215,6 +216,7 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   exportPlugin,
   topologyPlugin,
   testPlugin,
+  operationPlugin,
   uiPlugin,
   canvasPlugin,
   fsPlugin,

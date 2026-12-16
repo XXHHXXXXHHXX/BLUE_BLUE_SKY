@@ -8,6 +8,9 @@ import type { z } from 'zod';
 
 export type PluginSource = 'builtin' | 'declarative';
 
+/** 能力场景：不填 = 所有场景；analysis = 仅数据分析页（含画布/数据剖析等专用工具） */
+export type ToolCapability = 'analysis';
+
 /** 工具执行上下文 */
 export interface AiToolContext {
   /** 发起请求的浏览器 clientId（用于归属隔离） */
@@ -25,6 +28,8 @@ export interface AiToolSpec {
   requiresApproval?: boolean;
   /** 客户端工具：由浏览器执行（导航/切页/选中/高亮等），服务端不执行 */
   clientSide?: boolean;
+  /** 仅在这些场景注册；不填表示所有场景。用于把画布/剖析等专用工具限制在数据分析页 */
+  capabilities?: ToolCapability[];
 }
 
 export interface AiPlugin {
@@ -37,6 +42,8 @@ export interface AiPlugin {
   tools: AiToolSpec[];
   /** 追加到 system prompt 的说明（可选） */
   promptHint?: string;
+  /** 仅在这些场景启用；不填表示所有场景 */
+  capabilities?: ToolCapability[];
 }
 
 /** 插件在管理接口里的展示形态（不含执行函数） */

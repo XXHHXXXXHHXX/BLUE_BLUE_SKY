@@ -12,6 +12,8 @@ export const dataPlugin: AiPlugin = {
   name: '数据分析',
   description: '剖析工作区数据（列类型/样本/分布/相关性）并给出选图建议',
   source: 'builtin',
+  // 依赖分析树节点工作目录，仅数据分析页启用
+  capabilities: ['analysis'],
   promptHint:
     '分析数据前先调用 profileData 看清数据：列类型、样本量、缺失、偏态、分组、相关性，再决定画什么图。' +
     '不要上来就画。选图时主动拦截经典错误：小样本不要画均值柱（用散点/逐点），不要用双 Y 轴，' +

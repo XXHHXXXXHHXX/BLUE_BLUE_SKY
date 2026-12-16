@@ -20,18 +20,19 @@ import { buildToolRegistry } from './pluginRegistry';
 import { trimMessagesForModel } from './messageTrim';
 import { aiProvider } from './provider';
 import { runWithWorkspaceRoot } from './workspaceContext';
-import type { AiToolSpec } from './pluginTypes';
+import type { AiToolSpec, ToolCapability } from './pluginTypes';
 
 /** 基础 system prompt；各插件可通过 promptHint 追加能力说明 */
 export const BASE_SYSTEM_PROMPT =
-  '你是蓝天系统的 AI 助手，可以在所有页面协助用户：分析测试报告、查看与设计拓扑、启停监控、编排与查看用例测试任务、联网检索、导出报告。' +
-  '请使用中文回答，不要编造数据。如果无法获取数据，请明确说明。' +
-  '在思考过程中请简要说明你将使用哪些工具、为什么使用它们，以及你正在做什么。' +
-  '当用户需求不明确时，请直接反问用户以澄清需求，而不是猜测。' +
-  '涉及会改变系统状态的操作（新建/删除拓扑节点与连线、启停监控、创建/停止测试任务）时，' +
-  '直接调用对应工具即可，系统会弹出确认框让用户决定是否执行；不要只在文字里反复追问。' +
+  '你是蓝天系统的操作助手，目标是帮用户把事情办成，尤其是当用户不熟悉某个功能时，通过对话一步步代做或指导完成。' +
+  '你能感知并操作蓝天系统的全部功能：拓扑设计与监控、用例测试（迭代/流水线/火眼）、任务中心、用例包库、报告管理、配置模板、会话、自动寻优与数据分析、拓扑版本。' +
+  '工作方式：先弄清楚用户要做什么，再看清现状（列表/详情类工具），然后逐步调用工具替用户完成，并在每一步说明你做了什么、结果如何。' +
+  '当用户不知道怎么操作时，主动给出可执行的操作步骤，并直接帮他们打开对应页面或完成配置。' +
+  '请使用中文回答，不要编造数据或结果；无法获取数据或操作失败时，如实说明原因。' +
+  '涉及会改变系统状态的操作（新建/删除/修改拓扑或节点、启停监控、创建/停止/恢复/删除任务、改名/移动/删除报告与目录、维护用例包与配置模板、保存/回滚版本等）时，' +
+  '直接调用对应工具即可，系统会弹出确认框展示具体参数由用户决定是否执行；不要只在文字里反复追问。' +
   '执行后在回复中说明具体改了什么。' +
-  '生成报告后，在回复中提供下载链接，并简要说明报告内容。';
+  '数据分析与画图能力只在数据分析页提供；在其它页面不要尝试画图，改为引导用户进入数据分析页或给出文字结论。';
 
 /** 工具输出裁剪：避免超大数组/对象一次性推给前端与模型 */
 export function sanitizeToolOutput(output: unknown): unknown {
@@ -133,6 +134,8 @@ export interface AgentRunInput {
   extraSystem?: string;
   /** 本次运行的工作区根（按分析树节点隔离）；不传则用全局默认 */
   workspaceRoot?: string;
+  /** 能力场景：数据分析页传 'analysis'，注册画布/数据剖析等专用工具；不传=通用助手 */
+  capability?: ToolCapability;
 }
 
 /** 组装工具表、system prompt、审批策略后的运行时上下文（纯准备阶段，便于单测） */
@@ -152,7 +155,7 @@ export interface PreparedAgent {
 
 /** 准备一次 Agent 运行所需的全部上下文（不触达模型，可单测） */
 export function prepareAgent(input: AgentRunInput): PreparedAgent {
-  const { tools, promptHints, skipped } = buildToolRegistry();
+  const { tools, promptHints, skipped } = buildToolRegistry(input.capability);
   const { tools: sdkTools, clientSideToolNames, approvalToolNames } = buildToolSet(tools, input.clientId);
 
   const system = buildSystemPrompt(promptHints, input.bypass, input.extraSystem);
@@ -265,7 +268,7 @@ export function runAgentStream(input: AgentRunInput): ReadableStream<Uint8Array>
       model: aiProvider.chat(input.modelName),
       system: prepared.system,
       messages: prepared.trimmedMessages as never,
-      stopWhen: isStepCount(5),
+      stopWhen: isStepCount(8),
       tools: prepared.tools,
       ...(prepared.toolApproval ? { toolApproval: prepared.toolApproval as never } : {}),
     });

@@ -4,7 +4,7 @@
  * 模型调用后 SSE 把 tool-call 推给前端，前端立即写入 aiCanvasStore，
  * 画布实时渲染；同一 id 重复调用视为更新（用于公式变幻、图表逐步变形）。
  *
- * 这些工具与业务页面无关，任何页面都能用。
+ * 仅数据分析页启用（capabilities: ['analysis']）：全局助手改用纯对话 + 操作，不再渲染浮动画布。
  */
 import { z } from 'zod';
 import type { AiPlugin } from './pluginTypes';
@@ -14,8 +14,9 @@ const CHART_TYPES = ['bar', 'line', 'pie', 'scatter', 'radar', 'gauge'] as const
 export const canvasPlugin: AiPlugin = {
   id: 'core.canvas',
   name: '可视化画布',
-  description: '把分析结果画到界面上：图表、指标卡、表格、公式、时间线、文本',
+  description: '把分析结果画到分析节点画布：图表、指标卡、表格、公式、时间线、文本',
   source: 'builtin',
+  capabilities: ['analysis'],
   promptHint:
     '你可以在界面上「画图」给用户看：需要展示数据时用 renderChart（柱/线/饼/散点/雷达/仪表盘），' +
     '展示关键数字用 renderMetrics，展示明细用 renderTable，展示数学公式用 renderFormula，' +

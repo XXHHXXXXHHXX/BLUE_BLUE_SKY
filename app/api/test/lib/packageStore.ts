@@ -43,6 +43,12 @@ export function loadIndex(): TestPackageMeta[] {
   return [];
 }
 
+/** 保存索引 */
+export function saveIndex(index: TestPackageMeta[]) {
+  ensureDirs();
+  fs.writeFileSync(PACKAGES_INDEX_FILE, JSON.stringify(index, null, 2));
+}
+
 /** 获取包的存储目录 */
 export function getPackageDir(id: string): string {
   return path.join(PACKAGES_DIR, id);

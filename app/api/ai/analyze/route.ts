@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
         messages: Array<{ role: string; content: unknown }>;
         clientId?: string;
         bypass?: boolean;
-        /** 数据分析树：定位节点工作目录 */
+        /** 数据分析树：定位节点工作目录；带上 treeId/nodeId 即视为数据分析场景 */
         treeId?: string;
         nodeId?: string;
         /** 客户端带上整棵树快照，便于服务端计算祖先脉络（可选） */
@@ -65,7 +65,19 @@ export async function POST(request: NextRequest) {
       : '';
     const fullExtra = [extraSystem, workspaceHint].filter(Boolean).join('\n\n') || undefined;
 
-    const stream = runAgentStream({ messages, clientId, bypass, modelName, extraSystem: fullExtra, workspaceRoot });
+    // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
+    // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰
+    const capability = treeId && nodeId ? 'analysis' : undefined;
+
+    const stream = runAgentStream({
+      messages,
+      clientId,
+      bypass,
+      modelName,
+      extraSystem: fullExtra,
+      workspaceRoot,
+      capability,
+    });
 
     return new Response(stream, { headers: SSE_HEADERS });
   } catch (error) {

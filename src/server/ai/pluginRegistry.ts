@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { BUILTIN_PLUGINS } from './builtinPlugins';
 import { readPluginFiles, toAiPlugin } from './declarativePlugin';
-import type { AiPlugin, AiPluginSummary, AiToolSpec } from './pluginTypes';
+import type { AiPlugin, AiPluginSummary, AiToolSpec, ToolCapability } from './pluginTypes';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const STATE_FILE = path.join(DATA_DIR, 'ai-plugin-state.json');
@@ -91,8 +91,12 @@ export function setPluginEnabled(pluginId: string, enabled: boolean): AiPluginSu
   return listPluginSummaries();
 }
 
-/** 组装当前启用的工具表（含重名检测） */
-export function buildToolRegistry(): {
+/** 组装当前启用的工具表（含重名检测）
+ *
+ * capability：能力场景。工具若声明了 capabilities，只有场景命中才注册；
+ * 不传则只注册未声明 capabilities 的通用工具（数据分析页会传 'analysis'）。
+ */
+export function buildToolRegistry(capability?: ToolCapability): {
   tools: AiToolSpec[];
   promptHints: string[];
   skipped: Array<{ pluginId: string; toolName: string; reason: string }>;
@@ -104,12 +108,18 @@ export function buildToolRegistry(): {
   const skipped: Array<{ pluginId: string; toolName: string; reason: string }> = [];
   const usedNames = new Set<string>();
 
+  // 未声明 capabilities = 通用工具，所有场景都可用；
+  // 声明了则只有当前场景命中才可用（避免把画布工具塞给全局助手）
+  const matches = (caps?: ToolCapability[]) => !caps || caps.length === 0 || (capability ? caps.includes(capability) : false);
+
   for (const entry of loadAllPlugins()) {
     const plugin = entry.plugin;
     if (!plugin) continue;
     if (disabledSet.has(plugin.id)) continue;
+    if (!matches(plugin.capabilities)) continue;
     if (plugin.promptHint) promptHints.push(plugin.promptHint);
     for (const tool of plugin.tools) {
+      if (!matches(tool.capabilities)) continue;
       if (usedNames.has(tool.name)) {
         skipped.push({
           pluginId: plugin.id,
