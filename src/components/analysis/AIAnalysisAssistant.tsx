@@ -237,6 +237,26 @@ interface AIAnalysisAssistantProps {
 const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }) => {
   const router = useRouter();
   const [open, setOpen] = useState(false);
+  /** 入口按钮 3 秒无操作后吸附到左边，只留窄边；悬停/聚焦滑出，离开后重新计时 */
+  const [launcherDocked, setLauncherDocked] = useState(false);
+  const launcherTimerRef = useRef<number | null>(null);
+
+  const armLauncherDock = useCallback(() => {
+    if (launcherTimerRef.current) window.clearTimeout(launcherTimerRef.current);
+    launcherTimerRef.current = window.setTimeout(() => setLauncherDocked(true), 3000);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      if (launcherTimerRef.current) window.clearTimeout(launcherTimerRef.current);
+      setLauncherDocked(false);
+      return;
+    }
+    armLauncherDock();
+    return () => {
+      if (launcherTimerRef.current) window.clearTimeout(launcherTimerRef.current);
+    };
+  }, [open, armLauncherDock]);
   const [sessions, setSessions] = useState<ChatSession[]>(() => [createSession()]);
   const [activeSessionId, setActiveSessionId] = useState<string>(sessions[0].id);
   const [input, setInput] = useState('');
@@ -1197,8 +1217,17 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
           position:relative 覆盖，退化成文档流里的一大块，因此这里直接用固定定位的小方块 */}
       <button
         type="button"
-        className="ef-assistant-launcher"
+        className={`ef-assistant-launcher${launcherDocked ? ' is-docked' : ''}`}
         onClick={() => setOpen(true)}
+        onMouseEnter={() => {
+          if (launcherTimerRef.current) window.clearTimeout(launcherTimerRef.current);
+          setLauncherDocked(false);
+        }}
+        onMouseLeave={armLauncherDock}
+        onFocus={() => {
+          if (launcherTimerRef.current) window.clearTimeout(launcherTimerRef.current);
+          setLauncherDocked(false);
+        }}
         title="蓝天操作助手"
         aria-label="蓝天操作助手"
       >

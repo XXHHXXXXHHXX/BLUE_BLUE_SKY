@@ -41,6 +41,8 @@ const HaloDial: React.FC<HaloDialProps> = ({
 
   const [open, setOpen] = useState(false);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  /** 无操作 3 秒后吸附到左边缘，只留一条窄边；鼠标移上去再滑出 */
+  const [docked, setDocked] = useState(false);
 
   // 动画状态放在 ref 里，避免每帧 setState
   const stateRef = useRef({
@@ -70,8 +72,19 @@ const HaloDial: React.FC<HaloDialProps> = ({
     if (!visible) {
       setOpen(false);
       setHoverIndex(null);
+      setDocked(false);
     }
   }, [visible]);
+
+  // 空闲吸附：可见且未展开时，3 秒无操作就缩到左边，避免挡住页面
+  useEffect(() => {
+    if (!visible || open) {
+      if (open) setDocked(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setDocked(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [visible, open, hoverIndex]);
 
   useEffect(() => {
     stateRef.current.hoverIndex = hoverIndex ?? -1;
@@ -303,16 +316,15 @@ const HaloDial: React.FC<HaloDialProps> = ({
   return (
     <div
       ref={wrapRef}
-      className={'ef-halo-dial' + (visible ? ' is-visible' : '')}
+      className={'ef-halo-dial' + (visible ? ' is-visible' : '') + (docked && !open ? ' is-docked' : '')}
       aria-hidden={!visible || undefined}
-      onMouseEnter={() => { if (visible) setOpen(true); }}
+      onMouseEnter={() => { if (visible) { setDocked(false); setOpen(true); } }}
       onMouseLeave={() => { setOpen(false); setHoverIndex(null); }}
       onMouseMove={handleMove}
       onClick={handleClick}
       style={{
         position: 'fixed',
         top: 12,
-        left: 12,
         zIndex: 1200,
         // 收起时热区只有小圆盘大小，避免挡住顶栏内容
         width: open && visible ? SIZE_OPEN : SIZE_CLOSED,
@@ -320,6 +332,8 @@ const HaloDial: React.FC<HaloDialProps> = ({
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'flex-start',
+        // 吸附后大部分滑出视口，只留 ~14px 窄边；hover 时由 CSS 过渡滑回
+        left: docked && !open ? -(SIZE_CLOSED - 14) : 12,
         cursor: !visible ? 'default' : open ? (hoverIndex === null ? 'default' : 'pointer') : 'pointer',
       }}
     >
