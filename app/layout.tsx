@@ -6,6 +6,7 @@ import "../src/styles/endfield.css";
 import "react-grid-layout/css/styles.css";
 import AppLayout from "../src/components/layout/AppLayout";
 import endfieldTheme from "../src/styles/antdTheme";
+import AntdRegistry from "../src/components/AntdRegistry";
 
 export const metadata: Metadata = {
   title: "蓝天系统 - 电源域监控",
@@ -27,9 +28,11 @@ export default function RootLayout({
   return (
     <html lang="zh-CN">
       <body className="ef-skin">
-        <ConfigProvider locale={zhCN} theme={endfieldTheme}>
-          <AppLayout>{children}</AppLayout>
-        </ConfigProvider>
+        <AntdRegistry>
+          <ConfigProvider locale={zhCN} theme={endfieldTheme}>
+            <AppLayout>{children}</AppLayout>
+          </ConfigProvider>
+        </AntdRegistry>
       </body>
     </html>
   );
