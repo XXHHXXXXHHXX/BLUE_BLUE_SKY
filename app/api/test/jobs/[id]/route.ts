@@ -85,7 +85,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
   return NextResponse.json({
     success: true,
     message: result.message,
-    job: job ? toJobView(job, { includeLogs: false, includeDataPoints: false }) : null,
+    // 只需回摘要：前端只合并 customAvgRanges 与统计值，整份结果明细（大任务可达数十 MB）没必要传
+    job: job ? toJobView(job, { includeLogs: false, includeDataPoints: false, summary: true }) : null,
     customAvgRanges: getJobCustomAvgRanges(id),
   });
 }
