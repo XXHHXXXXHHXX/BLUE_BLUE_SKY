@@ -122,11 +122,16 @@ export function summarizeReport(report: TestReportData & {
       .map((r) => r.scores?.[name])
       .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
     if (values.length) {
-      namedScores[name] = {
-        min: Math.min(...values),
-        max: Math.max(...values),
-        avg: values.reduce((a, b) => a + b, 0) / values.length,
-      };
+      // 单次遍历求 min/max/sum：大报告（数千轮）用 Math.min(...values) 展开会撞参数个数上限
+      let min = Infinity;
+      let max = -Infinity;
+      let sum = 0;
+      for (const v of values) {
+        if (v < min) min = v;
+        if (v > max) max = v;
+        sum += v;
+      }
+      namedScores[name] = { min, max, avg: sum / values.length };
     }
   });
   return {
@@ -143,13 +148,19 @@ export function summarizeReport(report: TestReportData & {
       : [],
     // 只统计有限数值：损坏数据里的 NaN 会让 Math.min/max 整体变 NaN
     scoreRange: (() => {
-      const valid = scores.filter((v) => Number.isFinite(v));
-      if (valid.length === 0) return null;
-      return {
-        min: Math.min(...valid),
-        max: Math.max(...valid),
-        avg: valid.reduce((a, b) => a + b, 0) / valid.length,
-      };
+      let min = Infinity;
+      let max = -Infinity;
+      let sum = 0;
+      let count = 0;
+      for (const v of scores) {
+        if (!Number.isFinite(v)) continue;
+        if (v < min) min = v;
+        if (v > max) max = v;
+        sum += v;
+        count += 1;
+      }
+      if (count === 0) return null;
+      return { min, max, avg: sum / count };
     })(),
     namedScoreRanges: Object.keys(namedScores).length ? namedScores : undefined,
   };
