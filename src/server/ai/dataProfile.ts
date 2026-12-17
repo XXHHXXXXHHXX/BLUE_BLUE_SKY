@@ -125,13 +125,21 @@ export function profileCsv(fileLabel: string, text: string): DataProfile {
     const isDatetime = nonNullVals.length > 0 && nonNullVals.every((v) => DATE_RE.test(v));
     const uniqueSet = new Set(nonNullVals);
 
+    // 数值列范围先单次遍历求出：大 CSV（十万行级）用 Math.min(...arr) 展开会撞参数个数上限
+    let numMin = Infinity;
+    let numMax = -Infinity;
+    for (const v of numericVals) {
+      if (v < numMin) numMin = v;
+      if (v > numMax) numMax = v;
+    }
+
     let type: ColumnProfile['type'] = 'category';
     if (isDatetime) type = 'datetime';
     else if (nonNullVals.length > 0 && numericVals.length === nonNullVals.length) {
       // 全数值：唯一值≈行数且为整数递增视为 id
       const allInt = numericVals.every((v) => Number.isInteger(v));
       const looksId = allInt && uniqueSet.size === nonNullVals.length && uniqueSet.size > 3
-        && Math.max(...numericVals) - Math.min(...numericVals) === uniqueSet.size - 1;
+        && numMax - numMin === uniqueSet.size - 1;
       type = looksId ? 'id' : 'number';
     } else if (uniqueSet.size <= 2) type = 'category';
 
@@ -147,8 +155,8 @@ export function profileCsv(fileLabel: string, text: string): DataProfile {
     if (type === 'number' && numericVals.length) {
       const mean = numericVals.reduce((a, b) => a + b, 0) / numericVals.length;
       const sd = stdDev(numericVals, mean);
-      p.min = +Math.min(...numericVals).toFixed(4);
-      p.max = +Math.max(...numericVals).toFixed(4);
+      p.min = +numMin.toFixed(4);
+      p.max = +numMax.toFixed(4);
       p.mean = +mean.toFixed(4);
       p.median = +median(numericVals).toFixed(4);
       p.std = +sd.toFixed(4);
