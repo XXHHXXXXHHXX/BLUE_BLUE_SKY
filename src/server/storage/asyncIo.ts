@@ -26,6 +26,17 @@ export async function readJsonFileAsync<T>(filePath: string): Promise<T | null> 
   }
 }
 
+/** 异步读取 JSON 数组，文件不存在/解析失败返回空数组 */
+export async function readJsonArrayAsync<T>(filePath: string): Promise<T[]> {
+  try {
+    const raw = await fs.promises.readFile(filePath, 'utf-8');
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** 异步流式写入 JSON 数组，避免单次 JSON.stringify 超长字符串并让出事件循环 */
 export async function writeJsonArrayAsync(
   filePath: string,

@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { getJob } from '../jobs/lib/jobStore';
 import { buildScoreSeries } from '../../../../src/utils/scoreParsing';
-import { yieldToEventLoop } from '../../../../src/server/storage/asyncIo';
+import { yieldToEventLoop, readJsonArrayAsync } from '../../../../src/server/storage/asyncIo';
 import {
   DEFAULT_FOLDER_ID,
   REPORTS_DATA_DIR,
@@ -50,15 +50,6 @@ function getJobDataPointsFile(jobId: string, iteration: number, commandId: strin
   return path.join(JOB_DATA_POINTS_DIR, jobId, `iteration-${iteration}-${commandId}.json`);
 }
 
-async function readJsonArray<T>(filePath: string): Promise<T[]> {
-  try {
-    const raw = await fs.promises.readFile(filePath, 'utf-8');
-    return JSON.parse(raw) as T[];
-  } catch {
-    return [];
-  }
-}
-
 async function updateReportCustomAvgRanges(
   reportId: string,
   ranges: Record<string, { avgStart?: number; avgEnd?: number }>
@@ -78,7 +69,7 @@ async function updateReportCustomAvgRanges(
 
       let points = mr.dataPoints;
       if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-        points = await readJsonArray(getReportDataPointsFile(reportId, result.iteration, commandId));
+        points = await readJsonArrayAsync(getReportDataPointsFile(reportId, result.iteration, commandId));
       }
 
       if (points && points.length > 0) {
@@ -342,14 +333,14 @@ export async function POST(request: NextRequest) {
           if (jobId) {
             if (r.stageId) {
               const newFilePath = getJobDataPointsFile(jobId, r.iteration, key, r.stageId);
-              allPoints = await readJsonArray(newFilePath);
+              allPoints = await readJsonArrayAsync(newFilePath);
               if (allPoints.length === 0) {
                 const oldFilePath = getJobDataPointsFile(jobId, r.iteration, key);
-                allPoints = await readJsonArray(oldFilePath);
+                allPoints = await readJsonArrayAsync(oldFilePath);
               }
             } else {
               const jobDataPointsFile = getJobDataPointsFile(jobId, r.iteration, key);
-              allPoints = await readJsonArray(jobDataPointsFile);
+              allPoints = await readJsonArrayAsync(jobDataPointsFile);
             }
           }
           if (allPoints.length === 0) {
