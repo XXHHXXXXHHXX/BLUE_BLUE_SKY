@@ -778,12 +778,10 @@ export function forceSaveJobs(): void {
       }
     }
     dirtyJobIds.clear();
-    if (snapshotTimer) {
-      clearTimeout(snapshotTimer);
-      snapshotTimer = null;
-    }
-    // 快照改为异步后台重建：单条记录已同步写完，快照只是兼容层，不能阻塞调用方
-    void writeJobsSnapshot();
+    // 单条记录已同步写完（权威数据），快照只是给旧版本兜底。
+    // 这里不再立即重建：迭代结束会高频调用本函数，每次都重建 200MB+ 快照纯属浪费
+    // CPU（真实大任务 972 轮 = 972 次全量序列化）。改为走 5 分钟防抖调度。
+    scheduleSnapshot();
     console.log('[JobStore] Force saved jobs:', jobs.size);
   } catch (err) {
     console.error('[JobStore] Force save failed:', err);
