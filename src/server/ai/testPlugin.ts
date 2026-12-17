@@ -39,14 +39,21 @@ export const testPlugin: AiPlugin = {
     },
     {
       name: 'getJobDetail',
-      description: '查看指定测试任务的详情（配置、阶段结果摘要、可选最近日志）',
+      description:
+        '查看指定测试任务的详情（配置、阶段结果摘要、可选最近日志）。' +
+        '默认只返回最近 20 轮结果；大任务（数百轮）建议用 resultLimit 收窄，或设 0 只看统计摘要。',
       inputSchema: z.object({
         jobId: z.string(),
         includeLogs: z.boolean().optional().describe('是否附带最近 50 条日志，默认 false'),
+        resultLimit: z.number().int().min(0).max(2000).optional().describe('返回最近多少轮结果，默认 20；0 表示只要统计摘要'),
       }),
       execute: async (args) => {
         try {
-          const detail = getJobDetail(String(args.jobId), args.includeLogs === true);
+          const detail = getJobDetail(
+            String(args.jobId),
+            args.includeLogs === true,
+            typeof args.resultLimit === 'number' ? args.resultLimit : 20,
+          );
           return detail ?? { error: `任务不存在: ${args.jobId}` };
         } catch (err) {
           return { error: err instanceof Error ? err.message : 'getJobDetail 失败' };

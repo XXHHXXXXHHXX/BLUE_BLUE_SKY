@@ -40,22 +40,31 @@ export function listJobs(limit = 20): Array<Record<string, unknown>> {
  * 整份返回序列化后数十 MB，既撑爆模型上下文又拖慢响应；
  * 完整统计值仍通过 resultSummary 给出。
  */
-export function getJobDetail(jobId: string, includeLogs = false): Record<string, unknown> | null {
+export function getJobDetail(
+  jobId: string,
+  includeLogs = false,
+  resultLimit = 20,
+): Record<string, unknown> | null {
   const job = getJob(jobId);
   if (!job) return null;
   const view = toJobView(job, { includeLogs: false, includeDataPoints: false });
   const full = view as typeof view & { results?: unknown[]; stageResults?: Record<string, { results?: unknown[] }> };
   const logs = includeLogs ? job.logs.slice(-50) : undefined;
+  // resultLimit=0 表示只要统计摘要，不要逐轮明细（大任务几十 MB 时非常有用）
+  const limit = Math.max(0, Math.floor(resultLimit));
   return {
     ...view,
-    results: (full.results || []).slice(-20),
+    results: limit > 0 ? (full.results || []).slice(-limit) : [],
     stageResults: full.stageResults
       ? Object.fromEntries(
-          Object.entries(full.stageResults).map(([key, sr]) => [key, { ...sr, results: (sr.results || []).slice(-20) }]),
+          Object.entries(full.stageResults).map(([key, sr]) => [
+            key,
+            { ...sr, results: limit > 0 ? (sr.results || []).slice(-limit) : [] },
+          ]),
         )
       : undefined,
     resultSummary: buildResultSummary(job.results.length > 0 ? job.results : []),
-    truncatedResults: (full.results || []).length > 20 ? true : undefined,
+    truncatedResults: (full.results || []).length > limit ? true : undefined,
     ...(logs ? { logs } : {}),
   };
 }
