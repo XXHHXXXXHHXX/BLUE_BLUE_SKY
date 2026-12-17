@@ -24,10 +24,10 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const RECORDS_ROOT = path.join(DATA_DIR, 'records');
 const INDEX_ROOT = path.join(DATA_DIR, '.index');
 
-/** 4：索引摘要里的报告 config 已去掉 adjustmentCommands
- *  （3 为只保留列表所需字段，2 为新增 summary 字段）
+/** 5：索引摘要里的报告 config 参数去掉 values 数组
+ *  （4 为去掉 adjustmentCommands，3 为只保留列表所需字段，2 为新增 summary 字段）
  *  版本不一致时从快照/记录重建一次 */
-const INDEX_VERSION = 4;
+const INDEX_VERSION = 5;
 
 export interface RecordIndexEntry {
   id: string;
