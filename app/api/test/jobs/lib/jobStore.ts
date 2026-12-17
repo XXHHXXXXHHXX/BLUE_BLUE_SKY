@@ -718,29 +718,35 @@ function scheduleSnapshot(): void {
   if (typeof snapshotTimer.unref === 'function') snapshotTimer.unref();
 }
 
+/** 把 dirtyJobIds 里的任务逐条落盘，再按防抖调度快照重建。
+ *  flushSaveJobs 与 forceSaveJobs 共用（两者原本是逐字重复的循环）。 */
+function writeDirtyJobRecordsAndScheduleSnapshot(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  for (const id of dirtyJobIds) {
+    const job = jobs.get(id);
+    if (!job) {
+      removeJobRecord(id);
+      continue;
+    }
+    try {
+      writeJobRecord(job);
+    } catch (err) {
+      console.error('[JobStore] Failed to write job record:', id, err);
+    }
+  }
+  dirtyJobIds.clear();
+  scheduleSnapshot();
+}
+
 /** 只写脏任务的单条记录文件，快照按较长间隔重建 */
 function flushSaveJobs(): void {
   saveTimer = null;
   if (!pendingSave) return;
   pendingSave = false;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    for (const id of dirtyJobIds) {
-      const job = jobs.get(id);
-      if (!job) {
-        removeJobRecord(id);
-        continue;
-      }
-      try {
-        writeJobRecord(job);
-      } catch (err) {
-        console.error('[JobStore] Failed to write job record:', id, err);
-      }
-    }
-    dirtyJobIds.clear();
-    scheduleSnapshot();
+    writeDirtyJobRecordsAndScheduleSnapshot();
   } catch (err) {
     console.error('[JobStore] Failed to save jobs:', err);
   }
@@ -753,7 +759,11 @@ function saveJobs(id?: string): void {
   saveTimer = setTimeout(flushSaveJobs, 1000); // 1 秒后落盘，合并高频日志/采样变更
 }
 
-/** 强制立即保存：写入脏任务记录并重建快照 */
+/** 强制立即保存：写入脏任务记录（快照仍走防抖）
+ *
+ * 单条记录是权威数据，快照只给旧版本兜底。迭代结束会高频调用本函数，
+ * 不能每次都重建 200MB+ 快照（真实大任务 972 轮 = 972 次全量序列化）。
+ */
 export function forceSaveJobs(): void {
   if (saveTimer) {
     clearTimeout(saveTimer);
@@ -762,27 +772,7 @@ export function forceSaveJobs(): void {
   if (!pendingSave) return;
   pendingSave = false;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    for (const id of dirtyJobIds) {
-      const job = jobs.get(id);
-      if (!job) {
-        removeJobRecord(id);
-        continue;
-      }
-      try {
-        writeJobRecord(job);
-      } catch (err) {
-        console.error('[JobStore] Failed to write job record:', id, err);
-      }
-    }
-    dirtyJobIds.clear();
-    // 单条记录已同步写完（权威数据），快照只是给旧版本兜底。
-    // 这里不再立即重建：迭代结束会高频调用本函数，每次都重建 200MB+ 快照纯属浪费
-    // CPU（真实大任务 972 轮 = 972 次全量序列化）。改为走 5 分钟防抖调度。
-    scheduleSnapshot();
-    console.log('[JobStore] Force saved jobs:', jobs.size);
+    writeDirtyJobRecordsAndScheduleSnapshot();
   } catch (err) {
     console.error('[JobStore] Force save failed:', err);
   }
