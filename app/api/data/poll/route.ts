@@ -404,9 +404,6 @@ export async function POST(request: NextRequest) {
       }, { status: errorCode === 'BMC_NOT_CONFIGURED' || errorCode === 'BMC_CONFIG_INCOMPLETE' ? 400 : 503 });
     }
     
-    // 模拟数据获取延迟
-    await new Promise(resolve => setTimeout(resolve, 500));
-    
     // 获取指定拓扑或当前拓扑
     const topology = topologyId 
       ? topologyStore.getTopology(topologyId)
