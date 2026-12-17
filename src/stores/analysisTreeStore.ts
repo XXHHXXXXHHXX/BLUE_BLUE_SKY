@@ -32,8 +32,10 @@ interface AnalysisTreeState {
   renameFolder: (folderId: string, name: string) => Promise<void>;
   removeFolder: (folderId: string) => Promise<void>;
 
-  /** 往指定树追加节点（流式期间用户切走时，结果仍写回原树） */
-  appendNode: (treeId: string, node: AnalysisTreeNode) => void;
+  /** 往指定树追加节点（流式期间用户切走时，结果仍写回原树）
+   * @param followFromNodeId 只有用户仍停在这个父节点上时才跟随到新节点，
+   *        避免别的分支跑完把正在查看的分支顶走 */
+  appendNode: (treeId: string, node: AnalysisTreeNode, followFromNodeId?: string) => void;
 }
 
 function headers() {
@@ -185,15 +187,21 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
   },
 
-  appendNode: (treeId, node) => {
+  appendNode: (treeId, node, followFromNodeId) => {
     const tree = get().trees.find((t) => t.id === treeId);
     if (!tree) return;
     const nextTree: AnalysisTree = { ...tree, nodes: [...tree.nodes, node], updatedAt: Date.now() };
-    set((s) => ({
-      trees: s.trees.map((t) => (t.id === treeId ? nextTree : t)),
-      // 只有仍停留在该树时才跟随到新节点，避免打断用户当前查看的分支
-      activeNodeId: s.activeTreeId === treeId ? node.id : s.activeNodeId,
-    }));
+    set((s) => {
+      // 只有用户仍停在这一分支的末端（父节点）上时才跟随过去；
+      // 用户在看别的分支时，后台跑完不能把他的视图顶走
+      const stillOnThisBranch =
+        s.activeTreeId === treeId &&
+        (!followFromNodeId || s.activeNodeId === followFromNodeId || s.activeNodeId === node.parents[0]);
+      return {
+        trees: s.trees.map((t) => (t.id === treeId ? nextTree : t)),
+        activeNodeId: stillOnThisBranch ? node.id : s.activeNodeId,
+      };
+    });
     void get().saveTree(nextTree);
   },
 }));

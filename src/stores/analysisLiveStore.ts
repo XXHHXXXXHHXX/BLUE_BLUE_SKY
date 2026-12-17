@@ -1,12 +1,17 @@
-/** 数据分析页的运行态（流式进行中）
+/** 数据分析页的运行态（流式进行中）—— 按分支隔离，支持多条并行
  *
  * 为什么放在组件外：
  * 页面切换时 `PageTransition` 会给页面整树重挂载，组件内的 useState 全部丢失。
  * 但后台的 fetch 流并不会中断，于是「切走再切回来」就看不到正在运行的对话了。
  * 把运行态提升到模块级 store，重挂载后能原样恢复（包括待确认操作）。
  *
+ * 为什么要按分支存：
+ * 用户会在不同分支上并行提问。运行态必须是「每个分支一份」，否则 B 分支的
+ * 提问会覆盖 A 分支的进度，或者把 A 的思考过程显示到 B 上。
+ * 键 = `treeId::nodeId`（nodeId 是发起这次提问的末端节点）。
+ *
  * 注意：abort 控制器与续跑上下文（含 Map）不适合放进 zustand，单独放在
- * `analysisRuntime` 的普通对象里，同样跨挂载保留。
+ * `analysisRuntime` 的普通 Map 里，同样跨挂载保留。
  */
 import { create } from 'zustand';
 import type { AnalysisCanvasBlock, AnalysisStep } from '../types/analysisTree';
@@ -19,11 +24,11 @@ export interface ApprovalLite {
   reason?: string;
 }
 
-interface AnalysisLiveState {
-  /** 当前运行的是哪棵树（null = 没在跑） */
-  treeId: string | null;
-  /** 本轮挂在该树的哪个节点下（用于切回时定位分支） */
-  nodeId: string | null;
+/** 一条分支上的一次运行 */
+export interface LiveRun {
+  treeId: string;
+  /** 发起这次提问的末端节点（分支标识的一部分） */
+  nodeId: string;
   streaming: boolean;
   liveText: string;
   liveReasoning: string;
@@ -36,22 +41,29 @@ interface AnalysisLiveState {
   pendingText: string;
   startedAt: number;
   lastEventAt: number;
+}
 
-  /** 开始一轮运行（重置实时字段并启动计时） */
-  start: (treeId: string, nodeId?: string) => void;
-  /** 收到任何事件：刷新活动时间 */
-  touch: () => void;
-  setText: (text: string) => void;
-  appendText: (text: string) => void;
-  appendReasoning: (text: string) => void;
-  setCanvas: (blocks: AnalysisCanvasBlock[]) => void;
-  setSteps: (steps: AnalysisStep[]) => void;
-  /** 运行结束：清空实时字段、停止计时 */
-  finish: () => void;
-  setError: (msg: string) => void;
+interface AnalysisLiveState {
+  /** 分支键 → 运行态 */
+  runs: Record<string, LiveRun>;
+
+  start: (key: string, treeId: string, nodeId: string) => void;
+  touch: (key: string) => void;
+  setText: (key: string, text: string) => void;
+  appendReasoning: (key: string, text: string) => void;
+  setCanvas: (key: string, blocks: AnalysisCanvasBlock[]) => void;
+  setSteps: (key: string, steps: AnalysisStep[]) => void;
+  /** 运行结束：移除该分支的运行态 */
+  finish: (key: string) => void;
+  setError: (key: string, msg: string) => void;
   /** 暂停等待用户确认 */
-  setPending: (approvals: ApprovalLite[], text: string) => void;
-  clearPending: () => void;
+  setPending: (key: string, approvals: ApprovalLite[], text: string) => void;
+  clearPending: (key: string) => void;
+}
+
+/** 分支键：树 + 发起提问的节点 */
+export function liveKeyOf(treeId: string, nodeId: string): string {
+  return `${treeId}::${nodeId}`;
 }
 
 let ticker: number | null = null;
@@ -63,66 +75,84 @@ function stopTicker() {
   }
 }
 
-export const useAnalysisLiveStore = create<AnalysisLiveState>((set, get) => ({
-  treeId: null,
-  nodeId: null,
-  streaming: false,
-  liveText: '',
-  liveReasoning: '',
-  liveCanvas: [],
-  liveSteps: [],
-  elapsedSec: 0,
-  idleSec: 0,
-  streamError: '',
-  pendingApprovals: [],
-  pendingText: '',
-  startedAt: 0,
-  lastEventAt: 0,
+function patchRun(
+  runs: Record<string, LiveRun>,
+  key: string,
+  patch: Partial<LiveRun>,
+): Record<string, LiveRun> {
+  const cur = runs[key];
+  if (!cur) return runs;
+  return { ...runs, [key]: { ...cur, ...patch } };
+}
 
-  start: (treeId, nodeId) => {
-    stopTicker();
+/** 每秒推进所有运行中的分支的计时 */
+function ensureTicker(get: () => AnalysisLiveState, set: (p: Partial<AnalysisLiveState>) => void) {
+  if (ticker !== null || typeof window === 'undefined') return;
+  ticker = window.setInterval(() => {
+    const runs = get().runs;
+    const streamingKeys = Object.keys(runs).filter((k) => runs[k].streaming);
+    if (streamingKeys.length === 0) {
+      stopTicker();
+      return;
+    }
+    const now = Date.now();
+    let next = runs;
+    for (const k of streamingKeys) {
+      next = patchRun(next, k, {
+        elapsedSec: Math.floor((now - runs[k].startedAt) / 1000),
+        idleSec: Math.floor((now - runs[k].lastEventAt) / 1000),
+      });
+    }
+    set({ runs: next });
+  }, 1000);
+}
+
+export const useAnalysisLiveStore = create<AnalysisLiveState>((set, get) => ({
+  runs: {},
+
+  start: (key, treeId, nodeId) => {
     const now = Date.now();
     set({
-      treeId,
-      nodeId: nodeId ?? null,
-      streaming: true,
-      liveText: '',
-      liveReasoning: '',
-      liveCanvas: [],
-      liveSteps: [],
-      elapsedSec: 0,
-      idleSec: 0,
-      streamError: '',
-      pendingApprovals: [],
-      pendingText: '',
-      startedAt: now,
-      lastEventAt: now,
+      runs: {
+        ...get().runs,
+        [key]: {
+          treeId,
+          nodeId,
+          streaming: true,
+          liveText: '',
+          liveReasoning: '',
+          liveCanvas: [],
+          liveSteps: [],
+          elapsedSec: 0,
+          idleSec: 0,
+          streamError: '',
+          pendingApprovals: [],
+          pendingText: '',
+          startedAt: now,
+          lastEventAt: now,
+        },
+      },
     });
-    if (typeof window === 'undefined') return;
-    ticker = window.setInterval(() => {
-      const s = get();
-      if (!s.streaming) {
-        stopTicker();
-        return;
-      }
-      set({
-        elapsedSec: Math.floor((Date.now() - s.startedAt) / 1000),
-        idleSec: Math.floor((Date.now() - s.lastEventAt) / 1000),
-      });
-    }, 1000);
+    ensureTicker(get, set);
   },
 
-  touch: () => set({ lastEventAt: Date.now() }),
-  setText: (text) => set({ liveText: text }),
-  appendText: (text) => set((s) => ({ liveText: s.liveText + text })),
-  appendReasoning: (text) => set((s) => ({ liveReasoning: s.liveReasoning + text })),
-  setCanvas: (blocks) => set({ liveCanvas: blocks }),
-  setSteps: (steps) => set({ liveSteps: steps }),
+  touch: (key) => set((s) => ({ runs: patchRun(s.runs, key, { lastEventAt: Date.now() }) })),
+  setText: (key, text) => set((s) => ({ runs: patchRun(s.runs, key, { liveText: text }) })),
+  appendReasoning: (key, text) =>
+    set((s) => ({ runs: patchRun(s.runs, key, { liveReasoning: (s.runs[key]?.liveReasoning || '') + text }) })),
+  setCanvas: (key, blocks) => set((s) => ({ runs: patchRun(s.runs, key, { liveCanvas: blocks }) })),
+  setSteps: (key, steps) => set((s) => ({ runs: patchRun(s.runs, key, { liveSteps: steps }) })),
 
-  finish: () => {
-    stopTicker();
-    set({
+  finish: (key) => {
+    const { [key]: _removed, ...rest } = get().runs;
+    set({ runs: rest });
+    if (!Object.values(rest).some((r) => r.streaming)) stopTicker();
+  },
+
+  setError: (key, msg) => {
+    const runs = patchRun(get().runs, key, {
       streaming: false,
+      streamError: msg,
       liveText: '',
       liveReasoning: '',
       liveCanvas: [],
@@ -130,16 +160,12 @@ export const useAnalysisLiveStore = create<AnalysisLiveState>((set, get) => ({
       elapsedSec: 0,
       idleSec: 0,
     });
+    set({ runs });
+    if (!Object.values(runs).some((r) => r.streaming)) stopTicker();
   },
 
-  setError: (msg) => {
-    stopTicker();
-    set({ streaming: false, streamError: msg, liveText: '', liveReasoning: '', liveCanvas: [], liveSteps: [] });
-  },
-
-  setPending: (approvals, text) => {
-    stopTicker();
-    set({
+  setPending: (key, approvals, text) => {
+    const runs = patchRun(get().runs, key, {
       streaming: false,
       pendingApprovals: approvals,
       pendingText: text,
@@ -150,17 +176,20 @@ export const useAnalysisLiveStore = create<AnalysisLiveState>((set, get) => ({
       elapsedSec: 0,
       idleSec: 0,
     });
+    set({ runs });
+    if (!Object.values(runs).some((r) => r.streaming)) stopTicker();
   },
 
-  clearPending: () => set({ pendingApprovals: [], pendingText: '' }),
+  clearPending: (key) => set((s) => ({ runs: patchRun(s.runs, key, { pendingApprovals: [], pendingText: '' }) })),
 }));
 
-/** 跨挂载保留的非响应式运行资源 */
+/** 跨挂载保留的非响应式运行资源（按分支键隔离，支持并行） */
 export const analysisRuntime: {
-  abort: AbortController | null;
-  /** 暂停等待确认时的续跑上下文；类型由页面侧定义，这里只做占位 */
-  pendingCtx: unknown;
+  /** 分支键 → 该次请求的取消控制器 */
+  abort: Map<string, AbortController>;
+  /** 分支键 → 暂停等待确认时的续跑上下文（类型由页面侧定义） */
+  pendingCtx: Map<string, unknown>;
 } = {
-  abort: null,
-  pendingCtx: null,
+  abort: new Map(),
+  pendingCtx: new Map(),
 };

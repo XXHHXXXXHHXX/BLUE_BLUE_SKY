@@ -46,7 +46,7 @@ import Markdown from '@/src/components/common/Markdown';
 import { useTestReportStore } from '../../src/stores/testReportStore';
 import { useAnalysisTreeStore } from '../../src/stores/analysisTreeStore';
 import { useAiContextStore } from '../../src/stores/aiContextStore';
-import { useAnalysisLiveStore, analysisRuntime } from '../../src/stores/analysisLiveStore';
+import { useAnalysisLiveStore, analysisRuntime, liveKeyOf } from '../../src/stores/analysisLiveStore';
 import type { ApprovalLite } from '../../src/stores/analysisLiveStore';
 import { getClientId } from '../../src/utils/clientId';
 import { copyText } from '../../src/utils/clipboard';
@@ -59,6 +59,11 @@ import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudg
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
+
+/** 无运行态时的稳定空引用（避免每次渲染都新建数组导致下游 memo 失效） */
+const EMPTY_CANVAS: AnalysisCanvasBlock[] = [];
+const EMPTY_STEPS: AnalysisStep[] = [];
+const EMPTY_APPROVALS: ApprovalLite[] = [];
 
 /** 分析树回传模型的完整对话轮数下限；实际轮数按输入预算伸缩，避免上下文翻倍 */
 const MAX_CHAIN_TURNS = 10;
@@ -166,20 +171,13 @@ export default function AnalysisPage() {
   const [requestedTitle, setRequestedTitle] = useState('');
 
   const [input, setInput] = useState('');
-  /** 运行态放在全局 store：页面切换会整树重挂载，组件内 state 会丢，但流还在跑 */
+  /**
+   * 运行态放在全局 store，**按分支（树+提问节点）隔离**：
+   * - 页面切换会整树重挂载，组件内 state 会丢，但流还在跑 → 需要跨挂载保存；
+   * - 不同分支可以并行提问，各自只显示自己的进度，互不覆盖。
+   */
   const {
-    treeId: liveTreeId,
-    nodeId: liveNodeId,
-    streaming,
-    liveText,
-    liveReasoning,
-    liveCanvas,
-    liveSteps,
-    elapsedSec,
-    idleSec,
-    streamError,
-    pendingApprovals,
-    pendingText,
+    runs: liveRuns,
     start: startLive,
     touch: touchLive,
     setText: setLiveText,
@@ -189,7 +187,6 @@ export default function AnalysisPage() {
     finish: finishLive,
     setError: setLiveError,
     setPending: setLivePending,
-    clearPending: clearLivePending,
   } = useAnalysisLiveStore();
   /** 当前选中的历史节点高亮（点击思维导图时定位到具体消息） */
   const [focusTurn, setFocusTurn] = useState<number | null>(null);
@@ -247,16 +244,34 @@ export default function AnalysisPage() {
   }, [trees, folders]);
 
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
-  /** 正在跑的那棵树：即使当前切到了别的树，也照样显示运行态并在结束后回到原树落节点 */
-  const liveTree = useMemo(() => (liveTreeId ? trees.find((t) => t.id === liveTreeId) : undefined), [trees, liveTreeId]);
-  const liveTreeMismatch = Boolean(streaming && liveTreeId && liveTreeId !== activeTreeId);
-  /** 流式期间切到别的树时，提示条点击直接回到「运行中的树 + 运行中的节点」 */
-  const jumpToLive = () => {
-    if (!liveTree) return;
-    treeStore.setActiveTree(liveTree.id);
-    if (liveNodeId) treeStore.setActiveNode(liveNodeId);
-  };
   const activeNodeId = treeStore.activeNodeId || activeTree?.nodes[activeTree.nodes.length - 1]?.id || null;
+
+  /** 当前正在看的这一分支的运行态（只读自己的，不会串到别的分支） */
+  const live = (activeTree && activeNodeId ? liveRuns[liveKeyOf(activeTree.id, activeNodeId)] : undefined);
+  const streaming = Boolean(live?.streaming);
+  const liveText = live?.liveText || '';
+  const liveReasoning = live?.liveReasoning || '';
+  const liveCanvas = live?.liveCanvas || EMPTY_CANVAS;
+  const liveSteps = live?.liveSteps || EMPTY_STEPS;
+  const elapsedSec = live?.elapsedSec || 0;
+  const idleSec = live?.idleSec || 0;
+  const streamError = live?.streamError || '';
+  const pendingApprovals = live?.pendingApprovals || EMPTY_APPROVALS;
+  const pendingText = live?.pendingText || '';
+
+  /** 其他分支上正在跑的运行（用于提示「另一分支正在思考」，可一键切过去） */
+  const currentKey = activeTree && activeNodeId ? liveKeyOf(activeTree.id, activeNodeId) : '';
+  const otherLiveRuns = useMemo(
+    () => Object.entries(liveRuns).filter(
+      ([k, r]) => k !== currentKey && (r.streaming || r.pendingApprovals.length > 0),
+    ),
+    [liveRuns, currentKey],
+  );
+  /** 切到另一分支的运行态（树内直接跳节点） */
+  const jumpToRun = (treeId: string, nodeId: string) => {
+    treeStore.setActiveTree(treeId);
+    treeStore.setActiveNode(nodeId);
+  };
 
   useEffect(() => {
     void treeStore.fetchTrees();
@@ -291,21 +306,8 @@ export default function AnalysisPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysisRequest, reports]);
 
-  // 切换树/节点时丢弃上一段会话的待确认与续跑上下文，避免确认错对象。
-  // - 首次挂载不算「切换」（页面重挂载后要保住运行态 / 待确认状态）
-  // - 正在流式运行的那一轮也不打断：切走再切回来还要能接着看
-  const lastScopeRef = useRef<string>('');
-  useEffect(() => {
-    const scope = `${activeTreeId || ''}::${treeStore.activeNodeId || ''}`;
-    const prev = lastScopeRef.current;
-    lastScopeRef.current = scope;
-    // 首次挂载、或挂载后才异步恢复出树/节点（prev 没有树部分）都不算用户切换
-    if (!prev || !prev.split('::')[0]) return;
-    if (useAnalysisLiveStore.getState().streaming) return;
-    analysisRuntime.pendingCtx = null;
-    clearLivePending();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTreeId, treeStore.activeNodeId]);
+  // 运行态（含待确认操作）按分支隔离后，切换分支不再需要丢弃任何东西：
+  // 每个分支只看到自己的进度与确认卡片，切回去还能接着确认。
 
   const nodeChain = useMemo<AnalysisTreeNode[]>(() => {
     if (!activeTree || !activeNodeId) return [];
@@ -401,7 +403,7 @@ export default function AnalysisPage() {
         steps: ctx.steps,
         createdAt: Date.now(),
       };
-      treeStore.appendNode(ctx.treeId, node);
+      treeStore.appendNode(ctx.treeId, node, ctx.tipId);
       setRefreshKey((k) => k + 1);
     },
     [treeStore],
@@ -447,9 +449,10 @@ export default function AnalysisPage() {
         })
         .join('\n\n');
 
-      // 运行态写进全局 store：切到别的页面再回来仍能看到进度
-      startLive(tree.id, tipId);
-      analysisRuntime.pendingCtx = null;
+      // 运行态按分支写进全局 store：切页面/切分支都不丢，也互不干扰
+      const key = liveKeyOf(tree.id, tipId);
+      startLive(key, tree.id, tipId);
+      analysisRuntime.pendingCtx.delete(key);
 
       const ctx: ResumeCtx = {
         treeId: tree.id,
@@ -482,14 +485,13 @@ export default function AnalysisPage() {
             ctx.text = `${ctx.text}\n\n_（连接中断，以上为已生成的部分结果）_`;
             commitTurn(ctx);
           }
-          setLiveError(msg);
+          setLiveError(key, msg);
           message.error(msg);
         }
       } finally {
         // 失败时 setLiveError 已收尾；这里只兜底清掉仍在跑的状态
-        const live = useAnalysisLiveStore.getState();
-        if (live.streaming) live.finish();
-        analysisRuntime.abort = null;
+        if (useAnalysisLiveStore.getState().runs[key]?.streaming) finishLive(key);
+        analysisRuntime.abort.delete(key);
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -499,8 +501,10 @@ export default function AnalysisPage() {
   /** 发起一次流式请求；一轮结束后视情况续跑、暂停待确认或落节点 */
   const streamRound = useCallback(
     async (ctx: ResumeCtx, messages: Msg[], depth = 0): Promise<void> => {
+      // 分支键：本轮的运行态与取消控制器都挂在它下面，和其他分支互不覆盖
+      const key = liveKeyOf(ctx.treeId, ctx.tipId);
       const controller = new AbortController();
-      analysisRuntime.abort = controller;
+      analysisRuntime.abort.set(key, controller);
 
       const roundCalls: ToolCallLite[] = [];
       const roundApprovals: ApprovalLite[] = [];
@@ -548,13 +552,13 @@ export default function AnalysisPage() {
           let ev: StreamEvent;
           try { ev = JSON.parse(line.slice(6)); } catch { continue; }
           // 每收到一个事件就刷新活动时间，用于判断「仍在跑」还是「长时间无响应」
-          touchLive();
+          touchLive(key);
           if (ev.type === 'reasoning-delta' && ev.text) {
-            appendLiveReasoning(ev.text);
+            appendLiveReasoning(key, ev.text);
           } else if (ev.type === 'text-delta' && ev.text) {
             roundText += ev.text;
             ctx.text += ev.text;
-            setLiveText(ctx.text);
+            setLiveText(key, ctx.text);
           } else if (ev.type === 'tool-call' && ev.toolCall) {
             const id = ev.toolCall.toolCallId || `local-${ctx.calls.length}`;
             const call: ToolCallLite = { toolCallId: id, toolName: ev.toolCall.toolName, input: ev.toolCall.input };
@@ -568,13 +572,13 @@ export default function AnalysisPage() {
               createdAt: Date.now(),
             };
             ctx.steps.push(toolStep);
-            setLiveSteps([...ctx.steps]);
+            setLiveSteps(key, [...ctx.steps]);
             if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
               const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
               ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
               if (r.blocks?.length) {
                 for (const b of r.blocks) ctx.accCanvas = mergeBlock(ctx.accCanvas, b);
-                setLiveCanvas(ctx.accCanvas);
+                setLiveCanvas(key, ctx.accCanvas);
               }
             }
           } else if (ev.type === 'tool-result' && ev.toolResult) {
@@ -589,7 +593,7 @@ export default function AnalysisPage() {
               ok: !(ev.toolResult.output as { error?: unknown } | null)?.error,
               createdAt: Date.now(),
             });
-            setLiveSteps([...ctx.steps]);
+            setLiveSteps(key, [...ctx.steps]);
           } else if (ev.type === 'tool-error' && ev.toolError) {
             const te = ev.toolError;
             ctx.steps.push({
@@ -600,7 +604,7 @@ export default function AnalysisPage() {
               ok: false,
               createdAt: Date.now(),
             });
-            setLiveSteps([...ctx.steps]);
+            setLiveSteps(key, [...ctx.steps]);
           } else if (ev.type === 'tool-approval-request' && ev.approval) {
             roundApprovals.push(ev.approval);
             ctx.approvals.push(ev.approval);
@@ -611,7 +615,7 @@ export default function AnalysisPage() {
               detail: summarizeInput(ev.approval.input),
               createdAt: Date.now(),
             });
-            setLiveSteps([...ctx.steps]);
+            setLiveSteps(key, [...ctx.steps]);
           } else if (ev.type === 'step-finish') {
             finishReason = ev.finishReason || '';
           } else if (ev.type === 'done') {
@@ -624,14 +628,14 @@ export default function AnalysisPage() {
 
       // 需要用户确认：暂停，把续跑上下文留存到模块级运行对象（切页面也不丢）
       if (roundApprovals.length > 0) {
-        analysisRuntime.pendingCtx = {
+        analysisRuntime.pendingCtx.set(key, {
           ctx,
           prefix: messages,
           roundText,
           roundCalls,
           roundApprovals,
-        };
-        setLivePending(roundApprovals, ctx.text);
+        });
+        setLivePending(key, roundApprovals, ctx.text);
         return;
       }
 
@@ -668,8 +672,8 @@ export default function AnalysisPage() {
 
       // 本轮完成
       commitTurn(ctx);
-      finishLive();
-      analysisRuntime.abort = null;
+      finishLive(key);
+      analysisRuntime.abort.delete(key);
     },
     [commitTurn, bypass],
   );
@@ -677,14 +681,19 @@ export default function AnalysisPage() {
   /** 用户确认/拒绝写操作后，回传审批结果并继续 */
   const resumeAfterApproval = useCallback(
     async (approved: boolean) => {
-      const pending = analysisRuntime.pendingCtx as {
-        ctx: ResumeCtx;
-        prefix: Msg[];
-        roundText: string;
-        roundCalls: ToolCallLite[];
-        roundApprovals: ApprovalLite[];
-      } | null;
-      analysisRuntime.pendingCtx = null;
+      // 只取当前正在看的这一分支的待确认（别的分支的确认卡片不会串过来）
+      if (!activeTree || !activeNodeId) return;
+      const key = liveKeyOf(activeTree.id, activeNodeId);
+      const pending = analysisRuntime.pendingCtx.get(key) as
+        | {
+            ctx: ResumeCtx;
+            prefix: Msg[];
+            roundText: string;
+            roundCalls: ToolCallLite[];
+            roundApprovals: ApprovalLite[];
+          }
+        | undefined;
+      analysisRuntime.pendingCtx.delete(key);
       if (!pending) return;
       const { ctx, prefix, roundText, roundCalls, roundApprovals } = pending;
 
@@ -711,21 +720,20 @@ export default function AnalysisPage() {
         { role: 'assistant', content: assistantContent },
         { role: 'tool', content: toolContent },
       ];
-      startLive(ctx.treeId);
+      startLive(key, ctx.treeId, ctx.tipId);
       try {
         await streamRound(ctx, nextMessages);
       } catch (e) {
         if ((e as Error).name !== 'AbortError') {
           const msg = (e as Error).message || '续跑失败';
-          setLiveError(msg);
+          setLiveError(key, msg);
           message.error(msg);
-        } else {
-          const live = useAnalysisLiveStore.getState();
-          if (live.streaming) live.finish();
+        } else if (useAnalysisLiveStore.getState().runs[key]?.streaming) {
+          finishLive(key);
         }
       }
     },
-    [streamRound, startLive, setLiveError],
+    [streamRound, startLive, setLiveError, finishLive, activeTree, activeNodeId],
   );
 
   const sendMessage = () => {
@@ -1173,16 +1181,21 @@ export default function AnalysisPage() {
           {streaming && (
             <Tag color="processing" bordered={false}>{elapsedSec}s</Tag>
           )}
-          {liveTreeMismatch && liveTree && (
-            <Tag
-              color="blue"
-              bordered={false}
-              style={{ cursor: 'pointer' }}
-              title="正在分析的是另一棵分析树，点击切回去查看进度"
-              onClick={jumpToLive}
-            >
-              「{liveTree.title}」正在运行 →
-            </Tag>
+          {/* 其他分支正在跑时只给一个可点击提示，绝不把它们的思考内容混进来 */}
+          {otherLiveRuns.slice(0, 2).map(([runKey, r]) => (
+            <Tooltip key={runKey} title="另一个分支正在运行，点击切过去查看（本分支不受影响）">
+              <Tag
+                color="blue"
+                bordered={false}
+                style={{ cursor: 'pointer' }}
+                onClick={() => jumpToRun(r.treeId, r.nodeId)}
+              >
+                {r.streaming ? `另一分支运行中 ${r.elapsedSec}s` : '另一分支待确认'} →
+              </Tag>
+            </Tooltip>
+          ))}
+          {otherLiveRuns.length > 2 && (
+            <Tag bordered={false} color="default">+{otherLiveRuns.length - 2}</Tag>
           )}
           {activeTree && (
             <div className="ef-branch-path" title="当前分支（从根到选中节点）">
@@ -1370,7 +1383,7 @@ export default function AnalysisPage() {
                   </div>
                 );
               })}
-              {streaming && !liveTreeMismatch && (
+              {streaming && (
                 <div className="ef-msg assistant">
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
@@ -1495,7 +1508,14 @@ export default function AnalysisPage() {
                 disabled={!activeTree || !canChat || streaming || pendingApprovals.length > 0}
               />
               {streaming ? (
-                <Button danger onClick={() => analysisRuntime.abort?.abort()}>停止</Button>
+                <Button
+                  danger
+                  onClick={() => {
+                    if (activeTree && activeNodeId) analysisRuntime.abort.get(liveKeyOf(activeTree.id, activeNodeId))?.abort();
+                  }}
+                >
+                  停止
+                </Button>
               ) : canChat ? (
                 <Button
                   type="primary"
