@@ -1278,7 +1278,8 @@ export function resumeJob(id: string): Job | undefined {
     .filter((r) => r.status === 'success' || r.status === 'error')
     .map((r) => r.iteration)
     .filter((n) => typeof n === 'number' && n > 0);
-  const lastCompleted = completedIterations.length > 0 ? Math.max(...completedIterations) : 0;
+  // 单次遍历求最大轮次（轮数很多时 Math.max(...arr) 展开会撞参数个数上限）
+  const lastCompleted = completedIterations.reduce((m, n) => (n > m ? n : m), 0);
   const resumeFromIteration = lastCompleted + 1;
 
   // 清除中止阶段之后（理论上不会有）的残留阶段结果，保留已完成的更早阶段

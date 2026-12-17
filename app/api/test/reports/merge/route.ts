@@ -127,7 +127,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, message: '两个报告的采样字段不一致，无法合并' }, { status: 400 });
     }
 
-    const maxIteration1 = Math.max(...report1.results.map((r) => r.iteration));
+    // 不能用 Math.max(...数组)：报告轮数很多时展开会撞函数参数个数上限
+    const maxIteration1 = report1.results.reduce((m, r) => (r.iteration > m ? r.iteration : m), 0);
     const newReportId = `report-${Date.now()}`;
     const newReportDataDir = path.join(REPORTS_DATA_DIR, newReportId, 'dataPoints');
 
