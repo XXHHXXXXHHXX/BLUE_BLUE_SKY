@@ -500,6 +500,14 @@ function loadJobs(): void {
         if (typeof log.seq !== 'number') log.seq = seq;
         seq = log.seq + 1;
       }
+      // 兼容去重后的持久化：阶段结果行落在 job.results 里，加载时按 stageId 补回
+      if (job.stageResults && job.results.length > 0) {
+        for (const sr of Object.values(job.stageResults)) {
+          if (sr.results.length > 0) continue; // 旧数据已完整保存，直接用
+          const restored = job.results.filter((r) => r.stageId === sr.stageId);
+          if (restored.length > 0) sr.results = restored;
+        }
+      }
       jobs.set(job.id, job);
     }
 
@@ -581,14 +589,32 @@ const PERSIST_LOG_TYPES = new Set([
   'stderr_summary',
 ]);
 
-/** 生成可落盘的任务副本（剔除大数组与非关键日志） */
+/** 结果行去重键：同一轮同一阶段同一时间戳视为同一行 */
+function resultKey(r: JobResult): string {
+  return `${r.iteration}|${r.stageId || ''}|${r.timestamp}|${r.status}`;
+}
+
+/** 生成可落盘的任务副本（剔除大数组与非关键日志）
+ *
+ * 流水线任务的 `stageResults[*].results` 与 `job.results` 是同一批结果行的两份引用，
+ * 整份落盘会凭空翻倍：单条记录 48MB 里有 24MB 是重复数据。
+ * 落盘时把与 job.results 重复的阶段结果行剔除，只保留 job.results 里没有的
+ * （正常情况下一行都不剩）；加载时再按 stageId 补回，运行时内存结构不变。
+ */
 function getJobsForSaveOf(list: Job[]): Job[] {
   return list.map((job) => {
+    const topKeys = new Set(job.results.map(resultKey));
     const strippedStageResults = job.stageResults
       ? Object.fromEntries(
           Object.entries(job.stageResults).map(([key, sr]) => [
             key,
-            { ...sr, results: sr.results.map(stripResultDataPoints) },
+            {
+              ...sr,
+              // 只保留顶层结果里没有的行（历史脏数据/阶段独有行），避免重复存
+              results: sr.results
+                .filter((r) => !topKeys.has(resultKey(r)))
+                .map(stripResultDataPoints),
+            },
           ])
         )
       : undefined;
