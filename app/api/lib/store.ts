@@ -396,20 +396,36 @@ function migrateLegacyData(): void {
 }
 
 // ========== TopologiesIndex 管理 ==========
+
+/** 索引文件指纹 → 解析结果缓存：监控轮询每次保存拓扑都会读一次索引判断节点数 */
+let topologiesIndexCache: { mtimeMs: number; size: number; data: TopologiesIndex } | null = null;
+
 export const topologiesStore = {
   get data(): TopologiesIndex {
     // 首次加载时检查迁移
     if (fs.existsSync(LEGACY_TOPOLOGY_FILE)) {
       migrateLegacyData();
     }
-    
+
     const defaultIndex: TopologiesIndex = {
       currentId: DEFAULT_TOPOLOGY_ID,
       topologies: []
     };
-    
+
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.statSync(TOPOLOGIES_FILE);
+    } catch {
+      stat = null;
+    }
+    if (stat && topologiesIndexCache
+      && topologiesIndexCache.mtimeMs === stat.mtimeMs && topologiesIndexCache.size === stat.size) {
+      return topologiesIndexCache.data;
+    }
+
     const index = loadJsonFile<TopologiesIndex>(TOPOLOGIES_FILE, defaultIndex);
-    
+    if (stat) topologiesIndexCache = { mtimeMs: stat.mtimeMs, size: stat.size, data: index };
+
     // 如果没有拓扑列表，初始化默认拓扑
     if (index.topologies.length === 0) {
       ensureTopologyDir(DEFAULT_TOPOLOGY_ID);
@@ -426,15 +442,25 @@ export const topologiesStore = {
         nodeCount: defaultTopology.nodes.length
       });
       index.currentId = DEFAULT_TOPOLOGY_ID;
-      saveJsonFile(TOPOLOGIES_FILE, index);
+      // 走 setter 而不是直接 saveJsonFile：让索引缓存与默认拓扑缓存同步回填
+      this.data = index;
       saveTextFile(CURRENT_TOPOLOGY_FILE, DEFAULT_TOPOLOGY_ID);
     }
-    
+
     return index;
   },
   
   set data(value: TopologiesIndex) {
-    saveJsonFile(TOPOLOGIES_FILE, value);
+    if (!saveJsonFile(TOPOLOGIES_FILE, value)) {
+      topologiesIndexCache = null;
+      return;
+    }
+    try {
+      const stat = fs.statSync(TOPOLOGIES_FILE);
+      topologiesIndexCache = { mtimeMs: stat.mtimeMs, size: stat.size, data: value };
+    } catch {
+      topologiesIndexCache = null;
+    }
   },
   
   // 获取当前拓扑ID
