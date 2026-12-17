@@ -289,9 +289,13 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
     // 摘要列表不需要它们；完整配置在按 id 读取报告正文时仍完整返回。
     config: {
       host: report.config?.host || '',
-      // 参数只留名称/范围，去掉取值数组：列表与 AI 摘要只读字段名，
-      // 真实数据下 710 份报告的 values 数组约占摘要载荷 200KB。
-      iterationParams: report.config?.iterationParams?.map((p) => ({ ...p, values: [] })),
+      // 参数只留名称：列表与 AI 摘要只读字段名（AI 用 name 列表，列表页不读参数），
+      // 真实数据下 710 份报告的参数对象约占摘要载荷 195KB（其中 id/取值范围均无人读）。
+      // 需要完整参数（导出/图表）时按 id 读取报告正文。
+      // 类型上仍是完整参数结构，但摘要视图只填 name（消费方只读 name 列表）
+      iterationParams: report.config?.iterationParams?.map((p) => (
+        { ...p, mode: undefined, start: undefined, end: undefined, step: undefined, values: [] }
+      )) as TestReportData['config']['iterationParams'],
       startPower: report.config?.startPower,
       endPower: report.config?.endPower,
       step: report.config?.step,
