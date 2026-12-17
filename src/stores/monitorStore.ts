@@ -139,7 +139,14 @@ export const useMonitorStore = create<MonitorState>((set, get) => {
       const scheduleNextPoll = () => {
         const id = window.setTimeout(async () => {
           if (!get().isPolling) return;
-          
+
+          // 标签页隐藏时跳过本轮：服务端每次轮询都会重建并写盘拓扑，
+          // 后台标签页没人看时不必持续拉 BMC + 保存（切回前台后下一 tick 自然恢复）。
+          if (typeof document !== 'undefined' && document.hidden) {
+            scheduleNextPoll();
+            return;
+          }
+
           await get().refreshOnce();
           
           // 只有在仍然监控状态下才继续下一轮
