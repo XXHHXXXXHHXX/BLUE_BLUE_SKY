@@ -66,15 +66,24 @@ function loadReportsByIds(reportIds: string[]): any[] {
 function summarizeReports(reports: any[]): ReportSummary[] {
   return reports.map((r) => {
     const scores = r.results?.map((res: any) => res.score ?? 0) || [];
-    const avg = scores.length ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : 0;
+    // 均值/max/min 一次遍历：报告轮数很多时 Math.max(...scores) 展开会撞参数个数上限
+    let sum = 0;
+    let maxScore = -Infinity;
+    let minScore = Infinity;
+    for (const s of scores) {
+      sum += s;
+      if (s > maxScore) maxScore = s;
+      if (s < minScore) minScore = s;
+    }
+    const avg = scores.length ? sum / scores.length : 0;
     return {
       id: r.id,
       name: r.name || '未命名',
       host: r.config?.host || '-',
       resultCount: r.results?.length || 0,
       avgScore: Number(avg.toFixed(4)),
-      maxScore: scores.length ? Math.max(...scores) : 0,
-      minScore: scores.length ? Math.min(...scores) : 0,
+      maxScore: scores.length ? maxScore : 0,
+      minScore: scores.length ? minScore : 0,
       createdAt: r.createdAt || '-',
     };
   });
