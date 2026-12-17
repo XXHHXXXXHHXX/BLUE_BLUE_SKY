@@ -216,9 +216,9 @@ export class RecordStore<T> {
 
   private readRecord(id: string): T | null {
     try {
-      const filePath = this.recordPath(id);
-      if (!fs.existsSync(filePath)) return null;
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
+      // 不再先 existsSync 再读：那条路径会对同一文件多做一次 stat，
+      // 而按 id 直读是详情/图表/导出的高频入口。文件缺失由 catch 统一兜底。
+      return JSON.parse(fs.readFileSync(this.recordPath(id), 'utf-8')) as T;
     } catch {
       return null;
     }
