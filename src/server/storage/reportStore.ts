@@ -119,6 +119,9 @@ export function getReportStore(): RecordStore<TestReportData> {
       normalize: normalizeReport,
       // 摘要随索引落盘：列表摘要查询不必读取每份报告正文（真实数据下 710 份约 92MB）
       indexSummaryOf: (report) => summarizeReportForList(report),
+      // 快照重建需要逐条读取 710 份记录（真实数据读 + 序列化约 1.1s）。
+      // 单条记录才是权威数据，快照只供旧版本读取，因此拉长防抖避免每次保存都重建。
+      snapshotDebounceMs: 5 * 60 * 1000,
     });
   }
   return store;
