@@ -124,6 +124,8 @@ export default function JobDetailPage() {
       status === 'completed' || status === 'error' || status === 'aborted';
 
     const poll = async () => {
+      // 标签页隐藏时不做无意义轮询（服务端仍在跑，切回前台下一次 tick 自动补齐）
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         // 增量拉取：只取上次之后的新日志（首次 lastLogSeqRef=-1 时取全量，仍受服务端上限约束）。
         // 结果明细默认不随每秒轮询传输（大任务可达数十 MB），只在迭代推进/终态时单独拉一次。
