@@ -789,10 +789,12 @@ export function forceSaveJobs(): void {
 }
 
 export function getAllJobs(): Job[] {
-  const all = Array.from(jobs.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
-  console.log('[JobStore] getAllJobs:', all.length, 'jobs');
+  // 先缓存时间戳，避免排序比较中反复解析 createdAt 字符串
+  const all = Array.from(jobs.values());
+  const createdTime = new Map<string, number>();
+  for (const job of all) createdTime.set(job.id, new Date(job.createdAt).getTime());
+  all.sort((a, b) => (createdTime.get(b.id) ?? 0) - (createdTime.get(a.id) ?? 0));
+  // 不逐次打印：队列恢复/派发会频繁调用，日志刷屏且拖慢请求
   return all;
 }
 
@@ -926,7 +928,11 @@ export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archiv
     scoped = scoped.filter((job) => new Date(job.createdAt).getTime() <= endTs);
   }
 
-  scoped.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  // 先缓存创建时间戳：原比较函数在排序中反复解析 ISO 字符串，
+  // 任务多（数百条）时是 O(n log n) 次 Date 解析。
+  const createdTime = new Map<string, number>();
+  for (const job of scoped) createdTime.set(job.id, new Date(job.createdAt).getTime());
+  scoped.sort((a, b) => (createdTime.get(b.id) ?? 0) - (createdTime.get(a.id) ?? 0));
   return { jobs: scoped, archives };
 }
 
