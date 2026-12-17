@@ -99,14 +99,16 @@ function loadJsonFile<T>(filePath: string, defaultValue: T): T {
   return defaultValue;
 }
 
-function saveJsonFile(filePath: string, data: unknown): void {
+function saveJsonFile(filePath: string, data: unknown): boolean {
   ensureDataDir();
   try {
     // 紧凑 JSON：这些都是机器读写的状态文件（拓扑每次监控轮询都会写一次、
     // 版本历史含完整拓扑），缩进两格会让体积与序列化耗时翻倍，且无人阅读缩进。
     fs.writeFileSync(filePath, JSON.stringify(data));
+    return true;
   } catch {
     console.error(`Failed to save ${filePath}`);
+    return false;
   }
 }
 
@@ -639,7 +641,11 @@ export const versionsStore = {
   saveVersions(topologyId: string, versions: TopologyVersion[]): void {
     ensureTopologyDir(topologyId);
     const filePath = getVersionsFilePath(topologyId);
-    saveJsonFile(filePath, versions);
+    if (!saveJsonFile(filePath, versions)) {
+      // 写盘失败时缓存必须失效，否则后续读到的是没落盘的内存数据
+      versionsCache.delete(filePath);
+      return;
+    }
     // 写入后立即更新缓存：调用方通常刚在内存里改了同一个数组，避免下次再解析 3MB
     try {
       const stat = fs.statSync(filePath);
