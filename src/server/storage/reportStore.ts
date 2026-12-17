@@ -117,6 +117,8 @@ export function getReportStore(): RecordStore<TestReportData> {
         report.config?.host,
       ],
       normalize: normalizeReport,
+      // 摘要随索引落盘：列表摘要查询不必读取每份报告正文（真实数据下 710 份约 92MB）
+      indexSummaryOf: (report) => summarizeReportForList(report),
     });
   }
   return store;

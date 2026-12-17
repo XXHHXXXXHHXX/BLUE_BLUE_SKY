@@ -198,16 +198,33 @@ export async function GET(request: NextRequest) {
   const offset = Number.isFinite(offsetParam) && offsetParam > 0 ? Math.floor(offsetParam) : 0;
   const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.floor(limitParam) : undefined;
 
+  // 摘要模式：只回选择器/列表需要的字段 + 统计值。
+  // 分析页/报告列表都只用摘要，且摘要已随索引落盘，直接走索引查询，
+  // 不必读取任何记录正文（真实数据下 710 份报告正文约 92MB）。
+  const summary = searchParams.get('summary') === 'true';
+  if (summary) {
+    const indexed = store.queryIndex({ filter, keyword, offset, limit });
+    // 老索引没有摘要字段时回退到读记录正文，保证接口语义不缺失
+    const hasAllSummaries = indexed.entries.every((e) => e.summary);
+    const reports = hasAllSummaries
+      ? indexed.entries.map((e) => e.summary)
+      : store.query({ filter, keyword, offset, limit }).items.map(summarizeReportForList);
+    return NextResponse.json({
+      success: true,
+      reports,
+      total: indexed.total,
+      offset,
+      limit: limit ?? indexed.total,
+      folderCounts,
+    });
+  }
+
   // 索引过滤 + 搜索 + 排序 + 分页，只读取当前页的记录文件
   const result = store.query({ filter, keyword, offset, limit });
 
-  // 摘要模式：只回选择器/列表需要的字段 + 统计值。
-  // 分析页每次全量拉报告，真实数据下带结果明细约 92MB，摘要后约 1.2MB。
-  const summary = searchParams.get('summary') === 'true';
-
   return NextResponse.json({
     success: true,
-    reports: result.items.map((r) => (summary ? summarizeReportForList(r) : stripReportForList(r))),
+    reports: result.items.map(stripReportForList),
     total: result.total,
     offset: result.offset,
     limit: result.limit,

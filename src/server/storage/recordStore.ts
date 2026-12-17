@@ -24,7 +24,8 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const RECORDS_ROOT = path.join(DATA_DIR, 'records');
 const INDEX_ROOT = path.join(DATA_DIR, '.index');
 
-const INDEX_VERSION = 1;
+/** 2：索引条目新增 summary 摘要字段；版本不一致时从快照/记录重建一次 */
+const INDEX_VERSION = 2;
 
 export interface RecordIndexEntry {
   id: string;
@@ -34,6 +35,8 @@ export interface RecordIndexEntry {
   filter: Record<string, string>;
   /** 参与搜索的字段原文（小写），逐个用 includes 校验 */
   searchFields: string[];
+  /** 列表摘要（可选）：随索引一起持久化，摘要查询无需读取记录正文 */
+  summary?: unknown;
 }
 
 interface IndexFile {
@@ -59,6 +62,8 @@ export interface RecordStoreOptions<T> {
   searchFieldsOf: (record: T) => Array<string | undefined>;
   /** 读取时的归一化（如补齐默认 folderId） */
   normalize?: (record: T) => T;
+  /** 列表摘要：随索引持久化，摘要模式查询不必读取记录正文 */
+  indexSummaryOf?: (record: T) => unknown;
   /** 落盘前的转换（如剔除大字段）；内存中仍保留原始记录 */
   serialize?: (record: T) => unknown;
   /** 自定义快照构建（如从内存 Map 直接生成），避免重建快照时逐条读文件 */
@@ -233,6 +238,7 @@ export class RecordStore<T> {
       sortKey: this.options.sortKeyOf(record),
       filter,
       searchFields,
+      ...(this.options.indexSummaryOf ? { summary: this.options.indexSummaryOf(record) } : {}),
     };
   }
 
@@ -598,6 +604,45 @@ export class RecordStore<T> {
     }
 
     return { items, total, offset: safeOffset, limit: safeLimit ?? total };
+  }
+
+  /** 仅从内存索引查询（不读取记录文件）
+   *
+   * 用于「摘要模式」：列表只需要 id/排序/过滤/搜索字段，没必要为了几条摘要字段
+   * 把几百份几百 KB 的记录文件全部读一遍。返回顺序与 query 一致（sortKey 倒序）。
+   */
+  queryIndex(params: RecordQuery = {}): { entries: RecordIndexEntry[]; total: number } {
+    this.ensureLoaded();
+    const { filter, keyword, offset = 0, limit } = params;
+
+    let matched = Array.from(this.entries.values());
+
+    if (filter) {
+      for (const [field, allowed] of Object.entries(filter)) {
+        matched = matched.filter((entry) => {
+          const value = entry.filter[field];
+          return Boolean(value && allowed.has(value));
+        });
+      }
+    }
+
+    const normalizedKeyword = (keyword || '').trim().toLowerCase();
+    if (normalizedKeyword) {
+      const postingCandidates = this.postingsLookup(normalizedKeyword);
+      matched = matched.filter((entry) => {
+        if (postingCandidates && !postingCandidates.has(entry.id)) return false;
+        return entry.searchFields.some((field) => field.includes(normalizedKeyword));
+      });
+    }
+
+    matched.sort((a, b) => b.sortKey - a.sortKey);
+    const total = matched.length;
+    const safeOffset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    const safeLimit = Number.isFinite(limit) && (limit as number) > 0 ? Math.floor(limit as number) : undefined;
+    const entries = safeLimit !== undefined
+      ? matched.slice(safeOffset, safeOffset + safeLimit)
+      : matched.slice(safeOffset);
+    return { entries, total };
   }
 
   /** 倒排索引查询：所有 token 都有 posting 时返回交集，否则返回 null（退化为全量扫描） */
