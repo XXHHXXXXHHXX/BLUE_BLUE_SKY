@@ -557,6 +557,12 @@ function hasInlineDataPoints(results: JobResult[]): boolean {
 
 function stripResultDataPoints(r: JobResult): JobResult {
   if (!r.monitorResults) return r;
+  // 内存中的结果在落盘后已清空 dataPoints 且带 dataPointsCount，此时无需重建
+  // （大任务 900+ 轮 × 134 列，详情轮询每次都重建一遍对象纯属浪费）。
+  const alreadyStripped = Object.values(r.monitorResults).every(
+    (mr) => (!mr.dataPoints || mr.dataPoints.length === 0) && mr.dataPointsCount !== undefined,
+  );
+  if (alreadyStripped) return r;
   const monitorResults: Record<string, {
     commandId: string;
     commandName: string;
