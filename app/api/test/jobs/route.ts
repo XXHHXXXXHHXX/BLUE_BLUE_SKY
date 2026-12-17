@@ -9,6 +9,7 @@ import {
   batchDeleteJobs,
   deleteJobsByStatus,
   queryJobs,
+  deleteJobsByQuery,
   toJobView,
   type JobConfig,
   type JobCategory,
@@ -165,11 +166,37 @@ export async function POST(request: NextRequest) {
 /** DELETE /api/test/jobs?id=xxx - 删除任务 */
 /** DELETE /api/test/jobs?ids=id1,id2,id3 - 批量删除任务 */
 /** DELETE /api/test/jobs?status=error,aborted - 删除指定状态的任务 */
+/** DELETE /api/test/jobs?byFilter=true&category=&archive=&keyword=&host=&startDate=&endDate= - 按当前筛选范围（如整月归档）批量删除 */
 export async function DELETE(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const id = searchParams.get('id');
   const ids = searchParams.get('ids');
   const status = searchParams.get('status');
+
+  // 按筛选范围删除：筛选逻辑与列表查询完全一致（分类/归档/关键字/主机/日期），
+  // 用于「归档整月 → 全选 → 一键删除」。走查询条件而非 id 列表，避免 URL 过长。
+  if (searchParams.get('byFilter') === 'true') {
+    const categoryParam = searchParams.get('category');
+    const category: JobCategory | undefined =
+      categoryParam === 'optimize' || categoryParam === 'test' ? categoryParam : undefined;
+    const archive = searchParams.get('archive') || 'current';
+    const options = {
+      category,
+      archive,
+      keyword: searchParams.get('keyword') || undefined,
+      host: searchParams.get('host') || undefined,
+      startDate: searchParams.get('startDate') || undefined,
+      endDate: searchParams.get('endDate') || undefined,
+    };
+    queryJobs({ ...options, limit: undefined }).jobs.forEach((job) => cancelScheduledStart(job.id));
+    const result = deleteJobsByQuery(options);
+    return NextResponse.json({
+      success: true,
+      message: `已删除 ${result.deleted.length} 个任务${result.skipped > 0 ? `，跳过 ${result.skipped} 个运行中任务` : ''}`,
+      deleted: result.deleted,
+      skipped: result.skipped,
+    });
+  }
 
   if (ids) {
     const idList = ids.split(',').filter(Boolean);

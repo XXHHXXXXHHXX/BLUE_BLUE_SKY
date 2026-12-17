@@ -15,6 +15,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { nodeWorkspaceDir } from '../../../../src/server/storage/analysisTreeStore';
+import { writeFileCoW } from '../../../../src/server/storage/workspaceCow';
 import { profileCsv } from '../../../../src/server/ai/dataProfile';
 
 const MAX_READ = 512 * 1024;
@@ -124,9 +125,9 @@ export async function POST(request: NextRequest) {
       const rel = [dir, path.basename(file.name || 'upload.bin')].filter(Boolean).join('/');
       const abs = safeJoin(root, rel);
       if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
       const buf = Buffer.from(await file.arrayBuffer());
-      fs.writeFileSync(abs, buf);
+      // 上传是显式覆盖：先断链再写，不能改穿其他分支共享的文件
+      writeFileCoW(abs, buf);
       return NextResponse.json({ success: true, path: rel, size: buf.length });
     } catch (error) {
       return NextResponse.json(
@@ -152,8 +153,7 @@ export async function POST(request: NextRequest) {
     if (abs === root || (fs.existsSync(abs) && fs.statSync(abs).isDirectory())) {
       return NextResponse.json({ success: false, message: '目标是一个目录' }, { status: 400 });
     }
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, String(body.content ?? ''), 'utf-8');
+    writeFileCoW(abs, String(body.content ?? ''), 'utf-8');
     return NextResponse.json({ success: true, path: body.path });
   } catch (error) {
     return NextResponse.json(

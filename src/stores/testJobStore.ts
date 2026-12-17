@@ -402,6 +402,8 @@ interface TestJobState {
   isLoading: boolean;
 
   fetchJobs: (opts?: FetchJobsOptions) => Promise<void>;
+  /** 按当前筛选范围批量删除（归档整月一键删除），避免把海量 ID 拼进 URL */
+  deleteJobsByFilter: (opts: Omit<FetchJobsOptions, 'limit' | 'offset'>) => Promise<{ deleted: string[]; skipped: number }>;
   startJob: (payload: {
     name: string;
     tabId: string;
@@ -418,6 +420,18 @@ interface TestJobState {
   updateJobCustomAvgRanges: (id: string, ranges: Record<string, { avgStart?: number; avgEnd?: number }>) => Promise<{ success: boolean; message: string }>;
   getJobById: (id: string) => Job | undefined;
   getRunningJobForTab: (tabId: string) => Job | undefined;
+}
+
+/** 把筛选条件拼成查询参数（列表查询 / 取全部 ID / 按范围删除共用同一套参数名） */
+function buildFilterParams(opts: Omit<FetchJobsOptions, 'limit' | 'offset'>): URLSearchParams {
+  const params = new URLSearchParams();
+  if (opts.category) params.set('category', opts.category);
+  if (opts.archive) params.set('archive', opts.archive);
+  if (opts.keyword) params.set('keyword', opts.keyword);
+  if (opts.host) params.set('host', opts.host);
+  if (opts.startDate) params.set('startDate', opts.startDate);
+  if (opts.endDate) params.set('endDate', opts.endDate);
+  return params;
 }
 
 export const useTestJobStore = create<TestJobState>((set, get) => ({
@@ -456,6 +470,25 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
       console.error('[testJobStore] fetchJobs failed:', err);
     } finally {
       set({ isLoading: false });
+    }
+  },
+
+  deleteJobsByFilter: async (opts) => {
+    try {
+      const params = buildFilterParams(opts);
+      params.set('byFilter', 'true');
+      const res = await fetch(`/api/test/jobs?${params.toString()}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!data.success) {
+        throw new Error(data.message || '删除失败');
+      }
+      const deleted: string[] = data.deleted || [];
+      const deletedSet = new Set(deleted);
+      set((state) => ({ jobs: state.jobs.filter((j) => !deletedSet.has(j.id)) }));
+      return { deleted, skipped: typeof data.skipped === 'number' ? data.skipped : 0 };
+    } catch (err) {
+      console.error('[testJobStore] deleteJobsByFilter failed:', err);
+      throw err;
     }
   },
 

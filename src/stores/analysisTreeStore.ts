@@ -36,6 +36,14 @@ interface AnalysisTreeState {
    * @param followFromNodeId 只有用户仍停在这个父节点上时才跟随到新节点，
    *        避免别的分支跑完把正在查看的分支顶走 */
   appendNode: (treeId: string, node: AnalysisTreeNode, followFromNodeId?: string) => void;
+
+  /** 把一轮问答并入已有节点（纯咨询/问答不新增节点，避免树被询问撑深） */
+  appendTurnsToNode: (
+    treeId: string,
+    nodeId: string,
+    turns: AnalysisTreeNode['turns'],
+    steps?: AnalysisTreeNode['steps'],
+  ) => void;
 }
 
 function headers() {
@@ -202,6 +210,27 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
         activeNodeId: stillOnThisBranch ? node.id : s.activeNodeId,
       };
     });
+    void get().saveTree(nextTree);
+  },
+
+  appendTurnsToNode: (treeId, nodeId, turns, steps) => {
+    const tree = get().trees.find((t) => t.id === treeId);
+    if (!tree) return;
+    const node = tree.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    const updated: AnalysisTreeNode = {
+      ...node,
+      turns: [...node.turns, ...turns],
+      steps: steps && steps.length > 0 ? [...(node.steps || []), ...steps] : node.steps,
+    };
+    const nextTree: AnalysisTree = {
+      ...tree,
+      nodes: tree.nodes.map((n) => (n.id === nodeId ? updated : n)),
+      updatedAt: Date.now(),
+    };
+    set((s) => ({
+      trees: s.trees.map((t) => (t.id === treeId ? nextTree : t)),
+    }));
     void get().saveTree(nextTree);
   },
 }));

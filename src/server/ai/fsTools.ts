@@ -13,6 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import { getRequestWorkspaceRoot } from './workspaceContext';
+import { breakAllHardlinks, writeFileCoW } from '../storage/workspaceCow';
 
 /** 沙箱根目录：优先用请求级作用域（按会话隔离），否则退回全局默认 */
 export function getWorkspaceRoot(): string {
@@ -166,7 +167,8 @@ export function writeFile(filePath: string, content: string): Record<string, unk
   }
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const existed = fs.existsSync(abs);
-  fs.writeFileSync(abs, text, 'utf-8');
+  // 写时拷贝：分支间硬链接共享的报告文件必须先断链，否则会改穿父/兄弟节点
+  writeFileCoW(abs, text, 'utf-8');
   return { path: toRel(abs), bytes, created: !existed, message: existed ? '文件已覆盖' : '文件已创建' };
 }
 
@@ -206,7 +208,7 @@ export function editFile(
   if (bytes > MAX_WRITE_BYTES) {
     return { error: `编辑后内容过大（${bytes} 字节），超过写入上限 ${MAX_WRITE_BYTES}` };
   }
-  fs.writeFileSync(abs, updated, 'utf-8');
+  writeFileCoW(abs, updated, 'utf-8');
   return {
     path: toRel(abs),
     replaced: replaceAll ? occurrences : 1,
@@ -395,6 +397,13 @@ export function runShell(
   const isWin = process.platform === 'win32';
   const shell = isWin ? 'cmd.exe' : '/bin/bash';
   const args = isWin ? ['/d', '/s', '/c', command] : ['-lc', command];
+
+  // 命令可能原地改写文件（>> 追加、脚本改写），先断掉与其他分支共享的硬链接
+  try {
+    breakAllHardlinks(getWorkspaceRoot());
+  } catch {
+    /* 忽略 */
+  }
 
   return new Promise((resolve) => {
     const startedAt = Date.now();

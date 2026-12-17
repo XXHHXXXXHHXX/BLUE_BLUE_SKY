@@ -345,16 +345,14 @@ export default function AnalysisPage() {
   );
 
   /**
-   * 只有「分支末端」节点能继续对话。
-   * - 根节点只作为起点证据查看（新树也一样），要先 Fork 出一个新分支当起点；
-   * - 任何已有后续的历史节点也只能查看，避免在历史中间意外长出新分叉。
+   * 分支末端节点（含根节点）都能直接继续对话：
+   * 选完报告的根节点就是分析起点，不必先 Fork 一个空节点再开始。
+   * 只有「已有后续的历史节点」需要 Fork，避免在历史中间意外长出新分叉。
    */
-  const canChat = Boolean(activeNode) && activeNode!.kind !== 'root' && !hasChildren;
+  const canChat = Boolean(activeNode) && !hasChildren;
   const readOnlyReason = !activeNode
     ? ''
-    : activeNode.kind === 'root'
-      ? '根节点只作为起点证据查看。点 Fork 建一个新分支当起点，即可继续对话'
-      : '这是历史节点，已有后续分析。点 Fork 建一个新分支，即可从它的上下文继续对话';
+    : '这是历史节点，已有后续分析。点 Fork 建一个新分支，即可从它的上下文继续对话';
 
   useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
 
@@ -401,15 +399,25 @@ export default function AnalysisPage() {
     (ctx: ResumeCtx) => {
       const tree = treeStore.trees.find((t) => t.id === ctx.treeId);
       if (!tree) return;
+      const turns: AnalysisTreeNode['turns'] = [
+        { role: 'user', content: ctx.userText, createdAt: Date.now() },
+        { role: 'assistant', content: ctx.text || '（未返回文本）', createdAt: Date.now() },
+      ];
+      // 分析节点 = 一次真正分析了数据的对话：产出了画布（图/表/指标），
+      // 或实际调用过数据工具（读文件、剖析、取采样点等）。
+      // 纯询问、确认、解释类对话（不碰任何工具）只并入当前节点，避免把节点越撑越深。
+      const producedAnalysis = ctx.accCanvas.length > 0 || ctx.calls.length > 0;
+      if (!producedAnalysis) {
+        treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps);
+        setRefreshKey((k) => k + 1);
+        return;
+      }
       const node: AnalysisTreeNode = {
         id: `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         parents: [ctx.tipId],
         kind: 'turn',
         title: ctx.userText.length > 16 ? `${ctx.userText.slice(0, 16)}…` : ctx.userText,
-        turns: [
-          { role: 'user', content: ctx.userText, createdAt: Date.now() },
-          { role: 'assistant', content: ctx.text || '（未返回文本）', createdAt: Date.now() },
-        ],
+        turns,
         canvas: ctx.accCanvas,
         steps: ctx.steps,
         createdAt: Date.now(),
@@ -427,11 +435,9 @@ export default function AnalysisPage() {
       if (!tree || !tipId) return;
       const tipNode = tree.nodes.find((n) => n.id === tipId);
       if (!tipNode) return;
-      // 只有分支末端能继续；根节点/历史节点必须先 Fork
-      if (tipNode.kind === 'root' || tree.nodes.some((n) => n.parents.includes(tipId))) {
-        message.warning(
-          tipNode.kind === 'root' ? '根节点只作证据查看，请先 Fork 一个新分支再提问' : '这是历史节点，请先 Fork 一个新分支再提问',
-        );
+      // 只有分支末端能继续；已有后续的历史节点必须先 Fork（根节点可直接作为起点对话）
+      if (tree.nodes.some((n) => n.parents.includes(tipId))) {
+        message.warning('这是历史节点，请先 Fork 一个新分支再提问');
         return;
       }
 
@@ -1307,8 +1313,8 @@ export default function AnalysisPage() {
                   <ol>
                     <li>点击左侧「新建」，选中一份或多份测试报告</li>
                     <li>报告数据会写进这棵树的根节点工作目录（CSV / JSON）</li>
-                    <li>根节点只作起点证据查看：点 Fork 建一个分支当起点后开始提问</li>
-                    <li>每次分析结果会成为一个子节点；历史节点只能查看，要继续先 Fork；可 Merge 融合多个节点（含其他分析树）</li>
+                    <li>根节点就是分析起点，直接在下方提问即可，不用先点 Fork</li>
+                    <li>每次真正产出分析结果（画图/出表）才新增一个子节点，纯询问并入当前节点不会堆节点；历史节点只能查看，要继续先 Fork；可 Merge 融合多个节点（含其他分析树）</li>
                   </ol>
                   <Button type="primary" icon={<PlusOutlined />} onClick={() => { setRequestedTitle(''); setPickerKeys([]); setPickerOpen(true); }}>
                     选择报告并新建

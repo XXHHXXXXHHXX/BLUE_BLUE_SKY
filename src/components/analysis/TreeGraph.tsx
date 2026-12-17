@@ -72,39 +72,101 @@ interface TreeBlock {
   external: boolean;
 }
 
-/** 单棵树的分层布局（坐标从 0 开始） */
+/**
+ * 单棵树的分层布局（坐标从 0 开始）。
+ *
+ * 纯按创建时间排同层节点会产生大量交叉：先 fork 第二个分支、再 fork 第一个时，
+ * 新节点按创建时间排到右边，两条分支的连线就会来回缠绕。
+ * 这里改用分层重心法（Sugiyama 的 barycenter 排序）：
+ *   1. 同层先按创建时间给出初始顺序；
+ *   2. 自顶向下按父节点横坐标均值重排，再自底向上按子节点横坐标均值重排，迭代几轮；
+ *   3. 每次重排后顺次推开，保证同层不重叠。
+ * 效果：同一分支尽量竖直，兄弟分叉按父节点顺序并排，交叉线基本消除。
+ */
 function layoutOne(
   tree: AnalysisTree,
   external: boolean,
   keyPrefix = '',
 ): { block: TreeBlock; maxCols: number } {
   const depths = computeDepths(tree);
-  const columns = new Map<number, AnalysisTreeNode[]>();
-  for (const n of tree.nodes) {
-    const d = depths.get(n.id) || 0;
-    if (!columns.has(d)) columns.set(d, []);
-    columns.get(d)!.push(n);
+  const byId = new Map(tree.nodes.map((n) => [n.id, n]));
+  const maxDepth = tree.nodes.reduce((m, n) => Math.max(m, depths.get(n.id) || 0), 0);
+
+  const levels: AnalysisTreeNode[][] = Array.from({ length: maxDepth + 1 }, () => []);
+  for (const n of tree.nodes) levels[depths.get(n.id) || 0].push(n);
+  levels.forEach((arr) => arr.sort((a, b) => a.createdAt - b.createdAt));
+
+  const xOf = new Map<string, number>();
+  levels.forEach((arr) => arr.forEach((n, i) => xOf.set(n.id, i * (NODE_W + GAP_X))));
+
+  /** 按目标横坐标排序后顺次排开（保持最小间距，不重叠） */
+  const place = (arr: AnalysisTreeNode[], desired: Map<string, number>) => {
+    arr.sort((a, b) => (desired.get(a.id)! - desired.get(b.id)!));
+    let prev = -Infinity;
+    for (const n of arr) {
+      const x = Math.max(desired.get(n.id)!, prev + (NODE_W + GAP_X));
+      xOf.set(n.id, x);
+      prev = x;
+    }
+  };
+
+  const parentsOf = (n: AnalysisTreeNode) => n.parents.map((p) => byId.get(p)).filter(Boolean) as AnalysisTreeNode[];
+  const kidsOf = (n: AnalysisTreeNode) => tree.nodes.filter((c) => c.parents.includes(n.id));
+
+  for (let iter = 0; iter < 8; iter += 1) {
+    // 自顶向下：节点排到父节点中心下方（同父分支自然并排，不再按创建先后交叉）
+    for (let d = 1; d <= maxDepth; d += 1) {
+      const desired = new Map<string, number>();
+      for (const n of levels[d]) {
+        const ps = parentsOf(n);
+        desired.set(
+          n.id,
+          ps.length ? ps.reduce((s, p) => s + (xOf.get(p.id) || 0), 0) / ps.length : xOf.get(n.id) || 0,
+        );
+      }
+      place(levels[d], desired);
+    }
+    // 自底向上：父节点居中到子节点
+    for (let d = maxDepth - 1; d >= 0; d -= 1) {
+      const desired = new Map<string, number>();
+      for (const n of levels[d]) {
+        const ks = kidsOf(n);
+        desired.set(
+          n.id,
+          ks.length ? ks.reduce((s, k) => s + (xOf.get(k.id) || 0), 0) / ks.length : xOf.get(n.id) || 0,
+        );
+      }
+      place(levels[d], desired);
+    }
   }
-  for (const arr of columns.values()) arr.sort((a, b) => a.createdAt - b.createdAt);
+
+  const allX = Array.from(xOf.values());
+  const minX = allX.length ? Math.min(...allX) : 0;
 
   const nodes: Positioned[] = [];
   let maxCols = 0;
-  for (const [d, arr] of columns) {
+  levels.forEach((arr, d) => {
     maxCols = Math.max(maxCols, arr.length);
-    arr.forEach((node, i) => {
+    for (const node of arr) {
       nodes.push({
         node,
         key: `${keyPrefix}${tree.id}::${node.id}`,
         treeId: tree.id,
         external,
         depth: d,
-        x: i * (NODE_W + GAP_X),
+        x: (xOf.get(node.id) || 0) - minX,
         y: d * (NODE_H + GAP_Y),
       });
-    });
-  }
-  const height = (Math.max(0, ...columns.keys()) + 1) * (NODE_H + GAP_Y);
+    }
+  });
+  const height = (maxDepth + 1) * (NODE_H + GAP_Y);
   return { block: { tree, nodes, height, external }, maxCols };
+}
+
+/** 块的实际像素宽度：重心布局下横向坐标可能超出「列数 × 列宽」，按真实 x 计算 */
+function blockWidth(block: TreeBlock): number {
+  if (block.nodes.length === 0) return 0;
+  return Math.max(...block.nodes.map((n) => n.x)) + NODE_W;
 }
 
 export interface ExternalMergeSource {
@@ -164,10 +226,10 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
     let offsetY = 0;
     let width = 0;
     for (const entry of shownTrees) {
-      const { block, maxCols } = layoutOne(entry.tree, entry.external);
+      const { block } = layoutOne(entry.tree, entry.external);
       const shifted = block.nodes.map((p) => ({ ...p, y: p.y + offsetY }));
       blocks.push({ ...block, nodes: shifted });
-      width = Math.max(width, maxCols * (NODE_W + GAP_X));
+      width = Math.max(width, blockWidth(block));
       offsetY += block.height + BLOCK_GAP;
     }
     return { nodes: blocks.flatMap((b) => b.nodes), width, height: Math.max(0, offsetY - BLOCK_GAP), blocks };
@@ -477,18 +539,15 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
       </Modal>
 
       {activeNode && !mergeMode && (() => {
-        const isRoot = activeNode.kind === 'root';
         const hasChild = tree.nodes.some((n) => n.parents.includes(activeNode.id));
-        const readOnly = isRoot || hasChild;
+        const readOnly = hasChild;
         return (
           <div className="ef-tree-active-hint">
             <Tag color={readOnly ? 'default' : 'blue'}>{activeNode.title}</Tag>
             <Text type="secondary" style={{ fontSize: 11 }}>
               {readOnly
-                ? isRoot
-                  ? '根节点仅作证据查看，需 Fork 新分支才能继续'
-                  : '历史节点仅作查看，需 Fork 新分支才能继续'
-                : '当前会话挂在该节点，新分析会追加为子节点'}
+                ? '历史节点仅作查看，需 Fork 新分支才能继续'
+                : '当前会话挂在该节点，产出分析结果后会追加为子节点'}
             </Text>
           </div>
         );

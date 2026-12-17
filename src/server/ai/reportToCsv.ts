@@ -14,6 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 import { REPORTS_DATA_DIR, type TestReportData } from '../storage/reportStore';
+import { writeFileCoW } from '../storage/workspaceCow';
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -160,7 +161,7 @@ export function ensureSamplesFiles(
     const samples = buildReportSamplesCsv(report);
     if (samples.rows === 0) continue;
     try {
-      fs.writeFileSync(samplesPath, samples.csv, 'utf-8');
+      writeFileCoW(samplesPath, samples.csv, 'utf-8');
       entry.samples = samplesFile;
       entry.samplesRows = samples.rows;
       written++;
@@ -170,7 +171,7 @@ export function ensureSamplesFiles(
   }
   if (written > 0) {
     try {
-      fs.writeFileSync(
+      writeFileCoW(
         indexPath,
         JSON.stringify({ generatedAt: new Date().toISOString(), reports: entries }, null, 2),
         'utf-8',
@@ -209,11 +210,12 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
     const samplesFile = `${base}.samples.csv`;
     const jsonFile = `${base}.json`;
     const csv = buildReportCsv(report);
-    fs.writeFileSync(path.join(dir, csvFile), csv, 'utf-8');
-    fs.writeFileSync(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
+    // CoW 写入：这些文件名可能已被其他分支硬链接共享，直接覆盖会改穿对方
+    writeFileCoW(path.join(dir, csvFile), csv, 'utf-8');
+    writeFileCoW(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
     // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值
     const samples = buildReportSamplesCsv(report);
-    if (samples.rows > 0) fs.writeFileSync(path.join(dir, samplesFile), samples.csv, 'utf-8');
+    if (samples.rows > 0) writeFileCoW(path.join(dir, samplesFile), samples.csv, 'utf-8');
     const header = csv.split('\n')[0] || '';
     out.push({
       reportId: report.id,
@@ -263,6 +265,6 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
     generatedAt: new Date().toISOString(),
     reports: Array.from(merged.values()),
   };
-  fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), 'utf-8');
+  writeFileCoW(indexPath, JSON.stringify(index, null, 2), 'utf-8');
   return out;
 }

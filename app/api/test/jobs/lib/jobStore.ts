@@ -808,12 +808,12 @@ function toTimestamp(value?: string): number | undefined {
 }
 
 /**
- * 任务列表查询：分类 → 归档 → 关键字/IP/日期筛选 → 排序 → 分页。
+ * 筛选匹配（不含分页）：分类 → 归档 → 关键字/IP/日期筛选 → 排序。
  *
- * 归档用于把历史月份任务独立分类，避免任务总量膨胀后列表与搜索变慢；
- * 筛选在归档范围内做全局匹配（不是只筛当前页），再按分页返回。
+ * 列表查询与「全选当前筛选范围 → 批量删除」共用这一处逻辑，
+ * 保证前端看到的 total 与按范围删除命中的集合完全一致。
  */
-export function queryJobs(options: JobQueryOptions = {}): JobQueryResult {
+export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archives: JobArchive[] } {
   const current = currentArchiveKey();
   const categoryJobs = Array.from(jobs.values()).filter(
     (job) => !options.category || jobCategoryOf(job) === options.category,
@@ -869,6 +869,17 @@ export function queryJobs(options: JobQueryOptions = {}): JobQueryResult {
   }
 
   scoped.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return { jobs: scoped, archives };
+}
+
+/**
+ * 任务列表查询：筛选（与 filterJobs 同一套条件）→ 分页。
+ *
+ * 归档用于把历史月份任务独立分类，避免任务总量膨胀后列表与搜索变慢；
+ * 筛选在归档范围内做全局匹配（不是只筛当前页），再按分页返回。
+ */
+export function queryJobs(options: JobQueryOptions = {}): JobQueryResult {
+  const { jobs: scoped, archives } = filterJobs(options);
 
   const total = scoped.length;
   const offset = Number.isFinite(options.offset) && (options.offset as number) > 0
@@ -882,6 +893,20 @@ export function queryJobs(options: JobQueryOptions = {}): JobQueryResult {
     : scoped.slice(offset);
 
   return { jobs: pageJobs, total, offset, limit: limit ?? total, archives };
+}
+
+/**
+ * 按筛选范围批量删除（「一键删除整月任务」）。
+ *
+ * 「全选范围」是粗粒度操作，必须跳过运行中的任务（running/pending/queued），
+ * 否则会误删正在跑的任务；被跳过的数量通过 skipped 返回，前端提示用户。
+ */
+export function deleteJobsByQuery(options: JobQueryOptions = {}): { deleted: string[]; skipped: number } {
+  const active = new Set(['running', 'pending', 'queued']);
+  const scopedJobs = filterJobs(options).jobs;
+  const ids = scopedJobs.filter((job) => !active.has(job.status)).map((job) => job.id);
+  const result = batchDeleteJobs(ids);
+  return { deleted: result.deleted, skipped: scopedJobs.length - ids.length };
 }
 
 export function getJob(id: string): Job | undefined {

@@ -16,6 +16,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { AnalysisTree, AnalysisTreeNode, AnalysisFolder } from '../../types/analysisTree';
+import { cloneFile, replaceWorkspaceDir } from './workspaceCow';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const TREES_FILE = path.join(DATA_DIR, 'analysis-trees.json');
@@ -113,21 +114,19 @@ export function nodeWorkspaceDir(treeId: string, nodeId: string): string {
   return dir;
 }
 
-/** 把目录复制到目标（覆盖）；跨平台用 fs.cpSync */
+/** 把目录复制到目标（覆盖）；跨平台用 fs.cpSync
+ *
+ * 已改用写时拷贝（硬链接），见 workspaceCow。
+ * @deprecated 新代码请用 replaceWorkspaceDir / cloneWorkspaceDir
+ */
 export function copyWorkspace(fromDir: string, toDir: string) {
-  if (!fs.existsSync(fromDir)) {
-    fs.mkdirSync(toDir, { recursive: true });
-    return;
-  }
-  if (fs.existsSync(toDir)) fs.rmSync(toDir, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(toDir), { recursive: true });
-  fs.cpSync(fromDir, toDir, { recursive: true });
+  replaceWorkspaceDir(fromDir, toDir);
 }
 
-/** 为子节点预置工作目录：复制父节点已有文件，不覆盖已有
+/** 为子节点预置工作目录：克隆父节点已有文件（硬链接，不占额外空间）
  *
- * 必须真实复制而不是硬链接：否则子节点编辑文件会连带改掉父节点的同名文件，
- * 破坏分支隔离。报告数据文件都很小，复制成本可忽略。
+ * 写入时由 CoW 模块先断链，因此共享 inode 不会让子节点编辑连带改掉父节点。
+ * 大文件也可安全派生：硬链接只有一份数据，断链发生在真正写入时。
  */
 export function seedWorkspace(fromDir: string, toDir: string) {
   fs.mkdirSync(toDir, { recursive: true });
@@ -138,8 +137,7 @@ export function seedWorkspace(fromDir: string, toDir: string) {
     if (d.isDirectory()) seedWorkspace(src, dst);
     else if (!fs.existsSync(dst)) {
       try {
-        // 超大文件（用户上传的原始数据）不随每次派生复制，避免目录体积指数增长
-        if (fs.statSync(src).size <= 8 * 1024 * 1024) fs.copyFileSync(src, dst);
+        cloneFile(src, dst);
       } catch {
         /* 忽略单个文件失败 */
       }

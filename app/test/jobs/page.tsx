@@ -23,6 +23,7 @@ import {
   Tabs,
   Select,
   DatePicker,
+  Checkbox,
 } from 'antd';
 import {
   EyeOutlined,
@@ -35,7 +36,7 @@ import {
   FileTextOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { useTestJobStore, type Job } from '../../../src/stores/testJobStore';
+import { useTestJobStore, type Job, type FetchJobsOptions } from '../../../src/stores/testJobStore';
 import { useTestReportStore, type TestReport } from '../../../src/stores/testReportStore';
 import useMaximizableModal from '../../../src/hooks/useMaximizableModal';
 import { collectScoreNames } from '../../../src/utils/scoreParsing';
@@ -93,7 +94,7 @@ function deserializeFilters(f?: SavedListState['filters'] | null): JobFilters {
 
 export default function JobListPage() {
   const router = useRouter();
-  const { jobs, totalJobs, archives, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByStatus } = useTestJobStore();
+  const { jobs, totalJobs, archives, isLoading, fetchJobs, abortJob, resumeJob, deleteJob, batchDeleteJobs, deleteJobsByFilter, deleteJobsByStatus } = useTestJobStore();
 
   // 任务分类：用例测试 / 自动寻优（贝叶斯寻优 + 因子挖掘）分开列表展示。
   // 默认用例测试；挂载后按 URL 的 ?category= 切到对应分类（避免 useSearchParams 需 Suspense 包裹）。
@@ -111,6 +112,9 @@ export default function JobListPage() {
   const { addReport, buildFolderTreeOptions, getSelectedFolderId, fetchFolders } = useTestReportStore();
   const [refreshing, setRefreshing] = useState(false);
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  /** 是否处于「全选当前筛选范围」：true 时不保存具体 ID，删除时按同一套筛选条件交给服务端解析，
+   *  避免把整月上百个 ID 逐个拼进 URL / 塞进前端内存。 */
+  const [selectAllScope, setSelectAllScope] = useState(false);
   const [saveModalJob, setSaveModalJob] = useState<Job | null>(null);
   const [saveLoading, setSaveLoading] = useState(false);
   const [saveForm] = Form.useForm();
@@ -166,6 +170,44 @@ export default function JobListPage() {
     [fetchJobs],
   );
 
+  /** 当前筛选范围（不含分页），「全选当前范围」与按范围删除共用 */
+  const scopeOptions = useCallback(
+    (): Omit<FetchJobsOptions, 'limit' | 'offset'> => ({
+      category,
+      archive,
+      keyword: filters.keyword.trim() || undefined,
+      host: filters.host.trim() || undefined,
+      startDate: filters.dateRange ? filters.dateRange[0].startOf('day').toISOString() : undefined,
+      endDate: filters.dateRange ? filters.dateRange[1].endOf('day').toISOString() : undefined,
+    }),
+    [category, archive, filters],
+  );
+
+  /** 表头复选框：勾选=已全选当前筛选范围；半选=仅勾选了部分行（含某页全选） */
+  const headerChecked = selectAllScope;
+  const headerIndeterminate = !selectAllScope && selectedRowKeys.length > 0;
+
+  /** 表头复选框点击：进入/退出「全选当前筛选范围」 */
+  const handleToggleSelectAll = () => {
+    if (headerChecked) {
+      setSelectAllScope(false);
+      setSelectedRowKeys([]);
+      return;
+    }
+    setSelectAllScope(true);
+    // 把当前页可见行标为选中，让勾选态一目了然
+    setSelectedRowKeys(jobs.map((j) => j.id));
+  };
+
+  // 「全选范围」状态下翻页/轮询刷新时，把当前页的行标为选中，避免视觉上像没选中
+  useEffect(() => {
+    if (!selectAllScope) return;
+    setSelectedRowKeys((prev) => {
+      const next = jobs.map((j) => j.id);
+      return next.length === prev.length && next.every((id, i) => id === prev[i]) ? prev : next;
+    });
+  }, [selectAllScope, jobs]);
+
   useEffect(() => {
     if (!stateRestored) return;
     loadPage(page, category, archive, filters);
@@ -198,7 +240,7 @@ export default function JobListPage() {
     const cat = next as JobCategory;
     setCategory(cat);
     setPage(1);
-    setSelectedRowKeys([]);
+    clearSelection();
     // 切换分类后归档清单会变化，回到「当月」
     setArchive('current');
     if (typeof window !== 'undefined') {
@@ -212,7 +254,7 @@ export default function JobListPage() {
   const handleApplyFilters = () => {
     setFilters(filterDraft);
     setPage(1);
-    setSelectedRowKeys([]);
+    clearSelection();
   };
 
   // 重置筛选
@@ -220,7 +262,7 @@ export default function JobListPage() {
     setFilterDraft(EMPTY_FILTERS);
     setFilters(EMPTY_FILTERS);
     setPage(1);
-    setSelectedRowKeys([]);
+    clearSelection();
   };
 
   // 总数变化导致当前页越界时回到最后一页（totalJobs 为 0 说明数据尚未加载，避免把恢复的页码重置为 1）
@@ -255,13 +297,39 @@ export default function JobListPage() {
     message.success('已删除任务');
   };
 
+  /** 清空选择（含「全选当前范围」标志），切换分类/归档/筛选时调用 */
+  const clearSelection = () => {
+    setSelectedRowKeys([]);
+    setSelectAllScope(false);
+  };
+
+  /** 要删除的任务数：全选范围时取服务端总数，否则取已选行数 */
+  const deleteCount = selectAllScope ? totalJobs : selectedRowKeys.length;
+
   const handleBatchDelete = async () => {
+    if (selectAllScope) {
+      // 服务端按同一套筛选条件解析目标集合，并跳过运行中的任务
+      try {
+        const result = await deleteJobsByFilter(scopeOptions());
+        clearSelection();
+        if (result.deleted.length > 0) {
+          message.success(
+            `已删除 ${result.deleted.length} 个任务${result.skipped > 0 ? `，跳过 ${result.skipped} 个运行中任务` : ''}`,
+          );
+        } else {
+          message.info('当前筛选范围内没有可删除的任务');
+        }
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '删除失败');
+      }
+      return;
+    }
     if (selectedRowKeys.length === 0) {
       message.warning('请先选择要删除的任务');
       return;
     }
     const result = await batchDeleteJobs(selectedRowKeys as string[]);
-    setSelectedRowKeys([]);
+    clearSelection();
     if (result.deleted.length > 0) {
       message.success(`已删除 ${result.deleted.length} 个任务`);
     }
@@ -607,15 +675,21 @@ export default function JobListPage() {
         }
         extra={
           <Space>
-            {selectedRowKeys.length > 0 && (
+            {deleteCount > 0 && (
               <Popconfirm
-                title={`确定删除选中的 ${selectedRowKeys.length} 个任务吗？相关数据（如采样点）也将被清理`}
+                title={
+                  selectAllScope
+                    ? `确定删除当前筛选范围的全部 ${deleteCount} 个任务吗？相关数据（如采样点）也将被清理`
+                    : `确定删除选中的 ${deleteCount} 个任务吗？相关数据（如采样点）也将被清理`
+                }
                 onConfirm={handleBatchDelete}
                 okText="确定"
                 cancelText="取消"
               >
                 <Button danger size="small" icon={<DeleteOutlined />}>
-                  删除选中 ({selectedRowKeys.length})
+                  {selectAllScope
+                    ? `删除当前筛选全部 (${deleteCount})`
+                    : `删除选中 (${deleteCount})`}
                 </Button>
               </Popconfirm>
             )}
@@ -654,7 +728,7 @@ export default function JobListPage() {
             <Text type="secondary">归档</Text>
             <Select
               value={archive}
-              onChange={(v) => { setArchive(v); setPage(1); setSelectedRowKeys([]); }}
+              onChange={(v) => { setArchive(v); setPage(1); clearSelection(); }}
               style={{ width: 200 }}
               options={[
                 { value: 'current', label: '当月（不归档）' },
@@ -704,7 +778,20 @@ export default function JobListPage() {
               rowKey="id"
               rowSelection={{
                 selectedRowKeys,
-                onChange: (keys) => setSelectedRowKeys(keys),
+                // 手动勾选任意行时退出「全选范围」语义，回到按行选择
+                onChange: (keys) => {
+                  setSelectAllScope(false);
+                  setSelectedRowKeys(keys);
+                },
+                // 表头复选框：选中当前筛选范围（如整月归档）的全部任务，而不是仅当前页
+                columnTitle: (
+                  <Checkbox
+                    checked={headerChecked}
+                    indeterminate={headerIndeterminate}
+                    disabled={totalJobs === 0}
+                    onChange={handleToggleSelectAll}
+                  />
+                ),
               }}
               pagination={{
                 current: page,

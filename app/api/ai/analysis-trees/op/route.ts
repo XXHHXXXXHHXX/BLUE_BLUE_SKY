@@ -16,6 +16,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { loadTrees, upsertTree, nodeWorkspaceDir, nodeWorkspacePath, copyWorkspace } from '../../../../../src/server/storage/analysisTreeStore';
+import { cloneFile, writeFileCoW } from '../../../../../src/server/storage/workspaceCow';
 import { makeTurnNode, collectAncestors } from '../../../../../src/server/ai/analysisTreeLogic';
 import { writeReportsToDir } from '../../../../../src/server/ai/reportToCsv';
 import { getReportById } from '../../../../../src/server/storage/reportStore';
@@ -35,7 +36,8 @@ function mergeIndexInto(srcIndex: string, dstIndex: string) {
   const merged = new Map<string, Entry>();
   for (const e of read(dstIndex)) if (e.csv) merged.set(String(e.csv), e);
   for (const e of read(srcIndex)) if (e.csv && !merged.has(String(e.csv))) merged.set(String(e.csv), e);
-  fs.writeFileSync(
+  // dstIndex 可能是其他分支文件的硬链接，必须断链后再写
+  writeFileCoW(
     dstIndex,
     JSON.stringify({ generatedAt: new Date().toISOString(), reports: Array.from(merged.values()) }, null, 2),
     'utf-8',
@@ -57,7 +59,7 @@ function overlayCopy(from: string, to: string) {
       // 同名文件加前缀避免互相覆盖
       let target = dst;
       if (fs.existsSync(target)) target = `${dst}.merged-${Math.random().toString(36).slice(2, 6)}`;
-      fs.copyFileSync(src, target);
+      cloneFile(src, target);
     }
   }
 }
