@@ -170,6 +170,17 @@ export default function AnalysisPage() {
   /** AI 请求建树时建议的标题 */
   const [requestedTitle, setRequestedTitle] = useState('');
 
+  /** 拖选文字后松手也会触发一次 click：若点在消息正文里且已有选区，
+   *  这次 click 不能当作「切换节点」，否则节点重渲染会把刚选中的文本清掉
+   *  （表现为鼠标一松选区就消失、无法 Ctrl+C）。点标题栏仍可正常切换。 */
+  const clickedInsideSelectedText = (target: EventTarget | null) => {
+    if (typeof window === 'undefined') return false;
+    const el = target as HTMLElement | null;
+    if (!el?.closest?.('.ef-msg-body')) return false;
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim());
+  };
+
   const [input, setInput] = useState('');
   /**
    * 运行态放在全局 store，**按分支（树+提问节点）隔离**：
@@ -1343,7 +1354,12 @@ export default function AnalysisPage() {
                     key={node.id}
                     ref={(el) => { if (el) nodeRefs.current.set(node.id, el); else nodeRefs.current.delete(node.id); }}
                     className={`ef-history-node${focusTurn === stepsBack ? ' is-focused' : ''}`}
-                    onClick={() => treeStore.setActiveNode(node.id)}
+                    onClick={(e) => {
+                      // 拖选正文后松手会触发 click：此时不能切换节点，
+                      // 否则重渲染会把选区清掉，用户无法 Ctrl+C
+                      if (clickedInsideSelectedText(e.target)) return;
+                      treeStore.setActiveNode(node.id);
+                    }}
                   >
                     <div className="ef-history-node-head">
                       <Tag
