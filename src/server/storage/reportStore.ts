@@ -129,6 +129,21 @@ export function loadReports(): TestReportData[] {
   return getReportStore().getAll();
 }
 
+/** 摘要列表（只查索引，不读记录正文）
+ *
+ * AI 的 listReports 与前端列表都只需要名称/主机/分数统计；
+ * 全量读取正文会一次加载约 92MB（710 份），这里直接返回索引里持久化的摘要。
+ * 老索引缺摘要时回退为读取正文生成，保证兼容。
+ */
+export function loadReportSummaries(): Array<ReturnType<typeof summarizeReportForList>> {
+  const store = getReportStore();
+  const indexed = store.queryIndex({});
+  if (indexed.entries.every((e) => e.summary)) {
+    return indexed.entries.map((e) => e.summary) as Array<ReturnType<typeof summarizeReportForList>>;
+  }
+  return store.getAll().map(summarizeReportForList);
+}
+
 /**
  * 保存全部报告（全量语义）。
  * 仅在导入、合并等整体替换场景使用；常规增删改请用 putReport/removeReport。

@@ -11,6 +11,8 @@ import {
   type ReportFolderData,
 } from '../storage/reportStore';
 
+export { loadReportSummaries } from '../storage/reportStore';
+
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'utils', 'analysis_engine.py');
 
 /** 解析可用的 Python 解释器
@@ -83,7 +85,30 @@ export function buildFolderTree(
     }));
 }
 
-export function summarizeReport(report: TestReportData) {
+export function summarizeReport(report: TestReportData & {
+  resultSummary?: { count: number; scoreNames: string[]; bestScores: Record<string, number>; bestScore?: number };
+}) {
+  // 索引摘要模式：results 为空但带 resultSummary，直接用统计值，避免读取正文
+  if (report.resultSummary && (report.results?.length ?? 0) === 0) {
+    const s = report.resultSummary;
+    return {
+      id: report.id,
+      name: report.name,
+      description: report.description,
+      host: report.config?.host,
+      folderId: report.folderId || 'uncategorized',
+      createdAt: report.createdAt,
+      resultCount: s.count,
+      iterationParams: report.config?.iterationParams?.map((p) => p.name) || [],
+      monitorCommands: [],
+      scoreRange: s.count
+        ? { min: s.bestScore ?? 0, max: s.bestScore ?? 0, avg: s.bestScore ?? 0 }
+        : null,
+      namedScoreRanges: Object.keys(s.bestScores).length
+        ? Object.fromEntries(Object.entries(s.bestScores).map(([n, v]) => [n, { min: v, max: v, avg: v }]))
+        : undefined,
+    };
+  }
   const scores = report.results?.map((r) => r.score) || [];
   const namedScores: Record<string, { min: number; max: number; avg: number }> = {};
   const scoreNames: string[] = [];

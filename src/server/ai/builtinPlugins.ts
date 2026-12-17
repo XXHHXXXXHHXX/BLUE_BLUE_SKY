@@ -18,6 +18,7 @@ import {
   getReportDataPoints,
   getReportDetail,
   loadFolders,
+  loadReportSummaries,
   loadReports,
   runSmartAnalysis,
   summarizeReport,
@@ -45,7 +46,8 @@ const reportQueryPlugin: AiPlugin = {
       inputSchema: z.object({}),
       execute: async () => {
         try {
-          return loadReports().map(summarizeReport);
+          // 摘要已随索引落盘：只查索引，避免为 710 份报告读取约 92MB 正文
+          return loadReportSummaries().map((s) => summarizeReport(s as Parameters<typeof summarizeReport>[0]));
         } catch (err) {
           return { error: err instanceof Error ? err.message : 'listReports 失败' };
         }
