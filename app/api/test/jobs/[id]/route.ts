@@ -36,7 +36,23 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   const logsTotal = job.logs.length;
   const lastLogSeq = job.logs.length > 0 ? job.logs[job.logs.length - 1].seq : undefined;
 
-  return NextResponse.json({ success: true, job: view, logsTotal, lastLogSeq });
+  try {
+    return NextResponse.json({ success: true, job: view, logsTotal, lastLogSeq });
+  } catch (err) {
+    // 兜底：极端情况下（历史内存仍残留超大采样点）单次 JSON 序列化会超 V8 字符串上限，
+    // 此时退化为不含采样点的视图，保证任务详情/保存报告仍可完成
+    if (err instanceof RangeError) {
+      console.warn('[Jobs API] Job view too large to serialize, falling back without dataPoints:', id);
+      const fallback = toJobView(job, {
+        includeLogs,
+        includeDataPoints: false,
+        logsAfterSeq,
+        logsLimit,
+      });
+      return NextResponse.json({ success: true, job: fallback, logsTotal, lastLogSeq });
+    }
+    throw err;
+  }
 }
 
 /** PATCH /api/test/jobs/[id] - 更新任务的自定义平均值计算范围 */
