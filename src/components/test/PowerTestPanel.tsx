@@ -410,25 +410,8 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           setCurrentIteration(tab.id, runningJob.progress.currentIteration);
           // 先清空本地结果再按服务端结果重建，避免恢复任务清除数据后本地仍残留旧结果造成重复
           clearTestResults(tab.id);
-          // 恢复已有结果
-          for (const r of fullJob.results) {
-            addTestResult(tab.id, {
-              iteration: r.iteration,
-              power: r.power,
-              score: r.score,
-              scores: r.scores,
-              status: r.status,
-              message: r.message,
-              timestamp: r.timestamp,
-              iterationValues: r.iterationValues,
-              iterationLabel: r.iterationLabel,
-              monitorResults: r.monitorResults,
-              logArchivePath: r.logArchivePath,
-              stageId: r.stageId,
-              stageName: r.stageName,
-            });
-          }
-          processedResultCountRef.current = fullJob.results.length;
+          processedResultCountRef.current = 0;
+          applyJobResults(fullJob);
           lastResultFetchIterationRef.current = runningJob.progress.currentIteration;
           lastResultFetchStageRef.current = runningJob.config.currentStageIndex;
           terminalResultsLoadedRef.current = false;
