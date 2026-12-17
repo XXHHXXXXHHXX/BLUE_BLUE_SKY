@@ -93,7 +93,6 @@ src/
 │   ├── topologyStore.ts            # 拓扑状态（节点/连线的增删改查、复制粘贴）
 │   └── monitorStore.ts            # 监控状态（轮询控制、数据刷新）
 ├── services/
-│   ├── bmcApi.ts                   # BMC API 接口封装（支持 Mock 和直连）
 │   └── mockData.ts                 # Mock 数据生成（带随机波动）
 ├── hooks/
 │   └── useBMCData.ts               # BMC 数据获取 Hook（纯前端直连）
@@ -158,7 +157,7 @@ UI 组件  →  Zustand Store  →  浏览器 fetch  →  BMC Redfish API
 **Q: 如何接入真实数据？**
 有两种方式：
 1. **BMC 直连（推荐）**：在拓扑设计界面的工具栏中点击「BMC 配置」，配置 BMC IP、账号、密码即可
-2. **后端代理**：如需自定义后端接口，可修改 `src/services/bmcApi.ts` 实现自己的 API 调用逻辑
+2. **服务端代理**：监控数据统一由 `/api/data/poll` 采集（`src/server/bmc/sensorSource.ts`）
 
 **Q: BMC 连接测试失败？**
 - 确认 BMC IP、用户名、密码正确
@@ -228,12 +227,12 @@ const modules = [
 
 **数据流架构：**
 ```
-BMC API → bmcApi.ts → topologyStore.ts → React 组件
+BMC API → /api/bmc/sensors → /api/data/poll → monitorStore → React 组件
 ```
 
 **修改数据解析逻辑：**
 ```typescript
-// src/services/bmcApi.ts
+// src/server/bmc/sensorSource.ts
 export async function fetchCustomData(nodeId: string, apiPath: string) {
   const config = getBMCConfig();
   const response = await fetch(`${config.baseUrl}${apiPath}`, {
@@ -429,7 +428,7 @@ app.post('/api/topology', async (req, res) => {
 |------|----------|
 | 节点组件模板 | `src/components/topology/nodes/VRNode.tsx` |
 | 数据类型定义 | `src/types/topology.ts` |
-| BMC API 封装 | `src/services/bmcApi.ts` |
+| BMC 采集与解析 | `src/server/bmc/sensorSource.ts` |
 | 状态管理 | `src/stores/topologyStore.ts` |
 | 全局样式 | `src/styles/global.css` |
 | 颜色/格式工具 | `src/utils/formatters.ts` |
