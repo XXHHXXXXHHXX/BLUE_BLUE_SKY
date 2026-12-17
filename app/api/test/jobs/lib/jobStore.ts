@@ -607,9 +607,17 @@ function getJobsForSave(): Job[] {
 
 /** 待写入单条记录文件的任务 ID（只写脏任务，避免每次全量重写） */
 const dirtyJobIds = new Set<string>();
-/** 快照重建防抖计时器（快照仍写 test-jobs.json，供旧版本读取） */
+/** 快照重建防抖计时器（快照仍写 test-jobs.json，供旧版本读取）
+ *
+ * 历史任务多时快照可达数百 MB，重建一次要秒级。真实数据早已按单条记录落盘，
+ * 快照只是给旧版本兜底，因此：
+ * - 间隔拉长到 5 分钟，且同时间只允许一个重建任务；
+ * - 逐条序列化并定期让出事件循环，避免一次性 JSON.stringify 卡住所有请求；
+ * - 用紧凑 JSON（不缩进），体积与写盘时间都更小。
+ */
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
-const SNAPSHOT_DEBOUNCE_MS = 10000;
+let snapshotRunning = false;
+const SNAPSHOT_DEBOUNCE_MS = 5 * 60 * 1000;
 
 /** 单条任务记录的落盘路径（与记录存储引擎的目录约定一致） */
 function jobRecordPath(id: string): string {
@@ -637,25 +645,50 @@ function removeJobRecord(id: string): void {
   }
 }
 
-/** 重建聚合快照（test-jobs.json），兼容旧版本读取 */
-function writeJobsSnapshot(): void {
+/** 重建聚合快照（test-jobs.json），兼容旧版本读取
+ *
+ * 流式序列化：逐条任务 stringify 并直接写入临时文件，每条之间让出事件循环。
+ * 相比一次性 JSON.stringify(几亿字符)，最长同步停顿从 ~1.4s 降到单条任务量级，
+ * 列表轮询等请求不会被快照重建卡住。
+ */
+async function writeJobsSnapshot(): Promise<void> {
   snapshotTimer = null;
+  if (snapshotRunning) return;
+  snapshotRunning = true;
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     const tempFile = `${JOBS_FILE}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(getJobsForSave(), null, 2));
-    fs.renameSync(tempFile, JOBS_FILE);
+    const stream = fs.createWriteStream(tempFile);
+    const write = (chunk: string) =>
+      new Promise<void>((resolve, reject) => {
+        stream.write(chunk, (err) => (err ? reject(err) : resolve()));
+      });
+    try {
+      await write('[');
+      let i = 0;
+      for (const job of jobs.values()) {
+        const [persisted] = getJobsForSaveOf([job]);
+        if (i > 0) await write(',');
+        await write(JSON.stringify(persisted));
+        i += 1;
+        await yieldToEventLoop();
+      }
+      await write(']');
+    } finally {
+      await new Promise<void>((resolve) => stream.end(resolve));
+    }
+    await fs.promises.rename(tempFile, JOBS_FILE);
     console.log('[JobStore] Saved snapshot:', jobs.size, 'jobs to', JOBS_FILE);
   } catch (err) {
     console.error('[JobStore] Failed to save jobs snapshot:', err);
+  } finally {
+    snapshotRunning = false;
   }
 }
 
 function scheduleSnapshot(): void {
   if (snapshotTimer) return;
-  snapshotTimer = setTimeout(writeJobsSnapshot, SNAPSHOT_DEBOUNCE_MS);
+  snapshotTimer = setTimeout(() => { void writeJobsSnapshot(); }, SNAPSHOT_DEBOUNCE_MS);
   if (typeof snapshotTimer.unref === 'function') snapshotTimer.unref();
 }
 
@@ -723,7 +756,8 @@ export function forceSaveJobs(): void {
       clearTimeout(snapshotTimer);
       snapshotTimer = null;
     }
-    writeJobsSnapshot();
+    // 快照改为异步后台重建：单条记录已同步写完，快照只是兼容层，不能阻塞调用方
+    void writeJobsSnapshot();
     console.log('[JobStore] Force saved jobs:', jobs.size);
   } catch (err) {
     console.error('[JobStore] Force save failed:', err);
