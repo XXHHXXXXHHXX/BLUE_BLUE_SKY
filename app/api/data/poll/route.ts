@@ -105,8 +105,11 @@ function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData
       return node;
     }
     
-    // 深拷贝节点
-    const newNode = JSON.parse(JSON.stringify(node));
+    // 浅拷贝节点与 data：下面只整体替换 cpuData/memoryData 等子对象，不原地改，
+    // 因此无需 JSON 深拷贝整棵树（监控页每 2 秒轮询一次，32 个节点含
+    // apiConfig/位置等多层对象，深拷贝纯属浪费）。
+    const nextData = { ...(node.data as Record<string, unknown>) };
+    const newNode = { ...node, data: nextData } as TopologyNode;
     
     // 根据字段映射从 BMC 数据获取值
     // 注意：监控页每 2 秒轮询一次，这里逐字段打印日志会在控制台刷屏
@@ -132,38 +135,39 @@ function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData
       }
     }
     
-    // 根据节点类型，将映射的数据应用到对应的数据结构
+    // 根据节点类型，将映射的数据应用到对应的数据结构（整体替换子对象）
+    const d = nextData as Record<string, unknown>;
     switch (nodeType) {
       case 'cpu':
-        newNode.data.cpuData = buildCPUData(newNode.data.cpuData, mappedData);
+        d.cpuData = buildCPUData(d.cpuData as CPUData | undefined, mappedData);
         break;
       case 'memory':
-        newNode.data.memoryData = buildMemoryData(newNode.data.memoryData, mappedData);
+        d.memoryData = buildMemoryData(d.memoryData as MemoryData | undefined, mappedData);
         break;
       case 'disk':
-        newNode.data.diskData = buildDiskData(newNode.data.diskData, mappedData);
+        d.diskData = buildDiskData(d.diskData as DiskData | undefined, mappedData);
         break;
       case 'fan':
-        newNode.data.fanData = buildFanData(newNode.data.fanData, mappedData);
+        d.fanData = buildFanData(d.fanData as FanData | undefined, mappedData);
         break;
       case 'io':
-        newNode.data.ioData = buildIOData(newNode.data.ioData, mappedData);
+        d.ioData = buildIOData(d.ioData as IOData | undefined, mappedData);
         break;
       case 'card':
-        newNode.data.cardData = buildCardData(newNode.data.cardData, mappedData);
+        d.cardData = buildCardData(d.cardData as CardData | undefined, mappedData);
         break;
       case 'sensor':
-        newNode.data.sensorData = buildSensorData(newNode.data.sensorData, mappedData);
+        d.sensorData = buildSensorData(d.sensorData as SensorNodeData | undefined, mappedData);
         break;
       case 'mgmtBoard':
-        newNode.data.mgmtData = buildMgmtBoardData(newNode.data.mgmtData, mappedData);
+        d.mgmtData = buildMgmtBoardData(d.mgmtData as MgmtBoardData | undefined, mappedData);
         break;
       case 'ac':
       case 'psu':
       case 'vr':
       case 'psip':
       case 'busbar':
-        newNode.data.sourceData = buildSourceData(newNode.data.sourceData, mappedData);
+        d.sourceData = buildSourceData(d.sourceData as SourceData | undefined, mappedData);
         break;
       case 'custom':
         // 自定义模块的所有字段直接写入 displayMetrics
@@ -171,14 +175,16 @@ function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData
     }
 
     // 将自定义字段（不在 FIXED_FIELD_DEFS 中、且非电源域字段）的值写入 displayMetrics
-    const fixedKeys = new Set((FIXED_FIELD_DEFS[nodeType || ''] || []).map((d) => d.fieldKey));
-    const domainKeys = new Set(CPU_POWER_DOMAIN_FIELD_DEFS.map((d) => d.fieldKey));
+    const fixedKeys = new Set((FIXED_FIELD_DEFS[nodeType || ''] || []).map((f) => f.fieldKey));
+    const domainKeys = new Set(CPU_POWER_DOMAIN_FIELD_DEFS.map((f) => f.fieldKey));
     const customMappings = (fieldMappings || []).filter((m) => !fixedKeys.has(m.fieldKey) && !domainKeys.has(m.fieldKey));
     if (customMappings.length > 0) {
-      newNode.data.displayMetrics = newNode.data.displayMetrics || {};
+      // displayMetrics 原地写入前先复制，避免污染共享的原节点
+      const displayMetrics = { ...((d.displayMetrics as Record<string, unknown>) || {}) };
       for (const m of customMappings) {
-        newNode.data.displayMetrics[m.fieldKey] = mappedData[m.fieldKey] ?? null;
+        displayMetrics[m.fieldKey] = mappedData[m.fieldKey] ?? null;
       }
+      d.displayMetrics = displayMetrics;
     }
 
     return newNode;
