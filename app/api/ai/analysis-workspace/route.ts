@@ -20,6 +20,15 @@ import { profileCsv } from '../../../../src/server/ai/dataProfile';
 
 const MAX_READ = 512 * 1024;
 
+/** 取文件状态；不存在/无权限返回 null（替代 existsSync + statSync 两次系统调用） */
+function statOf(abs: string): fs.Stats | null {
+  try {
+    return fs.statSync(abs);
+  } catch {
+    return null;
+  }
+}
+
 function safeJoin(root: string, rel: string): string | null {
   const clean = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const resolved = path.resolve(root, clean || '.');
@@ -43,10 +52,11 @@ export async function GET(request: NextRequest) {
     if (profileRel) {
       const abs = safeJoin(root, profileRel);
       if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
-      if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+      const profileStat = statOf(abs);
+      if (!profileStat || profileStat.isDirectory()) {
         return NextResponse.json({ success: false, message: '文件不存在' }, { status: 404 });
       }
-      if (fs.statSync(abs).size > 8 * 1024 * 1024) {
+      if (profileStat.size > 8 * 1024 * 1024) {
         return NextResponse.json({ success: false, message: '文件过大（>8MB）' }, { status: 400 });
       }
       return NextResponse.json({ success: true, profile: profileCsv(profileRel, fs.readFileSync(abs, 'utf-8')) });
@@ -56,7 +66,9 @@ export async function GET(request: NextRequest) {
     if (fileRel) {
       const abs = safeJoin(root, fileRel);
       if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
-      if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) {
+      // stat 只取一次：原实现对同一路径做了 3~4 次 existsSync + statSync
+      const fileStat = statOf(abs);
+      if (!fileStat || fileStat.isDirectory()) {
         return NextResponse.json({ success: false, message: '文件不存在' }, { status: 404 });
       }
       // 原样下载（含二进制），只允许下载不预览
@@ -69,7 +81,7 @@ export async function GET(request: NextRequest) {
           },
         });
       }
-      if (fs.statSync(abs).size > MAX_READ) {
+      if (fileStat.size > MAX_READ) {
         return NextResponse.json({ success: false, message: '文件过大' }, { status: 400 });
       }
       const content = fs.readFileSync(abs, 'utf-8');
