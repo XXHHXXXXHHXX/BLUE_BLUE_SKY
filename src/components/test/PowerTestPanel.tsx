@@ -619,7 +619,11 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
     };
 
     pollJobStatusRef.current = poll;
-    const interval = setInterval(poll, 1000);
+    const interval = setInterval(() => {
+      // 后台标签页不轮询（浏览器本身也会节流）；切回前台时由 visibilitychange 立即补一次
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void poll();
+    }, 1000);
     return () => {
       clearInterval(interval);
       if (pollJobStatusRef.current === poll) {
