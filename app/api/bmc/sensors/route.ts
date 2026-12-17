@@ -63,12 +63,10 @@ function parseSensorOutput(output: string): SensorData[] {
       const sensorName = parts[1] || '';
       const rawValue = parts[2];
       const parsedValue = parseValue(rawValue);
-      
-      // 调试特定 sensor
-      if (sensorName.includes('CPU0 PWR') || sensorName.includes('DIMM')) {
-        console.log(`[BMC Parse] ${sensorName}: raw='${rawValue}' -> parsed=${parsedValue}`);
-      }
-      
+
+      // 这里不逐条打印：监控页每 2 秒回环调用本接口，CPU/DIMM 有几十条，
+      // 调试日志会把控制台刷屏并拖慢请求。
+
       sensors.push({
         sensorId: parts[0] || '',
         sensorName: sensorName,
