@@ -102,7 +102,9 @@ function loadJsonFile<T>(filePath: string, defaultValue: T): T {
 function saveJsonFile(filePath: string, data: unknown): void {
   ensureDataDir();
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+    // 紧凑 JSON：这些都是机器读写的状态文件（拓扑每次监控轮询都会写一次、
+    // 版本历史含完整拓扑），缩进两格会让体积与序列化耗时翻倍，且无人阅读缩进。
+    fs.writeFileSync(filePath, JSON.stringify(data));
   } catch {
     console.error(`Failed to save ${filePath}`);
   }
