@@ -297,8 +297,9 @@ export default function JobListPage() {
       // 列表页使用摘要模式（不含每轮结果明细），保存报告前按需拉取该任务的完整结果
       let fullJob = saveModalJob;
       if (saveModalJob.resultSummary || fullJob.results.length === 0) {
+        // 保存报告不需要内联采样点：服务端按 jobId 从磁盘读取，避免超大任务序列化超限
         const res = await fetch(
-          `/api/test/jobs/${saveModalJob.id}?includeLogs=false&includeDataPoints=true`
+          `/api/test/jobs/${saveModalJob.id}?includeLogs=false&includeDataPoints=false`
         );
         const data = await res.json();
         if (!data.success || !data.job) {

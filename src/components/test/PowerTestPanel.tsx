@@ -1483,7 +1483,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
       return;
     }
     try {
-      const res = await fetch(`/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=true`);
+      // 保存报告不需要内联采样点：服务端会按 jobId 从磁盘读取采样点写入报告目录，
+      // 避免把整份带采样点的任务序列化导致 Invalid string length
+      const res = await fetch(`/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false`);
       const data = await res.json();
       if (!data.success || !data.job) {
         throw new Error('获取流水线任务失败');

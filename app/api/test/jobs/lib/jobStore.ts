@@ -943,7 +943,7 @@ export async function appendJobResult(id: string, result: JobResult): Promise<vo
 
   if (result.monitorResults) {
     await persistIterationMonitorDataPoints(id, result.iteration, result.monitorResults, result.stageId);
-    clearIterationMonitorDataPointsFromMemory(id, result.iteration);
+    clearIterationMonitorDataPointsFromMemory(id, result.iteration, result.stageId);
   }
 
   saveJobs(id);
@@ -1090,11 +1090,19 @@ export async function persistIterationMonitorDataPoints(
   }
 }
 
-export function clearIterationMonitorDataPointsFromMemory(jobId: string, iteration: number): void {
+export function clearIterationMonitorDataPointsFromMemory(
+  jobId: string,
+  iteration: number,
+  stageId?: string,
+): void {
   const job = jobs.get(jobId);
   if (!job) return;
 
-  const result = job.results.find((r) => r.iteration === iteration);
+  // 流水线各阶段都从第 1 轮开始，必须同时按 stageId 定位，
+  // 否则后续阶段会匹配到前阶段同号结果，导致本阶段采样点永不清除、内存持续膨胀
+  const result = stageId
+    ? job.results.find((r) => r.iteration === iteration && r.stageId === stageId)
+    : job.results.find((r) => r.iteration === iteration);
   if (!result || !result.monitorResults) return;
 
   for (const [, mr] of Object.entries(result.monitorResults)) {
