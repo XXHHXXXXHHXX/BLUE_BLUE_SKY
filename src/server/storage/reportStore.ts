@@ -257,30 +257,26 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
   resultSummary: { count: number; scoreNames: string[]; bestScores: Record<string, number>; bestScore: number };
 } {
   const results = Array.isArray(report.results) ? report.results : [];
+  // 单次遍历：原实现按分数名逐名再扫一遍结果（名字多 × 轮数多），
+  // 且 Math.max(...数组) 在超长结果集上会撞参数个数上限。
   const scoreNames: string[] = [];
   const seen = new Set<string>();
+  const bestScores: Record<string, number> = {};
+  let bestScoreRaw = -Infinity;
   for (const r of results) {
-    for (const name of Object.keys(r.scores || {})) {
+    if (Number.isFinite(r.score) && r.score > bestScoreRaw) bestScoreRaw = r.score;
+    for (const [name, value] of Object.entries(r.scores || {})) {
       if (!seen.has(name)) {
         seen.add(name);
         scoreNames.push(name);
       }
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const prev = bestScores[name];
+      if (prev === undefined || value > prev) bestScores[name] = value;
     }
   }
-  const bestScores: Record<string, number> = {};
-  for (const name of scoreNames) {
-    let best = -Infinity;
-    for (const r of results) {
-      const v = r.scores?.[name];
-      if (typeof v === 'number' && v > best) best = v;
-    }
-    if (Number.isFinite(best)) bestScores[name] = best;
-  }
-  // 全部分数都非有限（损坏数据）时 Math.max 会得到 -Infinity，JSON 序列化成 null，
+  // 全部分数都非有限（损坏数据/无结果）时保持 -Infinity，JSON 序列化成 null，
   // 前端拿到的就不是数字。统一收敛为 0（与 buildResultSummary 口径一致）。
-  const bestScoreRaw = results.length > 0
-    ? Math.max(...results.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
-    : 0;
 
   return {
     id: report.id,
