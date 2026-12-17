@@ -151,28 +151,36 @@ export function summarizeReport(report: TestReportData & {
   };
 }
 
-/** 报告详情：采样点聚合为平均值与计数，避免 token 过长 */
+/** 报告详情：按轮结果 + 监控列均值矩阵，避免 token 过长
+ *
+ * 旧实现把每轮每列都展开成对象：真实数据单份报告 64 轮 × 134 个监控列，
+ * 序列化后 1.5MB，远超模型上下文。这里改为：
+ * - results 只保留每轮的分数/参数等标量字段（不再嵌套 monitorResults）；
+ * - 监控数据压成 `monitorSeries`：commandId → {commandName, averages: 每轮均值}，
+ *   数值矩阵体积小得多且不丢趋势；
+ * - 逐点原始采样仍走 getReportDataPoints。
+ */
 export function getReportDetail(reportId: string): Record<string, unknown> | null {
   const report = getReportById(reportId);
   if (!report) return null;
+  const results = Array.isArray(report.results) ? report.results : [];
+
+  // 监控列 → 每轮均值（与 results 下标一一对齐，缺失为 null）
+  const monitorSeries: Record<string, { commandName: string; averages: Array<number | null> }> = {};
+  results.forEach((r, i) => {
+    Object.entries(r.monitorResults || {}).forEach(([key, mr]) => {
+      if (!mr) return;
+      if (!monitorSeries[key]) {
+        monitorSeries[key] = { commandName: mr.commandName, averages: new Array(results.length).fill(null) };
+      }
+      monitorSeries[key].averages[i] = mr.averageValue;
+    });
+  });
+
   return {
     ...report,
-    results: report.results?.map((r) => ({
-      ...r,
-      monitorResults: r.monitorResults
-        ? Object.fromEntries(
-            Object.entries(r.monitorResults).map(([k, mr]) => [
-              k,
-              {
-                commandId: mr.commandId,
-                commandName: mr.commandName,
-                averageValue: mr.averageValue,
-                dataPointsCount: mr.dataPointsCount ?? mr.dataPoints?.length,
-              },
-            ]),
-          )
-        : undefined,
-    })),
+    results: results.map(({ monitorResults: _mr, ...rest }) => rest),
+    monitorSeries,
   } as Record<string, unknown>;
 }
 

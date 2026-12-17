@@ -67,8 +67,8 @@ const reportQueryPlugin: AiPlugin = {
     {
       name: 'getReportDetail',
       description:
-        '获取指定报告的完整数据；每轮每列的原始采样点会被聚合为平均值与计数（避免数据过长）。' +
-        '要看某个监控列的详细采样点，用 getReportDataPoints 指定 iteration 与 commandId。',
+        '获取指定报告的完整数据：每轮分数/参数，以及监控均值矩阵 monitorSeries（commandId → 每轮均值，与 results 下标对齐），' +
+        '原始采样点已聚合掉以避免数据过长。要看某个监控列的逐点采样，用 getReportDataPoints 指定 iteration 与 commandId。',
       inputSchema: z.object({ reportId: z.string() }),
       execute: async (args) => {
         try {
@@ -83,7 +83,7 @@ const reportQueryPlugin: AiPlugin = {
       name: 'getReportDataPoints',
       description:
         '读取报告某一轮某个监控列的原始采样点（timestamp/value/raw，按时间顺序）。' +
-        '先用 getReportDetail 确认 iteration 与 monitorResults 里的 commandId，再调用本工具；' +
+        '先用 getReportDetail 确认 iteration 与 monitorSeries 里的 commandId，再调用本工具；' +
         '点数超过 limit 时等间距抽样，返回 downsampled=true 与 total 总数。',
       inputSchema: z.object({
         reportId: z.string(),
