@@ -3,9 +3,8 @@ import path from 'path';
 import ExcelJS from 'exceljs';
 import PptxGenJS from 'pptxgenjs';
 import { collectScoreNames } from './scoreParsing';
+import { getReportById } from '../server/storage/reportStore';
 
-const DATA_DIR = path.join(process.cwd(), '.data');
-const REPORTS_FILE = path.join(DATA_DIR, 'test-reports.json');
 const PUBLIC_DIR = path.join(process.cwd(), 'public');
 const GENERATED_DIR = path.join(PUBLIC_DIR, 'generated');
 
@@ -45,81 +44,82 @@ function ensureGeneratedDir() {
   }
 }
 
-function loadReports(): any[] {
-  try {
-    if (fs.existsSync(REPORTS_FILE)) {
-      return JSON.parse(fs.readFileSync(REPORTS_FILE, 'utf-8'));
+/** 按 id 读取报告（只读选中的单条记录）
+ *
+ * 旧实现每次生成都解析整份 test-reports.json（真实数据 137MB / 710 份，约 1 秒、
+ * 额外 1GB 峰值内存），且摘要与明细各解析一次。
+ * 现在走记录存储按 id 直读，只加载调用方点名的报告。
+ */
+function loadReportsByIds(reportIds: string[]): any[] {
+  const out: any[] = [];
+  for (const id of reportIds) {
+    try {
+      const report = getReportById(id);
+      if (report) out.push(report);
+    } catch {
+      // 跳过读取失败的单条报告
     }
-  } catch {
-    console.error('[AI Report Generator] Failed to load test-reports');
   }
-  return [];
+  return out;
 }
 
-function summarizeReports(reportIds: string[]): ReportSummary[] {
-  const reports = loadReports();
-  return reportIds
-    .map((id) => reports.find((r: any) => r.id === id))
-    .filter(Boolean)
-    .map((r: any) => {
-      const scores = r.results?.map((res: any) => res.score ?? 0) || [];
-      const avg = scores.length ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : 0;
-      return {
-        id: r.id,
-        name: r.name || '未命名',
-        host: r.config?.host || '-',
-        resultCount: r.results?.length || 0,
-        avgScore: Number(avg.toFixed(4)),
-        maxScore: scores.length ? Math.max(...scores) : 0,
-        minScore: scores.length ? Math.min(...scores) : 0,
-        createdAt: r.createdAt || '-',
-      };
-    });
+function summarizeReports(reports: any[]): ReportSummary[] {
+  return reports.map((r) => {
+    const scores = r.results?.map((res: any) => res.score ?? 0) || [];
+    const avg = scores.length ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : 0;
+    return {
+      id: r.id,
+      name: r.name || '未命名',
+      host: r.config?.host || '-',
+      resultCount: r.results?.length || 0,
+      avgScore: Number(avg.toFixed(4)),
+      maxScore: scores.length ? Math.max(...scores) : 0,
+      minScore: scores.length ? Math.min(...scores) : 0,
+      createdAt: r.createdAt || '-',
+    };
+  });
 }
 
-function buildReportDetails(reportIds: string[]): ReportDetail[] {
-  const reports = loadReports();
-  return reportIds
-    .map((id) => reports.find((r: any) => r.id === id))
-    .filter(Boolean)
-    .map((r: any) => {
-      const monitorIds = new Set<string>();
-      r.results?.forEach((res: any) => {
-        Object.keys(res.monitorResults || {}).forEach((id) => monitorIds.add(id));
-      });
-      const monitors = Array.from(monitorIds);
-      const scoreNames = collectScoreNames(r.results || []);
-      return {
-        id: r.id,
-        name: r.name || '未命名',
-        host: r.config?.host || '-',
-        createdAt: r.createdAt || '-',
-        results: r.results?.map((res: any) => ({
-          iteration: res.iteration,
-          score: res.score ?? 0,
-          ...(res.scores ? { scores: res.scores } : {}),
-          power: res.power ?? 0,
-          iterationLabel: res.iterationLabel,
-          monitorValues: monitors.reduce((acc: Record<string, number>, id) => {
-            acc[id] = res.monitorResults?.[id]?.averageValue ?? 0;
-            return acc;
-          }, {}),
-        })) || [],
-        monitors,
-        scoreNames,
-      };
+function buildReportDetails(reports: any[]): ReportDetail[] {
+  return reports.map((r) => {
+    const monitorIds = new Set<string>();
+    r.results?.forEach((res: any) => {
+      Object.keys(res.monitorResults || {}).forEach((id) => monitorIds.add(id));
     });
+    const monitors = Array.from(monitorIds);
+    const scoreNames = collectScoreNames(r.results || []);
+    return {
+      id: r.id,
+      name: r.name || '未命名',
+      host: r.config?.host || '-',
+      createdAt: r.createdAt || '-',
+      results: r.results?.map((res: any) => ({
+        iteration: res.iteration,
+        score: res.score ?? 0,
+        ...(res.scores ? { scores: res.scores } : {}),
+        power: res.power ?? 0,
+        iterationLabel: res.iterationLabel,
+        monitorValues: monitors.reduce((acc: Record<string, number>, id) => {
+          acc[id] = res.monitorResults?.[id]?.averageValue ?? 0;
+          return acc;
+        }, {}),
+      })) || [],
+      monitors,
+      scoreNames,
+    };
+  });
 }
 
 export async function generateExcelReport(reportIds: string[], title?: string): Promise<{ url: string; fileName: string; error?: string }> {
   try {
     ensureGeneratedDir();
-    const summary = summarizeReports(reportIds);
-    const details = buildReportDetails(reportIds);
-
-    if (!summary.length) {
+    // 只解析一次选中的报告，摘要与明细共用，避免重复读取大文件
+    const reports = loadReportsByIds(reportIds);
+    if (!reports.length) {
       return { error: '未找到指定的报告', url: '', fileName: '' };
     }
+    const summary = summarizeReports(reports);
+    const details = buildReportDetails(reports);
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = '蓝天 AI 分析助手';
@@ -168,11 +168,11 @@ export async function generateExcelReport(reportIds: string[], title?: string): 
 export async function generatePPTReport(reportIds: string[], title?: string): Promise<{ url: string; fileName: string; error?: string }> {
   try {
     ensureGeneratedDir();
-    const summary = summarizeReports(reportIds);
-
-    if (!summary.length) {
+    const reports = loadReportsByIds(reportIds);
+    if (!reports.length) {
       return { error: '未找到指定的报告', url: '', fileName: '' };
     }
+    const summary = summarizeReports(reports);
 
     const pptx = new PptxGenJS();
     pptx.author = '蓝天 AI 分析助手';
@@ -199,7 +199,7 @@ export async function generatePPTReport(reportIds: string[], title?: string): Pr
     );
 
     // 每个报告一页
-    const details = buildReportDetails(reportIds);
+    const details = buildReportDetails(reports);
     details.forEach((detail) => {
       const slide = pptx.addSlide();
       slide.addText(detail.name, { x: 0.5, y: 0.3, w: 9, h: 0.5, fontSize: 18, bold: true });
