@@ -1329,34 +1329,36 @@ export interface JobViewOptions {
 
 /** 由结果数组计算列表页所需的统计摘要 */
 export function buildResultSummary(results: JobResult[]): JobResultSummary {
-  const successResults = results.filter((r) => r.status === 'success');
+  // 单次遍历：原实现按分数名再扫一遍成功结果（名字多 × 轮数多），
+  // 且 Math.max(...数组) 在超长结果集上会撞参数个数上限。
+  // 分数名仍收录所有出现过的名字（沿用旧语义），bestScores 只保留有限数值。
   const scoreNames: string[] = [];
-  const seen = new Set<string>();
-  for (const r of successResults) {
-    for (const name of Object.keys(r.scores || {})) {
-      if (!seen.has(name)) {
-        seen.add(name);
+  const seenNames = new Set<string>();
+  const bestScores: Record<string, number> = {};
+  let successCount = 0;
+  let errorCount = 0;
+  let bestScore = -Infinity;
+
+  for (const r of results) {
+    if (r.status === 'error') errorCount += 1;
+    if (r.status !== 'success') continue;
+    successCount += 1;
+    if (Number.isFinite(r.score) && r.score > bestScore) bestScore = r.score;
+    for (const [name, value] of Object.entries(r.scores || {})) {
+      if (!seenNames.has(name)) {
+        seenNames.add(name);
         scoreNames.push(name);
       }
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const prev = bestScores[name];
+      if (prev === undefined || value > prev) bestScores[name] = value;
     }
   }
-  const bestScores: Record<string, number> = {};
-  for (const name of scoreNames) {
-    let best = -Infinity;
-    for (const r of successResults) {
-      const v = r.scores?.[name];
-      if (typeof v === 'number' && v > best) best = v;
-    }
-    if (Number.isFinite(best)) bestScores[name] = best;
-  }
-  const bestScore = successResults.length > 0
-    ? Math.max(...successResults.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
-    : 0;
 
   return {
     totalCount: results.length,
-    successCount: successResults.length,
-    errorCount: results.filter((r) => r.status === 'error').length,
+    successCount,
+    errorCount,
     scoreNames,
     bestScores,
     bestScore: Number.isFinite(bestScore) ? bestScore : 0,
