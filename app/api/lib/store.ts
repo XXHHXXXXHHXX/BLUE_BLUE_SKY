@@ -605,17 +605,48 @@ export const topologyStore = {
 };
 
 // ========== 版本历史管理 ==========
+
+/** 版本文件的 mtime+size → 解析结果缓存
+ *
+ * 版本文件内嵌完整拓扑，真实数据 3.3MB，每次打开版本列表/自动保存都要整份解析一次（约 24ms）。
+ * 用文件指纹判断是否需要重新解析：同一进程写入后 mtime 变化，缓存自然失效；
+ * 文件被外部改动也会因指纹不符重新读取。 */
+const versionsCache = new Map<string, { mtimeMs: number; size: number; data: TopologyVersion[] }>();
+
 export const versionsStore = {
   // 获取指定拓扑的版本
   getVersions(topologyId: string): TopologyVersion[] {
     ensureTopologyDir(topologyId);
-    return loadJsonFile<TopologyVersion[]>(getVersionsFilePath(topologyId), []);
+    const filePath = getVersionsFilePath(topologyId);
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      stat = null;
+    }
+    if (stat) {
+      const cached = versionsCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached.data;
+      }
+    }
+    const data = loadJsonFile<TopologyVersion[]>(filePath, []);
+    if (stat) versionsCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
+    return data;
   },
-  
+
   // 保存版本到指定拓扑
   saveVersions(topologyId: string, versions: TopologyVersion[]): void {
     ensureTopologyDir(topologyId);
-    saveJsonFile(getVersionsFilePath(topologyId), versions);
+    const filePath = getVersionsFilePath(topologyId);
+    saveJsonFile(filePath, versions);
+    // 写入后立即更新缓存：调用方通常刚在内存里改了同一个数组，避免下次再解析 3MB
+    try {
+      const stat = fs.statSync(filePath);
+      versionsCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data: versions });
+    } catch {
+      versionsCache.delete(filePath);
+    }
   },
   
   // 向后兼容：当前拓扑的版本
