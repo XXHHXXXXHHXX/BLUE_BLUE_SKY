@@ -476,21 +476,54 @@ export const topologiesStore = {
 };
 
 // ========== 拓扑数据管理 ==========
+
+/** 拓扑文件 mtime+size → 解析结果缓存
+ *
+ * 监控页每 2 秒轮询都会读一次拓扑（真实数据约 58KB），随后又整份写回。
+ * 用文件指纹缓存解析结果：读路径省掉一次 JSON.parse；本进程写入后立即回填。
+ * 文件被外部改动时指纹不符，缓存自动失效。
+ *
+ * 注意：缓存的同一份对象会被后续调用复用，约定调用方可以就地修改返回值，
+ * 但改完必须立刻 saveTopology（现有调用点——监控轮询、AI 拓扑工具——都是这个模式）。 */
+const topologyCache = new Map<string, { mtimeMs: number; size: number; data: TopologyExportData }>();
+
 export const topologyStore = {
   // 获取指定拓扑的数据
   getTopology(topologyId: string): TopologyExportData {
     ensureTopologyDir(topologyId);
-    return loadJsonFile<TopologyExportData>(
-      getTopologyFilePath(topologyId), 
-      defaultTopology
-    );
+    const filePath = getTopologyFilePath(topologyId);
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.statSync(filePath);
+    } catch {
+      stat = null;
+    }
+    if (stat) {
+      const cached = topologyCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached.data;
+      }
+    }
+    const data = loadJsonFile<TopologyExportData>(filePath, defaultTopology);
+    if (stat) topologyCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
+    return data;
   },
-  
+
   // 保存指定拓扑的数据
   saveTopology(topologyId: string, data: TopologyExportData): void {
     ensureTopologyDir(topologyId);
     data.exportTime = new Date().toISOString();
-    saveJsonFile(getTopologyFilePath(topologyId), data);
+    const filePath = getTopologyFilePath(topologyId);
+    if (saveJsonFile(filePath, data)) {
+      try {
+        const stat = fs.statSync(filePath);
+        topologyCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
+      } catch {
+        topologyCache.delete(filePath);
+      }
+    } else {
+      topologyCache.delete(filePath);
+    }
 
     // 更新元数据中的节点数。监控页每 2 秒轮询都会保存一次拓扑，
     // 节点数通常不变；无条件 updateMeta 会每次都重读+重写整个 topologies.json，
