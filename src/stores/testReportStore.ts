@@ -355,23 +355,15 @@ export const useTestReportStore = create<TestReportState>()(
         ...reportData,
         results: trimmedResults ?? reportData.results,
       };
-      console.log('[testReportStore] addReport payload:', {
-        name: payload.name,
-        jobId: payload.jobId,
-        stageId: payload.stageId,
-        resultsCount: payload.results?.length,
-        bodySize: (() => { try { return JSON.stringify(payload).length; } catch { return -1; } })(),
-      });
-
+      // 不为日志再序列化一次 payload：报告体可达数十 MB，
+      // 多一次 JSON.stringify 就多几百毫秒（真正发送在 fetch body 里）。
       const response = await fetch('/api/test/reports', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
 
-      console.log('[testReportStore] addReport response status:', response.status);
       const data = await response.json();
-      console.log('[testReportStore] addReport response data:', data);
       if (!data.success) {
         throw new Error(data.message || '保存失败');
       }
