@@ -211,11 +211,21 @@ export default function JobListPage() {
   useEffect(() => {
     if (!stateRestored) return;
     loadPage(page, category, archive, filters);
-    // 自动刷新（只刷新当前页）
+    // 自动刷新（只刷新当前页）。标签页隐藏时跳过：
+    // 浏览器会把后台定时器节流到分钟级，继续请求只会白占服务端（每 3 秒一次全量筛选），
+    // 切回前台时立即补一次，数据不会陈旧。
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadPage(page, category, archive, filters);
     }, 3000);
-    return () => clearInterval(interval);
+    const onVisible = () => {
+      if (!document.hidden) loadPage(page, category, archive, filters);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [loadPage, page, category, archive, filters, stateRestored]);
 
   // 进入详情前记录当前列表位置，返回任务中心时据此恢复
