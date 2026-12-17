@@ -263,6 +263,18 @@ export async function POST(request: NextRequest) {
     const reportDataDir = path.join(REPORTS_DATA_DIR, reportId, 'dataPoints');
     const sourceJob = jobId ? getJob(jobId) : undefined;
     console.log('[Reports API] sourceJob found:', !!sourceJob, sourceJob ? `results=${sourceJob.results.length}` : '');
+    // 只用于缺结果时打印告警：原来对每条结果都线性 find 一遍源任务结果，
+    // 大任务（近千轮）是 O(n²) 万级比较。这里一次性建索引，判断降为 O(1)。
+    const sourceResultKeys = sourceJob
+      ? new Set(sourceJob.results.map((sr) => `${sr.iteration}|${sr.stageId ?? ''}`))
+      : undefined;
+    // stageId 任一侧缺失时只按 iteration 匹配（与原 find 语义一致）
+    const sourceIterationsWithoutStage = sourceJob
+      ? new Set(sourceJob.results.filter((sr) => sr.stageId === undefined).map((sr) => sr.iteration))
+      : undefined;
+    const sourceIterations = sourceJob
+      ? new Set(sourceJob.results.map((sr) => sr.iteration))
+      : undefined;
 
     // 保存报告时剔除原始采样点，避免大任务（尤其 list 模式长参数）导致 JSON.stringify 超限
     // 详细采样点写入报告专属文件，后续可按需读取
@@ -280,14 +292,14 @@ export async function POST(request: NextRequest) {
           continue;
         }
 
-        const sourceResult = sourceJob?.results.find((sr) => {
-          if (sr.iteration !== r.iteration) return false;
-          // stageId 可能来自旧数据为 undefined，优先按 stageId 匹配，否则只按 iteration 匹配
-          if (sr.stageId === r.stageId) return true;
-          if (r.stageId === undefined || sr.stageId === undefined) return true;
-          return false;
-        });
-        if (sourceJob && !sourceResult) {
+        // stageId 可能来自旧数据为 undefined：优先按 (iteration, stageId) 精确匹配，
+        // 任一侧缺失时退化为只按 iteration 匹配
+        const hasSourceResult = !sourceJob || !sourceResultKeys || (
+          sourceResultKeys.has(`${r.iteration}|${r.stageId ?? ''}`)
+          || (r.stageId === undefined && sourceIterations!.has(r.iteration))
+          || sourceIterationsWithoutStage!.has(r.iteration)
+        );
+        if (!hasSourceResult) {
           console.warn(`[Reports API] sourceResult not found for iteration=${r.iteration}, stageId=${r.stageId}`);
         }
 
