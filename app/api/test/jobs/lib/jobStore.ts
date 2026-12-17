@@ -1088,14 +1088,18 @@ export async function getMonitorDataPoints(
   const job = jobs.get(id);
   if (!job) return undefined;
 
-  let result = job.results.find((r) => r.iteration === iteration);
+  let result: JobResult | undefined;
   if (stageId) {
     const stageResults = job.stageResults?.[stageId];
-    if (stageResults) {
-      // 优先查阶段结果；阶段未结束（任务运行中）时阶段结果为空，
-      // 回退到实时更新的 job.results，保证每轮完成后立即可查看采样详情
-      result = stageResults.results.find((r) => r.iteration === iteration) || result;
-    }
+    // 优先查阶段结果；阶段未结束（任务运行中）时阶段结果为空，
+    // 回退到实时更新的 job.results，保证每轮完成后立即可查看采样详情。
+    // 回退也必须带 stageId：各阶段都从第 1 轮编号，只按 iteration 找会读到别的阶段。
+    result = stageResults?.results.find((r) => r.iteration === iteration)
+      || job.results.find((r) => r.iteration === iteration && r.stageId === stageId)
+      // 旧数据可能没写 stageId，此时才允许无阶段匹配
+      || job.results.find((r) => r.iteration === iteration && r.stageId === undefined);
+  } else {
+    result = job.results.find((r) => r.iteration === iteration);
   }
   if (!result) return undefined;
 
