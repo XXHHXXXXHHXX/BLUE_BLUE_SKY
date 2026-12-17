@@ -247,7 +247,7 @@ export function stripReportForList(report: TestReportData): TestReportData {
  * 全量拉 710 份约 92MB。分析页只用到名称、轮数、主机等，摘要后约 1.2MB。
  */
 export function summarizeReportForList(report: TestReportData): TestReportData & {
-  resultSummary: { count: number; scoreNames: string[]; bestScores: Record<string, number> };
+  resultSummary: { count: number; scoreNames: string[]; bestScores: Record<string, number>; bestScore: number };
 } {
   const results = Array.isArray(report.results) ? report.results : [];
   const scoreNames: string[] = [];
@@ -282,7 +282,14 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
     environment: report.environment,
     // 明细不随列表返回；需要用轮次数据时按 id 取单份报告
     results: [],
-    resultSummary: { count: results.length, scoreNames, bestScores },
+    resultSummary: {
+      count: results.length,
+      scoreNames,
+      bestScores,
+      bestScore: results.length > 0
+        ? Math.max(...results.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
+        : 0,
+    },
   };
 }
 

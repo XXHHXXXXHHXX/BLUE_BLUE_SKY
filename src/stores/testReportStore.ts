@@ -32,7 +32,7 @@ export interface TestReport {
   };
   results: TestResult[];
   /** 摘要模式下的统计值（此时 results 为空数组） */
-  resultSummary?: { count: number; scoreNames: string[]; bestScores: Record<string, number> };
+  resultSummary?: { count: number; scoreNames: string[]; bestScores: Record<string, number>; bestScore?: number };
   /** 关联的原始任务ID，用于日志下载 */
   jobId?: string;
   chartData?: {

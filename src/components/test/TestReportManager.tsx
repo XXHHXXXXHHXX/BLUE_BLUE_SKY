@@ -193,6 +193,8 @@ const TestReportManager: React.FC<TestReportManagerProps> = ({ visible, onClose 
         keyword: searchKeyword.trim() || undefined,
         limit: reportPageSize,
         offset: (targetPage - 1) * reportPageSize,
+        // 列表只需要名称/轮数/分数统计；每轮明细在打开图表时按 id 单独拉取
+        summary: true,
       });
     },
     [fetchReports, selectedFolderId, searchKeyword, reportPageSize],
@@ -609,7 +611,20 @@ const TestReportManager: React.FC<TestReportManagerProps> = ({ visible, onClose 
     };
   };
 
-  const handleViewChart = (report: TestReport) => {
+  const handleViewChart = async (report: TestReport) => {
+    // 列表是摘要模式（results 为空），打开图表前按 id 拉取完整报告
+    if (report.results.length === 0 && report.resultSummary) {
+      try {
+        const res = await fetch(`/api/test/reports?id=${encodeURIComponent(report.id)}`);
+        const data = await res.json();
+        if (data.success && data.report) {
+          setViewingReport(data.report as TestReport);
+          return;
+        }
+      } catch (err) {
+        console.error('Failed to load report detail:', err);
+      }
+    }
     setViewingReport(report);
   };
 
@@ -1074,26 +1089,30 @@ const TestReportManager: React.FC<TestReportManagerProps> = ({ visible, onClose 
     {
       title: '数据点',
       key: 'dataPoints',
-      render: (_: unknown, record: TestReport) => <Tag>{record.results.length} 个</Tag>,
+      render: (_: unknown, record: TestReport) => (
+        <Tag>{record.resultSummary?.count ?? record.results.length} 个</Tag>
+      ),
     },
     {
       title: '分数',
       key: 'scores',
       width: 220,
       render: (_: unknown, record: TestReport) => {
-        const names = collectScoreNames(record.results);
+        const names = record.resultSummary?.scoreNames ?? collectScoreNames(record.results);
         if (names.length === 0) {
-          const best = record.results.length > 0
-            ? Math.max(...record.results.map((r) => r.score))
-            : 0;
+          const best = record.resultSummary
+            ? (record.resultSummary.bestScore ?? 0)
+            : record.results.length > 0
+              ? Math.max(...record.results.map((r) => r.score))
+              : 0;
           return <Text strong style={{ color: '#52c41a' }}>最高 {best}</Text>;
         }
         return (
           <Space size={[4, 4]} wrap>
             {names.map((name) => {
-              const best = Math.max(
-                ...record.results.map((r) => r.scores?.[name] ?? -Infinity),
-              );
+              const best = record.resultSummary
+                ? (record.resultSummary.bestScores[name] ?? -Infinity)
+                : Math.max(...record.results.map((r) => r.scores?.[name] ?? -Infinity));
               return (
                 <Tag key={name} color="green">
                   {name}: <strong>{Number.isFinite(best) ? best : '-'}</strong>
