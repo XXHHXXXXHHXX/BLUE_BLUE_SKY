@@ -39,6 +39,24 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     const versions = versionsStore.getVersions(id);
 
+    // 内容没变则不重写：版本文件内嵌完整拓扑（真实数据 3.3MB），
+    // 设计页 30 秒一次的自动保存即使无改动也会整份覆盖写盘。
+    // 比较时忽略 exportTime（每次导出都会变），否则永远判定为「有变化」。
+    const contentKey = (d: TopologyExportData) => JSON.stringify({ ...d, exportTime: undefined });
+    if (versions.length > 0 && versions[0].data
+      && contentKey(versions[0].data) === contentKey(cleanData)) {
+      return NextResponse.json({
+        success: true,
+        unchanged: true,
+        data: {
+          id: versions[0].id,
+          label: versions[0].label,
+          timestamp: versions[0].timestamp,
+          isAuto: versions[0].isAuto,
+        },
+      });
+    }
+
     if (versions.length > 0) {
       // 覆盖最新版本（直接替换 versions[0] 的数据和时间戳）
       versions[0].data = cleanData;
