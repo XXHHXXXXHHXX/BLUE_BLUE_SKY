@@ -42,8 +42,11 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     );
   }
 
-  const offset = Math.max(0, parseInt(offsetParam || '0', 10));
-  const limit = Math.max(1, Math.min(5000, parseInt(limitParam || '100', 10)));
+  // parseInt 对非数字返回 NaN，Math.max(0, NaN) 仍是 NaN，会让 slice 返回空数组
+  const offsetNum = parseInt(offsetParam || '0', 10);
+  const limitNum = parseInt(limitParam || '100', 10);
+  const offset = Number.isFinite(offsetNum) ? Math.max(0, offsetNum) : 0;
+  const limit = Number.isFinite(limitNum) ? Math.max(1, Math.min(5000, limitNum)) : 100;
 
   const data = await getMonitorDataPoints(id, iteration, commandId, offset, limit, stageId);
 
