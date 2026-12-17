@@ -829,6 +829,35 @@ export function archiveKeyOf(job: Job): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 }
 
+/** 按任务对象缓存归档键：列表每 3 秒轮询都要对全部任务算一次归档，
+ *  createdAt 不可变，任务对象只在更新时被 Object.assign 原地修改，缓存值仍然有效。 */
+const archiveKeyCache = new WeakMap<Job, string>();
+function archiveKeyOfCached(job: Job): string {
+  let key = archiveKeyCache.get(job);
+  if (key === undefined) {
+    key = archiveKeyOf(job);
+    archiveKeyCache.set(job, key);
+  }
+  return key;
+}
+
+/** 归档清单：按月份倒序，统计各月任务数（不受筛选条件影响） */
+function buildJobArchives(categoryJobs: Job[], current: string): JobArchive[] {
+  const counts = new Map<string, number>();
+  for (const job of categoryJobs) {
+    const key = archiveKeyOfCached(job);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([key, count]) => ({
+      key,
+      label: key === current ? `${key}（当月）` : key,
+      count,
+      current: key === current,
+    }));
+}
+
 /** 当前月份归档键；当月任务不归档，单独作为「当月」分类 */
 export function currentArchiveKey(): string {
   const d = new Date();
@@ -887,31 +916,15 @@ export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archiv
   const categoryJobs = listAllJobsUnsorted().filter(
     (job) => !options.category || jobCategoryOf(job) === options.category,
   );
+  // 归档计数依赖整份 categoryJobs，与分页/filterJobs 的调用方共用缓存
+  const archives = buildJobArchives(categoryJobs, current);
 
-  // 归档清单：按月份倒序，统计各月任务数（不受筛选条件影响）。
-  // 归档键在这里算一次并缓存，下面的归档范围过滤直接复用（原实现会重新解析每条 createdAt）。
-  const counts = new Map<string, number>();
-  const archiveKeyById = new Map<string, string>();
-  for (const job of categoryJobs) {
-    const key = archiveKeyOf(job);
-    archiveKeyById.set(job.id, key);
-    counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  const archives: JobArchive[] = Array.from(counts.entries())
-    .sort((a, b) => b[0].localeCompare(a[0]))
-    .map(([key, count]) => ({
-      key,
-      label: key === current ? `${key}（当月）` : key,
-      count,
-      current: key === current,
-    }));
-
-  // 归档范围
+  // 归档范围（归档键按任务缓存，避免每条任务每次都重新解析 createdAt）
   const archive = options.archive || 'current';
   let scoped = categoryJobs;
   if (archive !== 'all') {
     const target = archive === 'current' ? current : archive;
-    scoped = scoped.filter((job) => archiveKeyById.get(job.id) === target);
+    scoped = scoped.filter((job) => archiveKeyOfCached(job) === target);
   }
 
   // 关键字：任务名 / ID / 目标主机
