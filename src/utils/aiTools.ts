@@ -113,13 +113,24 @@ export const calculateInputSchema = z.object({
 
 export function calculateTool({ expression }: { expression: string }) {
   try {
-    const sanitized = expression.replace(/[^0-9+\-*/().\s%^\s]/g, '');
-    if (!sanitized) {
+    // 只接受纯算术字符；不再「静默剔除」非法字符——
+    // 旧实现把 1e3 剔成 13、把 2^3 当 JS 异或算成 1，都会给出错误但看似正常的结果。
+    const trimmed = expression.trim();
+    if (!trimmed) {
       return { error: '表达式为空或包含非法字符' };
     }
-    // 使用 Function 构造安全沙箱，只返回数值结果
+    if (!/^[0-9+\-*/().\s%^]+$/.test(trimmed)) {
+      return {
+        error: '表达式只支持数字与 + - * / ( ) % ^；指数请用 ^ 或 ** 表示，科学计数法暂不支持',
+      };
+    }
+    // 数学上的 ^ 表示乘方，JS 中是异或，这里显式换算
+    const sanitized = trimmed.replace(/\^/g, '**');
     const fn = new Function(`return (${sanitized})`);
     const result = fn();
+    if (typeof result !== 'number' || !Number.isFinite(result)) {
+      return { error: '计算结果不是有限数值（可能是除以 0 或运算溢出）' };
+    }
     return { expression, result };
   } catch (err) {
     const msg = err instanceof Error ? err.message : '计算失败';
