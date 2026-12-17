@@ -63,7 +63,12 @@ export function getJobDetail(
           ]),
         )
       : undefined,
-    resultSummary: buildResultSummary(job.results.length > 0 ? job.results : []),
+    // 流水线任务的结果行可能只落在 stageResults 里，统计要与列表摘要同一口径
+    resultSummary: buildResultSummary(
+      job.results.length > 0
+        ? job.results
+        : (job.stageResults ? Object.values(job.stageResults).flatMap((sr) => sr.results) : []),
+    ),
     truncatedResults: (full.results || []).length > limit ? true : undefined,
     ...(logs ? { logs } : {}),
   };
