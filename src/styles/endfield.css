@@ -93,7 +93,8 @@ body.ef-skin ::selection {
   color: var(--ef-accent-active);
 }
 
-body.ef-skin :focus-visible {
+/* 全局键盘焦点轮廓；表单控件自身有聚焦边框，再叠轮廓会变成「外框 + 内框」两层 */
+body.ef-skin :focus-visible:not(input):not(textarea):not(select):not(.ant-select):not(.ant-picker):not(.ant-input):not(.ant-input-affix-wrapper):not(.ant-input-number) {
   outline: 2px solid var(--ef-ink);
   outline-offset: 2px;
 }
@@ -216,7 +217,7 @@ body.ef-skin :is(
   .ant-input-affix-wrapper,
   .ant-input-number,
   .ant-input-number-group-addon,
-  .ant-select-selector,
+  .ant-select,
   .ant-select-dropdown,
   .ant-select-item,
   .ant-card,
@@ -678,33 +679,68 @@ body.ef-skin .ant-card-small > .ant-card-body {
   padding: 12px;
 }
 
-/* ---------- 6. 表单控件：直角细线，聚焦用墨色描边 ---------- */
-body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-input-number-input, .ant-select-selector, .ant-picker) {
+/* ---------- 6. 表单控件：直角细线，聚焦只保留一层墨色描边 ----------
+ * antd 6 的边框落在「外壳」上：普通 input 是自己，密码框是 .ant-input-affix-wrapper，
+ * 数字框是 .ant-input-number 根、选择器是 .ant-select 根（v6 已无 .ant-select-selector）、
+ * 日期是 .ant-picker 根。聚焦时只让外壳边框变墨色，不要再叠 inset 阴影或 :focus-visible 轮廓，
+ * 否则就是「外框 + 内框」两层。
+ */
+body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker) {
   background: var(--ef-panel) !important;
   border-color: var(--ef-rule) !important;
   color: var(--ef-ink);
   box-shadow: none !important;
   transition: border-color 0.15s var(--ef-ease);
 }
-body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select-selector, .ant-picker):hover {
+body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker):hover {
   border-color: var(--ef-ink-2) !important;
 }
-body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select-selector, .ant-picker):focus,
-body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select-selector, .ant-picker):focus-within,
-body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select-selector, .ant-picker).ant-input-focused,
-body.ef-skin :is(.ant-select-focused .ant-select-selector) {
+/* 外壳内部的真实 input/textarea 不画边框、不画轮廓（轮廓统一由外壳承担） */
+body.ef-skin :is(.ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker) :is(input, textarea),
+body.ef-skin .ant-input-number-input,
+body.ef-skin .ant-select-input {
+  border: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker):focus,
+body.ef-skin :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker):focus-within,
+body.ef-skin :is(.ant-input-focused, .ant-input-affix-wrapper-focused, .ant-input-number-focused, .ant-select-focused, .ant-picker-focused) {
   border-color: var(--ef-ink) !important;
-  box-shadow: inset 0 0 0 1px var(--ef-ink) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+/* 错误/警告态保留语义色（放在聚焦规则之后；聚焦时也保持语义色，不被墨色覆盖） */
+/* 注意：antd 6 把 status 类放在同一外壳上（密码框的外壳也是 .ant-input-status-error） */
+body.ef-skin :is(.ant-input-status-error, .ant-input-number-status-error, .ant-select-status-error, .ant-picker-status-error),
+body.ef-skin :is(.ant-input-status-error, .ant-input-number-status-error, .ant-select-status-error, .ant-picker-status-error):focus,
+body.ef-skin :is(.ant-input-status-error, .ant-input-number-status-error, .ant-select-status-error, .ant-picker-status-error):focus-within {
+  border-color: var(--ef-danger) !important;
+}
+body.ef-skin :is(.ant-input-status-warning, .ant-input-number-status-warning, .ant-select-status-warning, .ant-picker-status-warning),
+body.ef-skin :is(.ant-input-status-warning, .ant-input-number-status-warning, .ant-select-status-warning, .ant-picker-status-warning):focus,
+body.ef-skin :is(.ant-input-status-warning, .ant-input-number-status-warning, .ant-select-status-warning, .ant-picker-status-warning):focus-within {
+  border-color: var(--ef-warn, #d48806) !important;
 }
 body.ef-skin .ant-input::placeholder,
-body.ef-skin .ant-select-selection-placeholder {
+body.ef-skin .ant-select-placeholder {
   color: var(--ef-ink-3) !important;
 }
+body.ef-skin .ant-input-group-addon {
+  background: var(--ef-paper) !important;
+  border-color: var(--ef-rule) !important;
+  color: var(--ef-ink-2) !important;
+}
 body.ef-skin .ant-input:disabled,
-body.ef-skin .ant-select-disabled .ant-select-selector,
-body.ef-skin .ant-input-number-disabled {
+body.ef-skin .ant-input-disabled,
+body.ef-skin .ant-input-affix-wrapper-disabled,
+body.ef-skin .ant-input-number-disabled,
+body.ef-skin .ant-select-disabled,
+body.ef-skin .ant-picker-disabled {
   background: color-mix(in srgb, var(--ef-chip) 55%, var(--ef-panel)) !important;
+  border-color: var(--ef-rule) !important;
   color: var(--ef-ink-3) !important;
+  box-shadow: none !important;
 }
 body.ef-skin .ant-form-item-label > label {
   color: var(--ef-ink-2) !important;
@@ -715,7 +751,7 @@ body.ef-skin .ant-form-item-extra,
 body.ef-skin .ant-form-item-explain-error {
   font-size: 12px;
 }
-body.ef-skin .ant-input-number-handler-wrap {
+body.ef-skin .ant-input-number-actions {
   border-left: 1px solid var(--ef-rule);
   background: var(--ef-panel);
 }
