@@ -80,7 +80,8 @@ async function copyDataPointsWithRename(
 
   await fs.promises.mkdir(destDataDir, { recursive: true });
 
-  const files = fs.readdirSync(sourceDataDir);
+  // 异步读目录：报告采样文件可能上万（每轮 × 每监控列），同步 readdir 会阻塞其他请求
+  const files = await fs.promises.readdir(sourceDataDir);
   for (const file of files) {
     const match = file.match(/^iteration-(\d+)-(.+)\.json$/);
     if (match) {

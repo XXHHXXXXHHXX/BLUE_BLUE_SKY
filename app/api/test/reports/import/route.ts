@@ -112,7 +112,8 @@ async function scanDataPointsFolder(sourcePath: string): Promise<ScanInfo> {
     throw new Error(`未找到 dataPoints 文件夹: ${dataPointsDir}`);
   }
 
-  const files = fs.readdirSync(dataPointsDir).filter((f) => f.endsWith('.json'));
+  // 异步读目录：单份报告采样文件可达上万，同步 readdir 会阻塞其他请求
+  const files = (await fs.promises.readdir(dataPointsDir)).filter((f) => f.endsWith('.json'));
   const iterationCommands = new Map<number, Set<string>>();
   const commandNames = new Map<string, string>();
 
@@ -225,7 +226,7 @@ export async function POST(request: NextRequest) {
       }
 
       // 收集所有 dataPoints 文件信息，用于补齐每个迭代的 monitorResults
-      const dataPointFiles = fs.readdirSync(dataPointsDir).filter((f) => f.endsWith('.json'));
+      const dataPointFiles = (await fs.promises.readdir(dataPointsDir)).filter((f) => f.endsWith('.json'));
       const iterationCommands = new Map<number, Set<string>>();
       for (const file of dataPointFiles) {
         const match = file.match(/^iteration-(\d+)-(.+)\.json$/);
