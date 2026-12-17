@@ -220,7 +220,15 @@ const MultiObjectivePanel: React.FC = () => {
       }
     } catch { /* 忽略单次失败 */ }
   };
-  const startPoll = (jobId: string) => { stopPoll(); pollJob(jobId); pollTimer.current = setInterval(() => pollJob(jobId), 2000); };
+  const startPoll = (jobId: string) => {
+    stopPoll();
+    pollJob(jobId);
+    pollTimer.current = setInterval(() => {
+      // 后台标签页不轮询，切回前台后下一拍恢复
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void pollJob(jobId);
+    }, 2000);
+  };
   useEffect(() => () => stopPoll(), []);
 
   const handleTestConnection = async (v: SSHConfigValue): Promise<boolean> => {
