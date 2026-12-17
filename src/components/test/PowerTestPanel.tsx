@@ -283,6 +283,11 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
   // 已处理的最大日志序号（服务端 seq），用于增量拉取日志
   const lastLogSeqRef = useRef(-1);
   const processedResultCountRef = useRef(0);
+  // 结果明细不随每秒轮询传输：记录已拉取结果的迭代进度与终态结果标记
+  const lastResultFetchIterationRef = useRef(-1);
+  // 流水线各阶段可能从第 1 轮重新编号，需同时跟踪阶段变化
+  const lastResultFetchStageRef = useRef<number | undefined>(undefined);
+  const terminalResultsLoadedRef = useRef(false);
   const prevJobStatusRef = useRef<string | null>(null);
   const isAbortingRef = useRef(false);
   // 指向轮询函数的引用，供页面重新可见时立即触发一次状态同步
@@ -326,6 +331,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
     processedLogCountRef.current = 0;
     lastLogSeqRef.current = -1;
     processedResultCountRef.current = 0;
+    lastResultFetchIterationRef.current = -1;
+    lastResultFetchStageRef.current = undefined;
+    terminalResultsLoadedRef.current = false;
     prevJobStatusRef.current = null;
     isAbortingRef.current = false;
     saveReportForm.resetFields();
@@ -337,6 +345,33 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
   useEffect(() => {
     activeJobIdRef.current = activeJobId;
   }, [activeJobId]);
+
+  /** 把服务端结果增量合并进本地（服务端结果变少时整体重建，避免残留） */
+  const applyJobResults = (job: Job) => {
+    if (job.results.length < processedResultCountRef.current) {
+      clearTestResults(tab.id);
+      processedResultCountRef.current = 0;
+    }
+    const newResults = job.results.slice(processedResultCountRef.current);
+    for (const r of newResults) {
+      addTestResult(tab.id, {
+        iteration: r.iteration,
+        power: r.power,
+        score: r.score,
+        scores: r.scores,
+        status: r.status,
+        message: r.message,
+        timestamp: r.timestamp,
+        iterationValues: r.iterationValues,
+        iterationLabel: r.iterationLabel,
+        monitorResults: r.monitorResults,
+        logArchivePath: r.logArchivePath,
+        stageId: r.stageId,
+        stageName: r.stageName,
+      });
+    }
+    processedResultCountRef.current = job.results.length;
+  };
 
   // 页面加载时：检测当前主机是否有运行中的后台任务，自动恢复查看
   useEffect(() => {
@@ -394,6 +429,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
             });
           }
           processedResultCountRef.current = fullJob.results.length;
+          lastResultFetchIterationRef.current = runningJob.progress.currentIteration;
+          lastResultFetchStageRef.current = runningJob.config.currentStageIndex;
+          terminalResultsLoadedRef.current = false;
           // 恢复日志输出（简略恢复最近 50 条避免刷屏）
           const recentLogs = fullJob.logs.slice(-50);
           const restoreOutputs: string[] = [];
@@ -478,9 +516,10 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
 
     const poll = async () => {
       try {
-        // 增量拉取日志（只取上次之后的新日志），采样点已在落盘时从内存剔除，无需再传
+        // 增量拉取日志（只取上次之后的新日志），采样点已在落盘时从内存剔除，无需再传；
+        // 结果明细也不随每秒轮询传输（大任务可达数十 MB），只在迭代推进/终态时单独拉一次
         const res = await fetch(
-          `/api/test/jobs/${activeJobId}?includeDataPoints=false&logsAfterSeq=${lastLogSeqRef.current}`
+          `/api/test/jobs/${activeJobId}?includeDataPoints=false&includeResults=false&logsAfterSeq=${lastLogSeqRef.current}`
         );
         const data = await res.json();
         if (!data.success) return;
@@ -555,33 +594,26 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           }
         }
 
-        // 服务端结果变少（恢复任务时清除了被中止阶段的数据）：
-        // 本地结果需要整体重建，否则会残留旧数据造成重复
-        if (job.results.length < processedResultCountRef.current) {
-          clearTestResults(tab.id);
-          processedResultCountRef.current = 0;
+        // 结果明细不随每秒轮询传输：迭代推进或进入终态时，单独拉一次完整结果
+        const stageIdx = job.config.currentStageIndex;
+        const iterChanged = job.progress.currentIteration !== lastResultFetchIterationRef.current
+          || stageIdx !== lastResultFetchStageRef.current;
+        const terminal = job.status === 'completed' || job.status === 'error' || job.status === 'aborted';
+        if (iterChanged || (terminal && !terminalResultsLoadedRef.current)) {
+          lastResultFetchIterationRef.current = job.progress.currentIteration;
+          lastResultFetchStageRef.current = stageIdx;
+          if (terminal) terminalResultsLoadedRef.current = true;
+          try {
+            const fullRes = await fetch(`/api/test/jobs/${activeJobId}?includeLogs=false&includeDataPoints=false`);
+            const fullData = await fullRes.json();
+            if (fullData.success && fullData.job) {
+              const fullJob = fullData.job as Job;
+              applyJobResults(fullJob);
+            }
+          } catch (fullErr) {
+            console.error('拉取任务完整结果失败:', fullErr);
+          }
         }
-
-        // 处理新增结果
-        const newResults = job.results.slice(processedResultCountRef.current);
-        for (const r of newResults) {
-          addTestResult(tab.id, {
-            iteration: r.iteration,
-            power: r.power,
-            score: r.score,
-            scores: r.scores,
-            status: r.status,
-            message: r.message,
-            timestamp: r.timestamp,
-            iterationValues: r.iterationValues,
-            iterationLabel: r.iterationLabel,
-            monitorResults: r.monitorResults,
-            logArchivePath: r.logArchivePath,
-            stageId: r.stageId,
-            stageName: r.stageName,
-          });
-        }
-        processedResultCountRef.current = job.results.length;
 
         // 处理状态变化
         if (prevJobStatusRef.current !== job.status) {
@@ -1016,6 +1048,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         processedLogCountRef.current = 0;
         lastLogSeqRef.current = -1;
         processedResultCountRef.current = 0;
+        lastResultFetchIterationRef.current = -1;
+        lastResultFetchStageRef.current = undefined;
+        terminalResultsLoadedRef.current = false;
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
@@ -1336,6 +1371,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         processedLogCountRef.current = 0;
         lastLogSeqRef.current = -1;
         processedResultCountRef.current = 0;
+        lastResultFetchIterationRef.current = -1;
+        lastResultFetchStageRef.current = undefined;
+        terminalResultsLoadedRef.current = false;
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
@@ -1457,6 +1495,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         processedLogCountRef.current = 0;
         lastLogSeqRef.current = -1;
         processedResultCountRef.current = 0;
+        lastResultFetchIterationRef.current = -1;
+        lastResultFetchStageRef.current = undefined;
+        terminalResultsLoadedRef.current = false;
         prevJobStatusRef.current = job.status;
         const scheduleHint = job.scheduledStartAt
           ? `，将于 ${new Date(job.scheduledStartAt).toLocaleString()} 自动开始`
