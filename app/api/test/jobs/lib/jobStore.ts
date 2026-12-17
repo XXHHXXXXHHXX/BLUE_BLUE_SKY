@@ -1465,6 +1465,24 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
       )
       : undefined;
     clone.resultSummary = buildResultSummary(allResults);
+    // 摘要视图的 config 只保留列表/恢复关联真正读到的字段。
+    // 真实数据里 stages/monitorCommands/adjustmentCommands 占 summary 载荷的绝大部分
+    //（525 个任务约 4.4MB，其中 stages 2.7MB、monitorCommands 0.87MB），
+    // 列表页只用 host/kind，恢复关联只用 host/currentStageIndex；完整配置由详情接口返回。
+    clone.config = {
+      ...job.config,
+      iterationParams: [],
+      adjustmentCommands: [],
+      monitorCommands: [],
+      envVars: [],
+      stages: job.config.stages?.map((s) => ({
+        ...s,
+        iterationParams: [],
+        adjustmentCommands: [],
+        monitorCommands: [],
+        envVars: [],
+      })),
+    } as JobConfig;
   } else if (!includeDataPoints) {
     // 内存中的采样点通常已落盘并清空，此时无需逐条复制结果对象（历史任务多时开销很大）
     if (job.results.length > 0 && hasInlineDataPoints(job.results)) {
