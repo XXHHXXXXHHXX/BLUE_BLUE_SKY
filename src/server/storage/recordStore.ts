@@ -513,11 +513,6 @@ export class RecordStore<T> {
     if (this.snapshotDirty) this.writeSnapshotNow();
   }
 
-  /** 仅落盘索引（记录已单条写入） */
-  flushIndexOnly(): void {
-    this.flushIndex();
-  }
-
   // ==================== 读 ====================
 
   getAll(): T[] {
@@ -679,20 +674,6 @@ export class RecordStore<T> {
     this.scheduleSnapshot();
   }
 
-  /** 批量写入（如导入、合并），逐条落盘后统一刷新索引与快照 */
-  putMany(records: T[]): void {
-    this.ensureLoaded();
-    for (const record of records) {
-      const normalized = this.options.normalize ? this.options.normalize(record) : record;
-      const id = this.options.idOf(normalized);
-      if (!id) continue;
-      this.writeRecord(normalized);
-      this.setEntry(id, this.buildEntry(normalized));
-    }
-    this.markIndexDirty();
-    this.scheduleSnapshot();
-  }
-
   /** 删除单条记录 */
   remove(id: string): boolean {
     this.ensureLoaded();
@@ -707,27 +688,6 @@ export class RecordStore<T> {
     this.markIndexDirty();
     this.scheduleSnapshot();
     return true;
-  }
-
-  removeMany(ids: string[]): number {
-    this.ensureLoaded();
-    let removed = 0;
-    for (const id of ids) {
-      if (!this.entries.has(id)) continue;
-      this.dropEntry(id);
-      try {
-        const filePath = this.recordPath(id);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      } catch {
-        // ignore
-      }
-      removed++;
-    }
-    if (removed > 0) {
-      this.markIndexDirty();
-      this.scheduleSnapshot();
-    }
-    return removed;
   }
 
   /** 整体替换（导入、合并等全量操作），会立即落盘快照 */

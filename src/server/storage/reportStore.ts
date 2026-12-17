@@ -1,7 +1,7 @@
 /**
  * 测试报告存储 - 基于通用记录存储引擎
  *
- * 对外仍暴露 loadReports / saveReports 等语义，但内部：
+ * 对外暴露单条读写与摘要查询，内部：
  * - 列表/搜索/分页走内存索引，只读取当前页的记录文件
  * - 新增/更新/删除只写单条记录文件
  * - test-reports.json 作为聚合快照定期重建，保证旧版本可读
@@ -127,11 +127,6 @@ export function getReportStore(): RecordStore<TestReportData> {
   return store;
 }
 
-/** 读取全部报告（全量语义，供导入/合并/AI 分析等场景使用） */
-export function loadReports(): TestReportData[] {
-  return getReportStore().getAll();
-}
-
 /** 摘要列表（只查索引，不读记录正文）
  *
  * AI 的 listReports 与前端列表都只需要名称/主机/分数统计；
@@ -145,14 +140,6 @@ export function loadReportSummaries(): Array<ReturnType<typeof summarizeReportFo
     return indexed.entries.map((e) => e.summary) as Array<ReturnType<typeof summarizeReportForList>>;
   }
   return store.getAll().map(summarizeReportForList);
-}
-
-/**
- * 保存全部报告（全量语义）。
- * 仅在导入、合并等整体替换场景使用；常规增删改请用 putReport/removeReport。
- */
-export function saveReports(reports: TestReportData[]): void {
-  getReportStore().replaceAll(reports);
 }
 
 /** 新增或更新单条报告 */
@@ -310,32 +297,5 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
         ? Math.max(...results.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
         : 0,
     },
-  };
-}
-
-/** 保存前剔除所有原始采样点，避免旧报告数据撑爆 JSON */
-export function stripReportDataPointsForSave(report: TestReportData): TestReportData {
-  const stripMr = (mr: ReportMonitorResultEntry): ReportMonitorResultEntry => ({
-    ...mr,
-    dataPoints: [],
-    dataPointsCount: mr.dataPointsCount ?? mr.dataPoints?.length ?? 0,
-  });
-
-  const stripMonitorResults = (monitorResults?: Record<string, ReportMonitorResultEntry>) => {
-    if (!monitorResults) return undefined;
-    const result: Record<string, ReportMonitorResultEntry> = {};
-    for (const [key, mr] of Object.entries(monitorResults)) {
-      result[key] = stripMr(mr);
-    }
-    return result;
-  };
-
-  return {
-    ...report,
-    monitorResults: stripMonitorResults(report.monitorResults),
-    results: report.results.map((r) => ({
-      ...r,
-      monitorResults: stripMonitorResults(r.monitorResults),
-    })),
   };
 }
