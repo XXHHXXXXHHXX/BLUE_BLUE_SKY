@@ -85,7 +85,6 @@ function parseSensorOutput(output: string): SensorData[] {
     }
   }
   
-  console.log(`[BMC] Parsed ${sensors.length} sensors from output`);
   return sensors;
 }
 
@@ -125,20 +124,14 @@ async function executeSSHCommand(config: BMCConfig, command: string): Promise<st
 async function fetchBMCSensors(config: BMCConfig): Promise<SensorData[]> {
   try {
     // 执行 ipmcget 命令获取 sensor 数据（使用 bash -l -c 加载环境变量）
-    console.log('[BMC] Executing sensor list command...');
+    // 监控页每 2 秒回环调用本接口，正常路径不打印日志，避免刷屏与无谓字符串切片。
     const output = await executeSSHCommand(config, "bash -l -c 'ipmcget -t sensor -d list'");
-    
+
     if (!output || output.trim().length === 0) {
       throw new Error('BMC returned empty response');
     }
-    
-    console.log('[BMC] Raw output length:', output.length);
-    console.log('[BMC] First 200 chars:', output.substring(0, 200));
-    
-    const sensors = parseSensorOutput(output);
-    console.log(`[BMC] Successfully parsed ${sensors.length} sensors`);
-    
-    return sensors;
+
+    return parseSensorOutput(output);
   } catch (error) {
     console.error('[BMC] Failed to fetch sensors via SSH:', error);
     throw error;
