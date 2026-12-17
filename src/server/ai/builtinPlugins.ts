@@ -41,12 +41,26 @@ const reportQueryPlugin: AiPlugin = {
   tools: [
     {
       name: 'listReports',
-      description: '获取测试报告列表，包含报告名称、主机、目录、样本数、分数范围等摘要',
-      inputSchema: z.object({}),
-      execute: async () => {
+      description:
+        '获取测试报告列表，包含报告名称、主机、目录、样本数、分数范围等摘要。' +
+        '报告很多时（真实数据 700+ 份）建议用 keyword 过滤或 limit 收窄，避免一次返回全部。',
+      inputSchema: z.object({
+        keyword: z.string().optional().describe('按报告名 / 主机 / 描述子串过滤（不区分大小写）'),
+        limit: z.number().int().min(1).max(2000).optional().describe('最多返回多少份，默认全部'),
+      }),
+      execute: async (args) => {
         try {
           // 摘要已随索引落盘：只查索引，避免为 710 份报告读取约 92MB 正文
-          return loadReportSummaries().map((s) => summarizeReport(s as Parameters<typeof summarizeReport>[0]));
+          let list = loadReportSummaries().map((s) => summarizeReport(s as Parameters<typeof summarizeReport>[0]));
+          const keyword = typeof args?.keyword === 'string' ? args.keyword.trim().toLowerCase() : '';
+          if (keyword) {
+            list = list.filter((r) =>
+              [r.name, r.host, r.description]
+                .some((field) => typeof field === 'string' && field.toLowerCase().includes(keyword)),
+            );
+          }
+          if (typeof args?.limit === 'number') list = list.slice(0, args.limit);
+          return list;
         } catch (err) {
           return { error: err instanceof Error ? err.message : 'listReports 失败' };
         }
