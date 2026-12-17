@@ -1481,6 +1481,7 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
         adjustmentCommands: [],
         monitorCommands: [],
         envVars: [],
+        logMonitorConfig: undefined,
       })),
     } as JobConfig;
   } else if (!includeDataPoints) {
