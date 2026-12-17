@@ -7,6 +7,7 @@ import {
   createJob,
   requestAbortJob,
   toJobView,
+  buildResultSummary,
   type JobConfig,
 } from '../../../app/api/test/jobs/lib/jobStore';
 import { runJob } from '../../../app/api/test/jobs/lib/jobRunner';
@@ -33,14 +34,28 @@ export function listJobs(limit = 20): Array<Record<string, unknown>> {
   }));
 }
 
-/** 任务详情（日志可选，默认只给最近 50 条） */
+/** 任务详情（日志可选，默认只给最近 50 条）
+ *
+ * 结果明细只保留最近 20 轮：真实大任务可达 972 轮 × 134 个监控命令，
+ * 整份返回序列化后数十 MB，既撑爆模型上下文又拖慢响应；
+ * 完整统计值仍通过 resultSummary 给出。
+ */
 export function getJobDetail(jobId: string, includeLogs = false): Record<string, unknown> | null {
   const job = getJob(jobId);
   if (!job) return null;
   const view = toJobView(job, { includeLogs: false, includeDataPoints: false });
+  const full = view as typeof view & { results?: unknown[]; stageResults?: Record<string, { results?: unknown[] }> };
   const logs = includeLogs ? job.logs.slice(-50) : undefined;
   return {
     ...view,
+    results: (full.results || []).slice(-20),
+    stageResults: full.stageResults
+      ? Object.fromEntries(
+          Object.entries(full.stageResults).map(([key, sr]) => [key, { ...sr, results: (sr.results || []).slice(-20) }]),
+        )
+      : undefined,
+    resultSummary: buildResultSummary(job.results.length > 0 ? job.results : []),
+    truncatedResults: (full.results || []).length > 20 ? true : undefined,
     ...(logs ? { logs } : {}),
   };
 }
