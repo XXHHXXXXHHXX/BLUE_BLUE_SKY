@@ -9,8 +9,15 @@ import { CPU_POWER_DOMAIN_FIELD_DEFS, buildCPUPowerDomains } from '../../../../s
 import { calculateEdgeLosses } from '../../../../src/services/lossCalculation';
 import { sanitizeTopologyData } from '../../../../src/utils/topologySanitize';
 
-/** 获取 BMC Sensor 数据（直接使用传入的配置） */
-async function fetchBMCSensorsWithConfig(bmcConfig: BMCConfig | null | undefined): Promise<{ sensors?: SensorData[]; error?: string; errorCode?: string }> {
+/** 获取 BMC Sensor 数据（直接使用传入的配置）
+ *
+ * selfOrigin：调用方（当前请求）的 origin。多个实例同机不同端口运行时（如测试用 5173、
+ * 正式用 3000），不能写死端口去回环请求，否则会打到另一个实例上。
+ */
+async function fetchBMCSensorsWithConfig(
+  bmcConfig: BMCConfig | null | undefined,
+  selfOrigin: string,
+): Promise<{ sensors?: SensorData[]; error?: string; errorCode?: string }> {
   if (!bmcConfig?.enabled) {
     return { error: 'BMC 未配置或未启用', errorCode: 'BMC_NOT_CONFIGURED' };
   }
@@ -18,7 +25,7 @@ async function fetchBMCSensorsWithConfig(bmcConfig: BMCConfig | null | undefined
     return { error: 'BMC 配置不完整，请检查 IP、用户名和密码', errorCode: 'BMC_CONFIG_INCOMPLETE' };
   }
   try {
-    const response = await fetch(`http://localhost:${process.env.PORT || 3000}/api/bmc/sensors?topologyId=direct`, {
+    const response = await fetch(`${selfOrigin}/api/bmc/sensors?topologyId=direct`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ bmcConfig }),
@@ -387,8 +394,8 @@ export async function POST(request: NextRequest) {
     
     console.log('[Poll] Data request received for topology:', topologyId || 'default');
     
-    // 获取 BMC Sensor 数据
-    const { sensors, error, errorCode } = await fetchBMCSensorsWithConfig(bmcConfig);
+    // 获取 BMC Sensor 数据；用当前请求的 origin 回环调用同实例（不依赖 PORT 环境变量）
+    const { sensors, error, errorCode } = await fetchBMCSensorsWithConfig(bmcConfig, request.nextUrl.origin);
     
     // 如果有错误（BMC 未配置等），返回错误信息
     if (error) {
