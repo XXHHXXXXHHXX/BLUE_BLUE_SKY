@@ -15,6 +15,7 @@ import {
 import { generateExcelReport, generatePPTReport } from '../../utils/aiReportGenerator';
 import {
   buildFolderTree,
+  getReportDataPoints,
   getReportDetail,
   loadFolders,
   loadReports,
@@ -64,7 +65,9 @@ const reportQueryPlugin: AiPlugin = {
     },
     {
       name: 'getReportDetail',
-      description: '获取指定报告的完整数据；原始采样点会被聚合为平均值与计数，避免数据过长',
+      description:
+        '获取指定报告的完整数据；每轮每列的原始采样点会被聚合为平均值与计数（避免数据过长）。' +
+        '要看某个监控列的详细采样点，用 getReportDataPoints 指定 iteration 与 commandId。',
       inputSchema: z.object({ reportId: z.string() }),
       execute: async (args) => {
         try {
@@ -72,6 +75,31 @@ const reportQueryPlugin: AiPlugin = {
           return detail ?? { error: '报告不存在' };
         } catch (err) {
           return { error: err instanceof Error ? err.message : 'getReportDetail 失败' };
+        }
+      },
+    },
+    {
+      name: 'getReportDataPoints',
+      description:
+        '读取报告某一轮某个监控列的原始采样点（timestamp/value/raw，按时间顺序）。' +
+        '先用 getReportDetail 确认 iteration 与 monitorResults 里的 commandId，再调用本工具；' +
+        '点数超过 limit 时等间距抽样，返回 downsampled=true 与 total 总数。',
+      inputSchema: z.object({
+        reportId: z.string(),
+        iteration: z.number().int().describe('第几轮（从 1 开始，取 results[].iteration 的值）'),
+        commandId: z.string().describe('监控列 id，即 results[].monitorResults 的 key'),
+        limit: z.number().int().min(1).max(1000).optional().describe('最多返回多少点，默认 200，最多 1000'),
+      }),
+      execute: async (args) => {
+        try {
+          return getReportDataPoints(
+            String(args.reportId),
+            Number(args.iteration),
+            String(args.commandId),
+            typeof args.limit === 'number' ? args.limit : 200,
+          );
+        } catch (err) {
+          return { error: err instanceof Error ? err.message : 'getReportDataPoints 失败' };
         }
       },
     },

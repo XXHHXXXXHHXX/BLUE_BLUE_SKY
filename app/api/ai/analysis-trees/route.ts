@@ -92,13 +92,17 @@ export async function POST(request: NextRequest) {
     if (reports.length > 0) {
       const files = writeReportsToDir(reports, rootDir);
       const fileList = files
-        .map((f) => `- ${f.reportName}: ${f.csvFile}（${f.rows} 行，列：${f.columns.join(', ')}）`)
+        .map((f) => {
+          const samples = f.samplesFile ? `；原始采样点见 ${f.samplesFile}（${f.samplesRows} 行）` : '';
+          return `- ${f.reportName}: ${f.csvFile}（${f.rows} 行，列：${f.columns.join(', ')}）${samples}`;
+        })
         .join('\n');
       root.turns = [
         {
           role: 'assistant',
           content:
             `已选中 ${reports.length} 份报告，数据已写入工作目录，可直接读取分析：\n${fileList}\n` +
+            '`.csv` 是每轮一行的汇总（监控列只有平均值），`.samples.csv` 是每个监控列的原始采样点长表。' +
             '索引汇总在 reports-index.json。请告诉我你想分析什么、想论证什么结论，我会剖析数据、选择合适的图并画出结果。',
           createdAt: Date.now(),
         },

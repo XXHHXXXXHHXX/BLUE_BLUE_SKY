@@ -2,7 +2,14 @@
 import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { getReportById, loadReports, loadFolders, type TestReportData, type ReportFolderData } from '../storage/reportStore';
+import {
+  getReportById,
+  loadReports,
+  loadFolders,
+  REPORTS_DATA_DIR,
+  type TestReportData,
+  type ReportFolderData,
+} from '../storage/reportStore';
 
 const PYTHON_SCRIPT = path.join(process.cwd(), 'src', 'utils', 'analysis_engine.py');
 
@@ -143,6 +150,80 @@ export function getReportDetail(reportId: string): Record<string, unknown> | nul
         : undefined,
     })),
   } as Record<string, unknown>;
+}
+
+/** 读取报告某一轮某个监控列的原始采样点
+ *
+ * 报告对象里只保留平均值与计数，逐点数据在
+ * `.data/reports/<reportId>/dataPoints/iteration-<iteration>-<commandId>.json`。
+ * 这里按需读取，并可做等间距抽样，避免一次把几十万点塞给模型。
+ */
+export function getReportDataPoints(
+  reportId: string,
+  iteration: number,
+  commandId: string,
+  limit = 200,
+): {
+  reportId: string;
+  iteration: number;
+  commandId: string;
+  commandName?: string;
+  averageValue?: number;
+  total: number;
+  returned: number;
+  downsampled: boolean;
+  points: Array<{ index: number; timestamp: string; value: number; raw: string }>;
+} | { error: string } {
+  const report = getReportById(reportId);
+  if (!report) return { error: '报告不存在' };
+  const result = (report.results || []).find((r) => r.iteration === iteration);
+  if (!result) return { error: `第 ${iteration} 轮不存在` };
+  const mr = result.monitorResults?.[commandId];
+  if (!mr) {
+    const names = Object.values(result.monitorResults || {}).map((m) => `${m.commandId}(${m.commandName})`);
+    return { error: `监控列 ${commandId} 不存在；可选：${names.join('、') || '无'}` };
+  }
+
+  let points: Array<{ timestamp: string; value: number; raw: string }> = mr.dataPoints || [];
+  if (points.length === 0) {
+    const file = path.join(
+      REPORTS_DATA_DIR,
+      report.id,
+      'dataPoints',
+      `iteration-${iteration}-${commandId}.json`,
+    );
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as typeof points;
+      if (Array.isArray(parsed)) points = parsed;
+    } catch {
+      points = [];
+    }
+  }
+
+  const total = points.length;
+  const max = Math.max(1, Math.min(1000, Math.floor(limit) || 200));
+  let picked = points.map((p, i) => ({ index: i, timestamp: p.timestamp, value: p.value, raw: p.raw }));
+  if (total > max) {
+    // 等间距抽样，保留首尾，避免丢趋势
+    const step = (total - 1) / (max - 1);
+    picked = Array.from({ length: max }, (_, i) => {
+      const idx = Math.round(i * step);
+      const p = points[idx];
+      return { index: idx, timestamp: p.timestamp, value: p.value, raw: p.raw };
+    });
+  }
+
+  return {
+    reportId: report.id,
+    iteration,
+    commandId,
+    commandName: mr.commandName,
+    averageValue: mr.averageValue,
+    total,
+    returned: picked.length,
+    downsampled: total > max,
+    points: picked,
+  };
 }
 
 /** 调用 Python 智能分析引擎（XGBoost + SHAP） */

@@ -21,8 +21,11 @@ export const dataPlugin: AiPlugin = {
     '工作区确实没有数据时，明确告诉用户「工作目录没有数据文件」，并给出如何导入（选择报告或上传文件）的步骤，不要继续盲找。' +
     '不要上来就画。选图时主动拦截经典错误：小样本不要画均值柱（用散点/逐点），不要用双 Y 轴，' +
     '饼图只用于不超过 5~6 类的占比，Y 轴不要不当截断，类别不要连成折线。' +
-    '工作目录里通常有 reports-index.json 以及每份报告的 .csv/.json，可直接 readFile 读取；' +
-    '用 profileData 传 csv 的相对路径做剖析。画图用画布工具 renderChart 等。',
+    '工作目录里通常有 reports-index.json 以及每份报告的 .csv/.json/.samples.csv：' +
+    '`.csv` 是每轮一行的汇总（监控列只有平均值），`.samples.csv` 是原始采样点长表（每点一行，' +
+    '列含 iteration/commandId/commandName/index/timestamp/value/averageValue）。' +
+    '用户要看某个监控列的详细采样、逐点波动或画采样曲线时，必须读 `.samples.csv`，不要拿均值当逐点数据。' +
+    '可直接 readFile 读取，用 profileData 传 csv 的相对路径做剖析。画图用画布工具 renderChart 等。',
   tools: [
     {
       name: 'profileData',

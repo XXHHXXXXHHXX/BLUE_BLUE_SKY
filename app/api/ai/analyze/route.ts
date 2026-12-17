@@ -11,6 +11,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { runAgentStream, SSE_HEADERS } from '@/src/server/ai/agentRuntime';
 import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
 import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
+import { ensureSamplesFiles } from '@/src/server/ai/reportToCsv';
+import { getReportById } from '@/src/server/storage/reportStore';
 import type { AnalysisTree } from '@/src/types/analysisTree';
 
 export async function POST(request: NextRequest) {
@@ -61,6 +63,13 @@ export async function POST(request: NextRequest) {
     // 模型会照着提示反复找文件、查报告列表，白白烧掉好几轮。
     let workspaceHint = '';
     if (workspaceRoot) {
+      // 老分析树目录里只有汇总 CSV（监控列只有均值），进来时补一次原始采样点长表，
+      // 让「看某个监控列的详细采样」在旧树上也能用；已存在的会跳过。
+      try {
+        ensureSamplesFiles(workspaceRoot, getReportById);
+      } catch {
+        /* 补写失败不影响分析 */
+      }
       const { readdirSync, existsSync } = await import('fs');
       let files: string[] = [];
       try {
@@ -74,10 +83,12 @@ export async function POST(request: NextRequest) {
         ? `你的工作目录里有这些文件：${files.join('、')}。` +
           '分析前先用 listDataFiles 看可分析的数据（非 CSV 用 listDirectory 看全部），' +
           '再用 profileData 剖析（列类型/样本/分布/相关），然后结合用户想论证的结论选图（renderChart 等）画出，不要凭空编造数据。' +
-          '若需要的文件不在列表里，再考虑用 readFile 按文件名读取。'
+          '若需要的文件不在列表里，再考虑用 readFile 按文件名读取。' +
+          '注意：`.csv` 是每轮一行的汇总（监控列只有平均值），`.samples.csv` 是每个监控列的原始采样点长表（每点一行）；' +
+          '用户问某个监控列的逐点采样、波动或要画采样曲线时，读 `.samples.csv`，或对已选报告用 getReportDataPoints（reportId+iteration+commandId）。'
         : '你的工作目录当前是空的（没有任何数据文件）。' +
-          '如果用户提到报告，用 listReports + getReportDetail 取数据，再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；' +
-          '不要在工作目录里反复找文件。';
+          '如果用户提到报告，用 listReports + getReportDetail 取数据；需要某个监控列的逐点采样时用 getReportDataPoints（reportId+iteration+commandId）；' +
+          '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。';
     }
     const fullExtra = [extraSystem, workspaceHint].filter(Boolean).join('\n\n') || undefined;
 

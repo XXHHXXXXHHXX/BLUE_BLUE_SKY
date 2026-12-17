@@ -1,14 +1,19 @@
 /** 把测试报告导出成可分析的表格文件（写入 AI 工作目录）
  *
- * 产出两种文件：
+ * 产出三种文件：
  * - `<report>.csv`：每轮一行，列为 iteration、power、score、命名分数、迭代参数及监控项平均值
+ * - `<report>.samples.csv`：原始采样点长表（每点一行：iteration / 监控列 / 时间 / 数值 / 原始文本），
+ *   用于查看每个监控列的详细采样，而不是只能看到均值
  * - `<report>.json`：完整 report 对象（含 config、environment），供需要细节时读取
+ *
+ * 采样点存在 `REPORTS_DATA_DIR/<reportId>/dataPoints/iteration-<n>-<commandId>.json`；
+ * 报告对象里只保留平均与计数，所以这里按需从磁盘读取并拼成长表。
  *
  * AI 拿到这些文件后可用 readFile / 数据分析工具直接剖析。
  */
 import fs from 'fs';
 import path from 'path';
-import type { TestReportData } from '../storage/reportStore';
+import { REPORTS_DATA_DIR, type TestReportData } from '../storage/reportStore';
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -57,6 +62,126 @@ export function buildReportCsv(report: TestReportData): string {
   return lines.join('\n');
 }
 
+/** 读取报告某一轮某个监控命令的原始采样点
+ *
+ * 报告对象里只保留 averageValue / dataPointsCount，采样点单独落在
+ * `.data/reports/<reportId>/dataPoints/iteration-<iteration>-<commandId>.json`。
+ * 老数据可能仍内联在 mr.dataPoints 里，优先用内存里的。
+ */
+function readReportDataPoints(
+  reportId: string,
+  iteration: number,
+  commandId: string,
+  inline?: Array<{ timestamp: string; value: number; raw: string }>,
+): Array<{ timestamp: string; value: number; raw: string }> {
+  if (inline && inline.length > 0) return inline;
+  const file = path.join(REPORTS_DATA_DIR, reportId, 'dataPoints', `iteration-${iteration}-${commandId}.json`);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as Array<{ timestamp: string; value: number; raw: string }>;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 原始采样点长表：每个采样点一行
+ *
+ * 列：iteration, commandId, commandName, index, timestamp, value, raw, averageValue
+ * - index 是该监控列在本轮内的采样序号，便于按时间顺序看图；
+ * - averageValue 是该轮该列的均值，方便和逐点值对照。
+ *
+ * 为什么单独一个文件：主 CSV 是「每轮一行」，只能看到均值；
+ * 想看每个监控列的详细采样必须逐点展开，否则模型只能拿到均值。
+ */
+export function buildReportSamplesCsv(report: TestReportData): { csv: string; rows: number } {
+  const headers = ['iteration', 'commandId', 'commandName', 'index', 'timestamp', 'value', 'raw', 'averageValue'];
+  const lines = [headers.map(csvCell).join(',')];
+  const results = Array.isArray(report.results) ? report.results : [];
+  for (const r of results) {
+    if (!r.monitorResults) continue;
+    for (const [commandId, mr] of Object.entries(r.monitorResults)) {
+      if (!mr) continue;
+      const count = mr.dataPointsCount ?? mr.dataPoints?.length ?? 0;
+      if (!count) continue;
+      const points = readReportDataPoints(report.id, r.iteration, commandId, mr.dataPoints);
+      if (points.length === 0) continue;
+      points.forEach((p, i) => {
+        lines.push(
+          [
+            r.iteration,
+            commandId,
+            mr.commandName || commandId,
+            i,
+            p.timestamp,
+            p.value,
+            p.raw,
+            mr.averageValue,
+          ]
+            .map(csvCell)
+            .join(','),
+        );
+      });
+    }
+  }
+  return { csv: lines.join('\n'), rows: lines.length - 1 };
+}
+
+/** 给已有工作目录补生成原始采样点长表
+ *
+ * 早期版本只写了汇总 CSV，老分析树的目录里没有 `.samples.csv`。
+ * 这里按 reports-index.json 补写一次（已存在的跳过），让老树也能看到逐点采样。
+ * 返回补写数量；任何失败都静默跳过，不影响正常分析。
+ */
+export function ensureSamplesFiles(
+  dir: string,
+  loadReport: (id: string) => TestReportData | undefined,
+): number {
+  const indexPath = path.join(dir, 'reports-index.json');
+  if (!fs.existsSync(indexPath)) return 0;
+  type IndexEntry = { id?: string; csv?: string; samples?: string; samplesRows?: number };
+  let parsed: { reports?: IndexEntry[] };
+  try {
+    parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { reports?: IndexEntry[] };
+  } catch {
+    return 0;
+  }
+  const entries = Array.isArray(parsed.reports) ? parsed.reports : [];
+  let written = 0;
+  for (const entry of entries) {
+    if (!entry.id || entry.samples) continue;
+    const samplesFile = `${String(entry.csv || entry.id).replace(/\.csv$/i, '')}.samples.csv`;
+    const samplesPath = path.join(dir, samplesFile);
+    if (fs.existsSync(samplesPath)) {
+      entry.samples = samplesFile;
+      continue;
+    }
+    const report = loadReport(entry.id);
+    if (!report) continue;
+    const samples = buildReportSamplesCsv(report);
+    if (samples.rows === 0) continue;
+    try {
+      fs.writeFileSync(samplesPath, samples.csv, 'utf-8');
+      entry.samples = samplesFile;
+      entry.samplesRows = samples.rows;
+      written++;
+    } catch {
+      /* 磁盘/权限问题跳过 */
+    }
+  }
+  if (written > 0) {
+    try {
+      fs.writeFileSync(
+        indexPath,
+        JSON.stringify({ generatedAt: new Date().toISOString(), reports: entries }, null, 2),
+        'utf-8',
+      );
+    } catch {
+      /* 索引写失败不影响已生成的文件 */
+    }
+  }
+  return written;
+}
+
 /** 文件名安全化 */
 function safeName(name: string): string {
   return (name || 'report').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
@@ -66,6 +191,9 @@ export interface WrittenReportFile {
   reportId: string;
   reportName: string;
   csvFile: string;
+  /** 原始采样点长表（每点一行）；没有采样点时为 undefined */
+  samplesFile?: string;
+  samplesRows?: number;
   jsonFile: string;
   rows: number;
   columns: string[];
@@ -78,10 +206,14 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
   for (const report of reports) {
     const base = safeName(report.name);
     const csvFile = `${base}.csv`;
+    const samplesFile = `${base}.samples.csv`;
     const jsonFile = `${base}.json`;
     const csv = buildReportCsv(report);
     fs.writeFileSync(path.join(dir, csvFile), csv, 'utf-8');
     fs.writeFileSync(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
+    // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值
+    const samples = buildReportSamplesCsv(report);
+    if (samples.rows > 0) fs.writeFileSync(path.join(dir, samplesFile), samples.csv, 'utf-8');
     const header = csv.split('\n')[0] || '';
     out.push({
       reportId: report.id,
@@ -90,11 +222,21 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
       jsonFile,
       rows: Math.max(0, (report.results?.length || 0)),
       columns: header ? header.split(',') : [],
+      ...(samples.rows > 0 ? { samplesFile, samplesRows: samples.rows } : {}),
     });
   }
   // 索引与已有内容合并（往同一节点追加报告时不能冲掉前面报告的索引）
   const indexPath = path.join(dir, 'reports-index.json');
-  type IndexEntry = { name: string; id: string; csv: string; json: string; rows: number; columns: string[] };
+  type IndexEntry = {
+    name: string;
+    id: string;
+    csv: string;
+    samples?: string;
+    samplesRows?: number;
+    json: string;
+    rows: number;
+    columns: string[];
+  };
   let previous: IndexEntry[] = [];
   try {
     if (fs.existsSync(indexPath)) {
@@ -114,6 +256,7 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
       json: r.jsonFile,
       rows: r.rows,
       columns: r.columns,
+      ...(r.samplesFile ? { samples: r.samplesFile, samplesRows: r.samplesRows } : {}),
     });
   }
   const index = {
