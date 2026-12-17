@@ -458,7 +458,6 @@ export const useTestJobStore = create<TestJobState>((set, get) => ({
       const query = params.toString();
       const res = await fetch(`/api/test/jobs${query ? `?${query}` : ''}`);
       const data = await res.json();
-      console.log('[testJobStore] fetchJobs response:', data.success, 'jobs count:', (data.jobs || []).length);
       if (data.success) {
         set({
           jobs: data.jobs || [],
