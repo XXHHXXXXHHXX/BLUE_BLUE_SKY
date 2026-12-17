@@ -82,7 +82,8 @@ const ReportPicker: React.FC<ReportPickerProps> = ({
 
   useEffect(() => {
     if (open) {
-      fetchReports();
+      // 选择器只需要名称/主机/轮数，摘要模式避免拉取几百 MB 的每轮明细
+      fetchReports({ summary: true });
       setSelectedKeys(selectedIdsRef.current);
       const defaultId = 'uncategorized';
       setExpandedKeys((prev) => Array.from(new Set([...prev, defaultId])));
@@ -205,7 +206,9 @@ const ReportPicker: React.FC<ReportPickerProps> = ({
       title: '数据点',
       key: 'dataPoints',
       width: 90,
-      render: (_: unknown, record: TestReport) => <Tag>{record.results.length} 个</Tag>,
+      render: (_: unknown, record: TestReport) => (
+        <Tag>{record.resultSummary?.count ?? record.results.length} 个</Tag>
+      ),
     },
     {
       title: '阶段',

@@ -241,6 +241,51 @@ export function stripReportForList(report: TestReportData): TestReportData {
   };
 }
 
+/** 报告列表摘要（轻量）：只保留选择器/列表需要的字段与统计值
+ *
+ * 真实数据下单份报告的 results[].monitorResults 元数据可达上百 KB，
+ * 全量拉 710 份约 92MB。分析页只用到名称、轮数、主机等，摘要后约 1.2MB。
+ */
+export function summarizeReportForList(report: TestReportData): TestReportData & {
+  resultSummary: { count: number; scoreNames: string[]; bestScores: Record<string, number> };
+} {
+  const results = Array.isArray(report.results) ? report.results : [];
+  const scoreNames: string[] = [];
+  const seen = new Set<string>();
+  for (const r of results) {
+    for (const name of Object.keys(r.scores || {})) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        scoreNames.push(name);
+      }
+    }
+  }
+  const bestScores: Record<string, number> = {};
+  for (const name of scoreNames) {
+    let best = -Infinity;
+    for (const r of results) {
+      const v = r.scores?.[name];
+      if (typeof v === 'number' && v > best) best = v;
+    }
+    if (Number.isFinite(best)) bestScores[name] = best;
+  }
+  return {
+    id: report.id,
+    name: report.name,
+    description: report.description,
+    folderId: report.folderId,
+    createdAt: report.createdAt,
+    config: report.config,
+    jobId: report.jobId,
+    stageId: report.stageId,
+    stageName: report.stageName,
+    environment: report.environment,
+    // 明细不随列表返回；需要用轮次数据时按 id 取单份报告
+    results: [],
+    resultSummary: { count: results.length, scoreNames, bestScores },
+  };
+}
+
 /** 保存前剔除所有原始采样点，避免旧报告数据撑爆 JSON */
 export function stripReportDataPointsForSave(report: TestReportData): TestReportData {
   const stripMr = (mr: ReportMonitorResultEntry): ReportMonitorResultEntry => ({

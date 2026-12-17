@@ -31,6 +31,8 @@ export interface TestReport {
     step?: number;
   };
   results: TestResult[];
+  /** 摘要模式下的统计值（此时 results 为空数组） */
+  resultSummary?: { count: number; scoreNames: string[]; bestScores: Record<string, number> };
   /** 关联的原始任务ID，用于日志下载 */
   jobId?: string;
   chartData?: {
@@ -73,6 +75,8 @@ export interface FetchReportsOptions {
   limit?: number;
   /** 起始偏移 */
   offset?: number;
+  /** 摘要模式：只回名称/配置/轮数与分数统计，不返回每轮明细（选择器、分析页用） */
+  summary?: boolean;
 }
 
 interface TestReportState {
@@ -280,6 +284,7 @@ export const useTestReportStore = create<TestReportState>()(
         if (opts.keyword) params.set('keyword', opts.keyword);
         if (opts.limit !== undefined) params.set('limit', String(opts.limit));
         if (opts.offset !== undefined) params.set('offset', String(opts.offset));
+        if (opts.summary) params.set('summary', 'true');
         const query = params.toString();
 
         const [reportsRes, foldersRes] = await Promise.all([

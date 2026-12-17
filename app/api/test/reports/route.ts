@@ -18,6 +18,7 @@ import {
   collectFolderIds,
   buildFolderCounts,
   stripReportForList,
+  summarizeReportForList,
   type TestReportData,
 } from '../../../../src/server/storage/reportStore';
 
@@ -200,9 +201,13 @@ export async function GET(request: NextRequest) {
   // 索引过滤 + 搜索 + 排序 + 分页，只读取当前页的记录文件
   const result = store.query({ filter, keyword, offset, limit });
 
+  // 摘要模式：只回选择器/列表需要的字段 + 统计值。
+  // 分析页每次全量拉报告，真实数据下带结果明细约 92MB，摘要后约 1.2MB。
+  const summary = searchParams.get('summary') === 'true';
+
   return NextResponse.json({
     success: true,
-    reports: result.items.map(stripReportForList),
+    reports: result.items.map((r) => (summary ? summarizeReportForList(r) : stripReportForList(r))),
     total: result.total,
     offset: result.offset,
     limit: result.limit,

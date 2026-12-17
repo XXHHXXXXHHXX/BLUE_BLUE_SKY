@@ -68,6 +68,11 @@ const EMPTY_APPROVALS: ApprovalLite[] = [];
 /** 分析树回传模型的完整对话轮数下限；实际轮数按输入预算伸缩，避免上下文翻倍 */
 const MAX_CHAIN_TURNS = 10;
 
+/** 报告轮数：摘要模式下 results 为空，用服务端统计值 */
+function reportCount(r: { results?: unknown[]; resultSummary?: { count: number } }): number {
+  return r.resultSummary?.count ?? (Array.isArray(r.results) ? r.results.length : 0);
+}
+
 interface StreamEvent {
   type: string;
   text?: string;
@@ -286,7 +291,8 @@ export default function AnalysisPage() {
 
   useEffect(() => {
     void treeStore.fetchTrees();
-    void fetchReports();
+    // 分析页只需要报告名/配置/轮数，用摘要模式：真实数据下全量明细约 92MB，摘要约 1.2MB
+    void fetchReports({ summary: true });
     void getModelCapabilities(); // 提前拉取预算，首轮请求就能按真实窗口裁剪
     /* eslint-disable-next-line */
   }, []);
@@ -377,7 +383,7 @@ export default function AnalysisPage() {
       const picked = reports.filter((r) => pickerKeys.includes(r.id));
       const summary =
         '已选择以下报告作为分析对象，等待你的分析：\n' +
-        picked.map((r) => `- ${r.name}（${r.results?.length || 0} 轮结果）`).join('\n');
+        picked.map((r) => `- ${r.name}（${reportCount(r)} 轮结果）`).join('\n');
       const tree = await treeStore.createTree({
         title: requestedTitle || (picked.length === 1 ? picked[0].name : `${picked.length} 份报告分析`),
         reportIds: pickerKeys,
@@ -1580,7 +1586,7 @@ export default function AnalysisPage() {
           value={pickerKeys}
           onChange={setPickerKeys}
           optionFilterProp="label"
-          options={reports.map((r) => ({ value: r.id, label: `${r.name}（${r.results?.length || 0} 轮）` }))}
+          options={reports.map((r) => ({ value: r.id, label: `${r.name}（${reportCount(r)} 轮）` }))}
           maxTagCount={4}
         />
         <Table
@@ -1592,7 +1598,7 @@ export default function AnalysisPage() {
           dataSource={reports}
           columns={[
             { title: '报告名称', dataIndex: 'name', ellipsis: true },
-            { title: '轮数', width: 80, render: (_: unknown, r: (typeof reports)[number]) => r.results?.length || 0 },
+            { title: '轮数', width: 80, render: (_: unknown, r: (typeof reports)[number]) => reportCount(r) },
             { title: '创建时间', dataIndex: 'createdAt', width: 160, render: (v: string) => String(v || '').replace('T', ' ').slice(0, 16) },
           ]}
         />
@@ -1643,7 +1649,7 @@ export default function AnalysisPage() {
           optionFilterProp="label"
           options={reports.map((r) => ({
             value: r.id,
-            label: `${r.name}（${r.results?.length || 0} 轮）${activeTree?.reportIds.includes(r.id) ? ' · 已在树中' : ''}`,
+            label: `${r.name}（${reportCount(r)} 轮）${activeTree?.reportIds.includes(r.id) ? ' · 已在树中' : ''}`,
           }))}
           maxTagCount={4}
         />
