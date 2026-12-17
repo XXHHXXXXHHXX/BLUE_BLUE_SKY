@@ -52,10 +52,6 @@ export function loadAllSerialTemplates(): SerialTemplateRecord[] {
   return [...BUILTIN_SERIAL_TEMPLATES, ...loadUserSerialTemplates()];
 }
 
-export function findSerialTemplate(id: string): SerialTemplateRecord | undefined {
-  return loadAllSerialTemplates().find((t) => t.id === id);
-}
-
 export interface SerialTemplatePayload {
   kind: 'code' | 'dsl';
   code?: string;
