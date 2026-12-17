@@ -1,7 +1,7 @@
 /** 共享存储 - 使用文件系统持久化 - 支持多拓扑管理 */
 import fs from 'fs';
 import path from 'path';
-import type { TopologyNode, TopologyExportData, BMCConfig } from '../../../src/types/topology';
+import type { TopologyExportData, BMCConfig } from '../../../src/types/topology';
 
 /** 全局监控状态 */
 export interface GlobalMonitorState {
@@ -664,73 +664,6 @@ export const store = {
 };
 
 // ========== 工具函数 ==========
-export function generateFluctuation(baseValue: number, percent = 5): number {
-  const fluctuation = (Math.random() - 0.5) * 2 * (baseValue * percent / 100);
-  return Math.max(0, baseValue + fluctuation);
-}
-
-export function updateNodeData(nodes: TopologyNode[]): TopologyNode[] {
-  return nodes.map(node => {
-    const newNode = JSON.parse(JSON.stringify(node));
-    const data = newNode.data as Record<string, unknown>;
-    const nodeType = data.nodeType as string;
-    
-    switch (nodeType) {
-      case 'fan': {
-        const fanData = data.fanData as { rpm: number; power: number } | undefined;
-        if (fanData) {
-          fanData.rpm = Math.round(generateFluctuation(fanData.rpm, 3));
-          fanData.power = generateFluctuation(fanData.power, 5);
-        }
-        break;
-      }
-      case 'cpu': {
-        const cpuData = data.cpuData as { 
-          power: number; 
-          temperature: number; 
-          powerDomains?: Array<{ name: string; voltage: number; current: number; power: number }>;
-          amuEvents?: unknown[];
-        } | undefined;
-        if (cpuData) {
-          cpuData.power = generateFluctuation(cpuData.power, 10);
-          cpuData.temperature = generateFluctuation(cpuData.temperature, 5);
-          
-          if (cpuData.powerDomains && cpuData.powerDomains.length > 0) {
-            cpuData.powerDomains.forEach(domain => {
-              if (domain.voltage !== undefined) domain.voltage = generateFluctuation(domain.voltage, 3);
-              if (domain.current !== undefined) domain.current = generateFluctuation(domain.current, 5);
-              if (domain.voltage !== undefined && domain.current !== undefined) {
-                domain.power = +(domain.voltage * domain.current).toFixed(2);
-              }
-            });
-            cpuData.power = +cpuData.powerDomains.reduce((sum, d) => sum + (d.power ?? 0), 0).toFixed(2);
-          }
-        }
-        break;
-      }
-      case 'psu':
-      case 'ac': {
-        const sourceData = data.sourceData as { outputPower: number; efficiency: number; temperature: number } | undefined;
-        if (sourceData) {
-          sourceData.outputPower = generateFluctuation(sourceData.outputPower, 5);
-          sourceData.efficiency = generateFluctuation(sourceData.efficiency, 2);
-          sourceData.temperature = generateFluctuation(sourceData.temperature, 3);
-        }
-        break;
-      }
-      case 'busbar': {
-        const sourceData = data.sourceData as { busbarPower: number } | undefined;
-        if (sourceData) {
-          sourceData.busbarPower = generateFluctuation(sourceData.busbarPower, 5);
-        }
-        break;
-      }
-    }
-    
-    return newNode;
-  });
-}
-
 // 初始化时执行迁移
 ensureDataDir();
 if (fs.existsSync(LEGACY_TOPOLOGY_FILE)) {
