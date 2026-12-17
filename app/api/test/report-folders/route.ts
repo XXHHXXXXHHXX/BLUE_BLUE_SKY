@@ -57,7 +57,14 @@ function migrateData() {
   // 报告侧的 folderId / testSuite 归一化由记录存储引擎在加载时完成
 }
 
+/** 迁移与默认目录创建是幂等的，而目录列表每次加载报告都会请求一次；
+ *  原实现每次读 3 遍 test-report-folders.json。改为进程内只做一次。 */
+const FOLDERS_INIT_KEY = '__blue_sky_report_folder_route_init__';
+
 function ensureDefaultFolder() {
+  const g = globalThis as Record<string, unknown>;
+  if (g[FOLDERS_INIT_KEY]) return;
+  g[FOLDERS_INIT_KEY] = true;
   const folders = loadFolders();
   migrateData();
   if (!folders.some((f) => f.id === DEFAULT_FOLDER_ID)) {
