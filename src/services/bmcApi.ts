@@ -5,6 +5,7 @@ import type { CPUData, MemoryData, DiskData, FanData, IOData, CardData, MgmtBoar
 import { CPU_POWER_DOMAIN_FIELD_DEFS, buildCPUPowerDomains } from '../types/power';
 import type { SensorData as BMCSensorData } from '../../app/api/bmc/sensors/route';
 import { refreshNodeData, refreshEdgeData } from './mockData';
+import { buildSensorLookup, evaluateBmcExpression } from '../utils/bmcExpression';
 
 
 /** 获取所有节点最新数据 */
@@ -60,6 +61,8 @@ async function fetchAllNodeDataFromBMC(
   const sensors = topologyId ? await fetchAllSensorsFromBackend(topologyId) : [];
   
   const updatedNodes: TopologyNode[] = [];
+  // sensors 一次性建查找表，避免每个节点每个字段都线性扫一遍
+  const sensorLookup = buildSensorLookup(sensors);
 
   for (const node of currentNodes) {
     const fieldMappings = node.data.apiConfig?.fieldMappings;
@@ -68,7 +71,7 @@ async function fetchAllNodeDataFromBMC(
     // 如果有字段映射配置（含电源域字段映射），使用新的字段映射方式
     if ((fieldMappings && fieldMappings.length > 0) ||
         (powerDomainFieldMappings && powerDomainFieldMappings.length > 0)) {
-      const updatedNode = applyFieldMappings(node, sensors);
+      const updatedNode = applyFieldMappings(node, sensorLookup);
       updatedNodes.push(updatedNode);
       continue;
     }
@@ -80,49 +83,10 @@ async function fetchAllNodeDataFromBMC(
   return updatedNodes;
 }
 
-/** 解析并计算 BMC Sensor 表达式
- * 支持简单二元运算，如 "CPU0 PWR/POWER2"、"CPU0 PWR + CPU1 PWR"
- * 如果任一 sensor 不存在或值为 null，或除数为 0，返回 null
- */
-function evaluateBmcExpression(expression: string, sensors: BMCSensorData[]): number | null {
-  const trimmed = expression.trim();
-  if (!trimmed) return null;
-
-  // 尝试匹配二元运算表达式：左侧 运算符 右侧
-  const match = trimmed.match(/^(.+?)\s*([+\-*/])\s*(.+)$/);
-  if (match) {
-    const [, leftExpr, op, rightExpr] = match;
-    const leftSensor = sensors.find(
-      s => s.sensorName.toLowerCase().trim() === leftExpr.toLowerCase().trim()
-    );
-    const rightSensor = sensors.find(
-      s => s.sensorName.toLowerCase().trim() === rightExpr.toLowerCase().trim()
-    );
-
-    if (leftSensor?.value == null || rightSensor?.value == null) {
-      return null;
-    }
-
-    const leftVal = Number(leftSensor.value);
-    const rightVal = Number(rightSensor.value);
-
-    switch (op) {
-      case '+': return leftVal + rightVal;
-      case '-': return leftVal - rightVal;
-      case '*': return leftVal * rightVal;
-      case '/': return rightVal !== 0 ? leftVal / rightVal : null;
-    }
-  }
-
-  // 无运算符，按普通 sensor 名称匹配
-  const sensor = sensors.find(
-    s => s.sensorName.toLowerCase().trim() === trimmed.toLowerCase()
-  );
-  return sensor?.value != null ? Number(sensor.value) : null;
-}
-
-/** 应用字段映射到节点 - 根据节点类型映射到对应的数据结构 */
-function applyFieldMappings(node: TopologyNode, sensors: BMCSensorData[]): TopologyNode {
+function applyFieldMappings(
+  node: TopologyNode,
+  sensorLookup: ReturnType<typeof buildSensorLookup>
+): TopologyNode {
   const fieldMappings = node.data.apiConfig?.fieldMappings || [];
   const powerDomainFieldMappings = node.data.apiConfig?.powerDomainFieldMappings || [];
   const nodeType = node.data.nodeType;
@@ -137,14 +101,14 @@ function applyFieldMappings(node: TopologyNode, sensors: BMCSensorData[]): Topol
   for (const mapping of fieldMappings) {
     const { fieldKey, bmcField } = mapping;
     
-    const value = evaluateBmcExpression(bmcField, sensors);
+    const value = evaluateBmcExpression(bmcField, sensorLookup);
     mappedData[fieldKey] = value;
   }
   
   // CPU 电源域字段映射同样求值（用于"电源域详情"弹窗）
   for (const mapping of powerDomainFieldMappings) {
     const { fieldKey, bmcField } = mapping;
-    const value = evaluateBmcExpression(bmcField, sensors);
+    const value = evaluateBmcExpression(bmcField, sensorLookup);
     mappedData[fieldKey] = value;
   }
   
