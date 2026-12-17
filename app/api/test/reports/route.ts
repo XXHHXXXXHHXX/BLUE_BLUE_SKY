@@ -4,7 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import { getJob } from '../jobs/lib/jobStore';
 import { buildScoreSeries } from '../../../../src/utils/scoreParsing';
-import { yieldToEventLoop, readJsonArrayAsync } from '../../../../src/server/storage/asyncIo';
+import { yieldToEventLoop, readJsonArrayAsync, writeJsonArrayAsync } from '../../../../src/server/storage/asyncIo';
 import {
   DEFAULT_FOLDER_ID,
   REPORTS_DATA_DIR,
@@ -232,27 +232,6 @@ export async function GET(request: NextRequest) {
   });
 }
 
-/** 流式写入 JSON 数组（异步），避免单次 JSON.stringify 超长并让出事件循环 */
-async function writeJsonArray(filePath: string, items: unknown[]) {
-  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-  const stream = fs.createWriteStream(filePath);
-  const write = (chunk: string) =>
-    new Promise<void>((resolve, reject) => {
-      stream.write(chunk, (err) => (err ? reject(err) : resolve()));
-    });
-  try {
-    await write('[');
-    for (let i = 0; i < items.length; i += 1) {
-      if (i > 0) await write(',');
-      await write(JSON.stringify(items[i]));
-      if (i % 200 === 199) await yieldToEventLoop();
-    }
-    await write(']');
-  } finally {
-    await new Promise<void>((resolve) => stream.end(resolve));
-  }
-}
-
 /** POST /api/test/reports - 保存报告 */
 export async function POST(request: NextRequest) {
   try {
@@ -356,7 +335,7 @@ export async function POST(request: NextRequest) {
           if (allPoints.length > 0) {
             try {
               const filePath = path.join(reportDataDir, `iteration-${r.iteration}-${key}.json`);
-              await writeJsonArray(filePath, allPoints);
+              await writeJsonArrayAsync(filePath, allPoints);
             } catch (err) {
               console.error(`[Reports API] Failed to save dataPoints for iteration ${r.iteration} command ${key}:`, err);
             }

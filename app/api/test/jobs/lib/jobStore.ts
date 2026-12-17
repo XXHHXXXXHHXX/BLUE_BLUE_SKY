@@ -6,7 +6,11 @@ import type { SerialMonitorConfig } from '../../../../../src/types/serial';
 import { normalizeSerialMonitorCommands } from '../../../../../src/server/storage/serialTemplateStore';
 import type { HuoyanJobConfig, HuoyanRunState } from '../../../../../src/types/huoyan';
 import type { FactorMiningResult } from '../../../../../src/utils/factorMining';
-import { yieldToEventLoop } from '../../../../../src/server/storage/asyncIo';
+import {
+  yieldToEventLoop,
+  readJsonArrayAsync,
+  writeJsonArrayAsync,
+} from '../../../../../src/server/storage/asyncIo';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const JOBS_FILE = path.join(DATA_DIR, 'test-jobs.json');
@@ -1034,35 +1038,6 @@ function getIterationDataPointsFile(jobId: string, iteration: number, commandId:
   return path.join(getJobDataPointsDir(jobId), `iteration-${iteration}-${commandId}.json`);
 }
 
-async function writeJsonArray(filePath: string, data: unknown[]): Promise<void> {
-  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
-  const stream = fs.createWriteStream(filePath);
-  const write = (chunk: string) =>
-    new Promise<void>((resolve, reject) => {
-      stream.write(chunk, (err) => (err ? reject(err) : resolve()));
-    });
-  try {
-    await write('[');
-    for (let i = 0; i < data.length; i += 1) {
-      if (i > 0) await write(',');
-      await write(JSON.stringify(data[i]));
-      if (i % 200 === 199) await yieldToEventLoop();
-    }
-    await write(']');
-  } finally {
-    await new Promise<void>((resolve) => stream.end(resolve));
-  }
-}
-
-async function readJsonArray<T>(filePath: string): Promise<T[]> {
-  try {
-    const raw = await fs.promises.readFile(filePath, 'utf-8');
-    return JSON.parse(raw) as T[];
-  } catch {
-    return [];
-  }
-}
-
 export interface MonitorDataPoint {
   timestamp: string;
   value: number;
@@ -1158,7 +1133,7 @@ export async function persistIterationMonitorDataPoints(
     if (mr.dataPoints && mr.dataPoints.length > 0) {
       const filePath = getIterationDataPointsFile(jobId, iteration, key, stageId);
       // 异步流式写入，避免大采样点数组同步落盘阻塞事件循环
-      await writeJsonArray(filePath, mr.dataPoints);
+      await writeJsonArrayAsync(filePath, mr.dataPoints);
     }
   }
 }
@@ -1591,7 +1566,7 @@ export async function updateJobCustomAvgRanges(
 
       let points = mr.dataPoints;
       if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-        points = await readJsonArray(getIterationDataPointsFile(jobId, result.iteration, commandId));
+        points = await readJsonArrayAsync(getIterationDataPointsFile(jobId, result.iteration, commandId));
       }
 
       if (points && points.length > 0) {
@@ -1611,7 +1586,7 @@ export async function updateJobCustomAvgRanges(
 
           let points = mr.dataPoints;
           if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-            points = await readJsonArray(getIterationDataPointsFile(jobId, result.iteration, commandId));
+            points = await readJsonArrayAsync(getIterationDataPointsFile(jobId, result.iteration, commandId));
           }
 
           if (points && points.length > 0) {
