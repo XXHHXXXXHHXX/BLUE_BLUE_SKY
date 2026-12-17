@@ -453,7 +453,13 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ success: false, message: result.message }, { status: 404 });
       }
       const report = getReportById(id);
-      return NextResponse.json({ success: true, message: result.message, report, customAvgRanges: report?.customAvgRanges });
+      // 列表语义只需要摘要：整份报告（最大 1.6MB）会让一次「应用均值范围」多传上兆数据
+      return NextResponse.json({
+        success: true,
+        message: result.message,
+        report: report ? summarizeReportForList(report) : undefined,
+        customAvgRanges: report?.customAvgRanges,
+      });
     }
 
     normalizeReportFolders();
