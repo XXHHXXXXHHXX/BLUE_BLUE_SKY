@@ -54,6 +54,18 @@ async function fetchBMCSensorsWithConfig(
 /** 根据字段映射更新节点数据 - 映射到对应的数据结构 */
 function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData[]): TopologyNode[] {
   const sensorLookup = buildSensorLookup(sensors);
+  // 电源域字段集合与各节点类型无关，提到循环外只建一次
+  const domainKeys = new Set(CPU_POWER_DOMAIN_FIELD_DEFS.map((f) => f.fieldKey));
+  const fixedKeysByType = new Map<string, Set<string>>();
+  const fixedKeysOf = (nodeType: string | undefined) => {
+    const key = nodeType || '';
+    let set = fixedKeysByType.get(key);
+    if (!set) {
+      set = new Set((FIXED_FIELD_DEFS[key] || []).map((f) => f.fieldKey));
+      fixedKeysByType.set(key, set);
+    }
+    return set;
+  };
   return nodes.map(node => {
     const fieldMappings = node.data.apiConfig?.fieldMappings;
     const powerDomainFieldMappings = node.data.apiConfig?.powerDomainFieldMappings;
@@ -135,8 +147,7 @@ function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData
     }
 
     // 将自定义字段（不在 FIXED_FIELD_DEFS 中、且非电源域字段）的值写入 displayMetrics
-    const fixedKeys = new Set((FIXED_FIELD_DEFS[nodeType || ''] || []).map((f) => f.fieldKey));
-    const domainKeys = new Set(CPU_POWER_DOMAIN_FIELD_DEFS.map((f) => f.fieldKey));
+    const fixedKeys = fixedKeysOf(nodeType);
     const customMappings = (fieldMappings || []).filter((m) => !fixedKeys.has(m.fieldKey) && !domainKeys.has(m.fieldKey));
     if (customMappings.length > 0) {
       // displayMetrics 原地写入前先复制，避免污染共享的原节点
