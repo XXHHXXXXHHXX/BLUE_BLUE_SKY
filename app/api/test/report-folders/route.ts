@@ -65,8 +65,10 @@ function ensureDefaultFolder() {
   const g = globalThis as Record<string, unknown>;
   if (g[FOLDERS_INIT_KEY]) return;
   g[FOLDERS_INIT_KEY] = true;
-  const folders = loadFolders();
+  // 先迁移再读：迁移会把 uncategorized-xxx 改名并写盘，若先读快照，
+  // 下面的默认目录判断会基于过期数据，可能把旧目录又写回去或重复插入默认目录。
   migrateData();
+  const folders = loadFolders();
   if (!folders.some((f) => f.id === DEFAULT_FOLDER_ID)) {
     const now = new Date().toISOString();
     folders.push({
