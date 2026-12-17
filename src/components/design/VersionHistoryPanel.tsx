@@ -12,7 +12,7 @@ import {
   CloseOutlined,
 } from '@ant-design/icons';
 import { useDesignTopologyStore } from '../../stores/designTopologyStore';
-import type { TopologyVersion } from '../../services/topologyPersistence';
+import type { TopologyVersionSummary } from '../../services/backendApi';
 
 const { Text } = Typography;
 const { TextArea } = Input;
@@ -24,7 +24,7 @@ interface VersionHistoryPanelProps {
 
 const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({ open, onClose }) => {
   const { getVersions, rollbackToVersion, updateVersionMeta, deleteVersion, clearVersionHistory } = useDesignTopologyStore();
-  const [versions, setVersions] = useState<TopologyVersion[]>([]);
+  const [versions, setVersions] = useState<TopologyVersionSummary[]>([]);
 
   // 编辑状态：哪个版本正在编辑
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -67,7 +67,7 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({ open, onClose
     message.success('版本历史已清空');
   }, [clearVersionHistory, refresh]);
 
-  const startEdit = useCallback((v: TopologyVersion) => {
+  const startEdit = useCallback((v: TopologyVersionSummary) => {
     setEditingId(v.id);
     setEditLabel(v.label);
     setEditNotes(v.notes || '');
@@ -202,7 +202,7 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({ open, onClose
                       </Space>
                     ) : (
                       <span>
-                        {v.isAutoSave ? (
+                        {v.isAuto ? (
                           <Tag color="blue">自动</Tag>
                         ) : (
                           <Tag color="green">手动</Tag>
@@ -215,7 +215,7 @@ const VersionHistoryPanel: React.FC<VersionHistoryPanelProps> = ({ open, onClose
                   description={
                     <div>
                       <div style={{ fontSize: 12, color: '#999' }}>
-                        {formatTime(v.timestamp)} · {v.data.nodes?.length ?? 0} 节点 · {v.data.edges?.length ?? 0} 连线
+                        {formatTime(v.timestamp)} · {v.nodeCount} 节点 · {v.edgeCount} 连线
                       </div>
                       {!isEditing && v.notes && (
                         <div style={{

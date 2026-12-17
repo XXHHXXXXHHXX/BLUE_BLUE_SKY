@@ -323,15 +323,26 @@ export async function resetTopology(topologyId?: string | null): Promise<boolean
 
 // ==================== 版本历史 API ====================
 
-/** 获取版本历史列表 */
-export async function fetchVersions(topologyId?: string | null): Promise<TopologyVersion[]> {
+/** 版本历史摘要（列表展示用：不含每个版本的完整拓扑数据） */
+export interface TopologyVersionSummary {
+  id: string;
+  label: string;
+  notes?: string;
+  timestamp: string;
+  isAuto: boolean;
+  nodeCount: number;
+  edgeCount: number;
+}
+
+/** 获取版本历史列表（摘要） */
+export async function fetchVersions(topologyId?: string | null): Promise<TopologyVersionSummary[]> {
   try {
-    const url = topologyId 
+    const base = topologyId
       ? `${API_BASE_URL}/topologies/${topologyId}/versions`
       : `${API_BASE_URL}/topology/versions`;
-    const response = await fetch(url);
+    const response = await fetch(`${base}?summary=true`);
     if (!response.ok) throw new Error('Failed to fetch versions');
-    const result: BackendResponse<TopologyVersion[]> = await response.json();
+    const result: BackendResponse<TopologyVersionSummary[]> = await response.json();
     return result.success ? result.data : [];
   } catch (error) {
     console.error('Fetch versions failed:', error);

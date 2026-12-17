@@ -26,7 +26,24 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     }
     
     const versions = versionsStore.getVersions(id);
-    
+
+    // 摘要模式：版本历史面板只需要名称/时间/节点数，不需要每个版本内嵌的完整拓扑。
+    // 真实数据下 50 个版本 × 完整拓扑约 2MB，摘要后仅约 10KB。
+    if (new URL(request.url).searchParams.get('summary') === 'true') {
+      return NextResponse.json({
+        success: true,
+        data: versions.map((v) => ({
+          id: v.id,
+          label: v.label,
+          notes: v.notes,
+          timestamp: v.timestamp,
+          isAuto: v.isAuto,
+          nodeCount: v.data?.nodes?.length ?? 0,
+          edgeCount: v.data?.edges?.length ?? 0,
+        })),
+      });
+    }
+
     return NextResponse.json({
       success: true,
       data: versions

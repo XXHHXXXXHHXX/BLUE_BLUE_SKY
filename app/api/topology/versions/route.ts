@@ -3,11 +3,30 @@ import { NextRequest, NextResponse } from 'next/server';
 import { versionsStore, topologiesStore, type TopologyVersion } from '../../lib/store';
 
 // GET /api/topology/versions - 获取当前拓扑的版本列表
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     const currentId = topologiesStore.getCurrentId();
     const versions = versionsStore.getVersions(currentId);
-    
+
+    // 摘要模式：同上，避免把每个版本的完整拓扑一起返回（50 个版本约 2MB）
+    if (new URL(request.url).searchParams.get('summary') === 'true') {
+      return NextResponse.json({
+        success: true,
+        data: versions.map((v) => ({
+          id: v.id,
+          label: v.label,
+          notes: v.notes,
+          timestamp: v.timestamp,
+          isAuto: v.isAuto,
+          nodeCount: v.data?.nodes?.length ?? 0,
+          edgeCount: v.data?.edges?.length ?? 0,
+        })),
+        meta: {
+          topologyId: currentId
+        }
+      });
+    }
+
     return NextResponse.json({
       success: true,
       data: versions,

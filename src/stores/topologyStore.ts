@@ -24,7 +24,7 @@ import {
   updateTopology as updateTopologyBackend,
   deleteTopology as deleteTopologyBackend,
   fetchTopologyById,
-  type TopologyVersion,
+  type TopologyVersionSummary,
   type TopologyMeta,
 } from '../services/backendApi';
 import { useMonitorStore } from './monitorStore';
@@ -96,7 +96,7 @@ interface TopologyState {
   loadFromBackend: () => Promise<void>;
   saveToBackend: () => Promise<boolean>;
   saveManual: (label?: string) => Promise<void>;
-  getVersions: () => Promise<TopologyVersion[]>;
+  getVersions: () => Promise<TopologyVersionSummary[]>;
   rollbackToVersion: (versionId: string) => Promise<boolean>;
   updateVersionMeta: (versionId: string, label: string, notes?: string) => Promise<boolean>;
   deleteVersion: (versionId: string) => Promise<void>;
