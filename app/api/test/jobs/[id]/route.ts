@@ -21,6 +21,8 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   const { searchParams } = new URL(request.url);
   const includeLogs = searchParams.get('includeLogs') !== 'false';
   const includeDataPoints = searchParams.get('includeDataPoints') !== 'false';
+  // 结果明细：详情页轮询时置 false，只取状态/进度/新增日志；迭代推进或终态时再拉完整结果
+  const includeResults = searchParams.get('includeResults') !== 'false';
   // 增量日志：logsAfterSeq 表示前端已收到的最大日志序号，只返回其后的新增日志
   const logsAfterSeqParam = Number(searchParams.get('logsAfterSeq'));
   const logsAfterSeq = Number.isFinite(logsAfterSeqParam) && logsAfterSeqParam >= 0
@@ -31,7 +33,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     ? Math.floor(logsLimitParam)
     : undefined;
 
-  const view = toJobView(job, { includeLogs, includeDataPoints, logsAfterSeq, logsLimit });
+  const view = toJobView(job, { includeLogs, includeDataPoints, logsAfterSeq, logsLimit, includeResults });
   // 服务端当前最大日志序号与总条数，便于前端维护增量游标
   const logsTotal = job.logs.length;
   const lastLogSeq = job.logs.length > 0 ? job.logs[job.logs.length - 1].seq : undefined;
@@ -48,6 +50,7 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         includeDataPoints: false,
         logsAfterSeq,
         logsLimit,
+        includeResults,
       });
       return NextResponse.json({ success: true, job: fallback, logsTotal, lastLogSeq });
     }

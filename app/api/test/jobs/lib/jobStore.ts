@@ -1354,6 +1354,8 @@ export interface JobViewOptions {
   logsAfterSeq?: number;
   /** 仅返回最近 N 条日志（未指定 logsAfterSeq 时的兜底上限） */
   logsLimit?: number;
+  /** 是否返回结果明细；详情页每秒轮询时置 false，只在迭代推进时再拉完整结果 */
+  includeResults?: boolean;
 }
 
 /** 由结果数组计算列表页所需的统计摘要 */
@@ -1400,9 +1402,29 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
     summary = false,
     logsAfterSeq,
     logsLimit,
+    includeResults = true,
   } = options;
   const needsLogWindow = logsAfterSeq !== undefined || logsLimit !== undefined;
-  if (includeLogs && includeDataPoints && !summary && !needsLogWindow) return job;
+  if (includeLogs && includeDataPoints && !summary && !needsLogWindow && includeResults) return job;
+
+  // 只要结果明细：详情页高频轮询用（大任务结果可达数十 MB，避免每秒重复传输）
+  if (!includeResults && !summary) {
+    const clone: Job = { ...job };
+    clone.results = [];
+    clone.stageResults = job.stageResults
+      ? Object.fromEntries(
+        Object.entries(job.stageResults).map(([key, sr]) => [key, { ...sr, results: [] }]),
+      )
+      : undefined;
+    if (!includeLogs) clone.logs = [];
+    else if (needsLogWindow) {
+      let logs = job.logs;
+      if (logsAfterSeq !== undefined) logs = logs.filter((l) => (l.seq ?? 0) > logsAfterSeq);
+      if (logsLimit !== undefined && logs.length > logsLimit) logs = logs.slice(-logsLimit);
+      clone.logs = logs;
+    }
+    return clone;
+  }
 
   const clone: Job = { ...job };
 

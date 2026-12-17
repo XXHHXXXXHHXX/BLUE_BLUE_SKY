@@ -67,6 +67,24 @@ export default function JobDetailPage() {
   const lastLogSeqRef = useRef<number>(-1);
   const [shellOutput, setShellOutput] = useState<string[]>([]);
 
+  /** 已加载到的迭代进度与终态结果标记：用于判断是否需要重新拉完整结果 */
+  const lastIterationRef = useRef<number>(-1);
+  const terminalResultsLoadedRef = useRef(false);
+
+  /** 拉取完整结果（不含日志），合并进当前 job */
+  const loadFullResults = async () => {
+    try {
+      const res = await fetch(`/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false`);
+      const data = await res.json();
+      if (data.success && data.job) {
+        const full = data.job as Job;
+        setJob((prev) => (prev ? { ...prev, results: full.results, stageResults: full.stageResults } : full));
+      }
+    } catch (err) {
+      console.error('Failed to load full results:', err);
+    }
+  };
+
   const refetchJob = async () => {
     try {
       // 同样使用增量日志，避免与轮询合并时重复追加
@@ -107,9 +125,10 @@ export default function JobDetailPage() {
 
     const poll = async () => {
       try {
-        // 增量拉取：只取上次之后的新日志（首次 lastLogSeqRef=-1 时取全量，仍受服务端上限约束）
+        // 增量拉取：只取上次之后的新日志（首次 lastLogSeqRef=-1 时取全量，仍受服务端上限约束）。
+        // 结果明细默认不随每秒轮询传输（大任务可达数十 MB），只在迭代推进/终态时单独拉一次。
         const res = await fetch(
-          `/api/test/jobs/${jobId}?includeLogs=true&includeDataPoints=false&logsAfterSeq=${lastLogSeqRef.current}`
+          `/api/test/jobs/${jobId}?includeLogs=true&includeDataPoints=false&includeResults=false&logsAfterSeq=${lastLogSeqRef.current}`
         );
         const data = await res.json();
         if (!data.success) return;
@@ -120,10 +139,21 @@ export default function JobDetailPage() {
           if (!prev) return fetchedJob;
           return {
             ...fetchedJob,
+            results: prev.results,
+            stageResults: prev.stageResults,
             logs: [...prev.logs, ...(fetchedJob.logs || [])],
           };
         });
         setLoading(false);
+
+        // 迭代推进或进入终态时，拉一次完整结果（含本轮明细）
+        const iterChanged = fetchedJob.progress.currentIteration !== lastIterationRef.current;
+        const terminal = isTerminal(fetchedJob.status);
+        if (iterChanged || (terminal && !terminalResultsLoadedRef.current)) {
+          lastIterationRef.current = fetchedJob.progress.currentIteration;
+          if (terminal) terminalResultsLoadedRef.current = true;
+          void loadFullResults();
+        }
 
         // 处理新增日志并推送到 shell 输出
         if (fetchedJob.logs && fetchedJob.logs.length > 0) {
