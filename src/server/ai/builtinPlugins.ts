@@ -93,7 +93,7 @@ const reportQueryPlugin: AiPlugin = {
       }),
       execute: async (args) => {
         try {
-          return getReportDataPoints(
+          return await getReportDataPoints(
             String(args.reportId),
             Number(args.iteration),
             String(args.commandId),

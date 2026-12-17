@@ -2,6 +2,7 @@
 import { spawn, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { readJsonArrayAsync } from '../storage/asyncIo';
 import {
   getReportById,
   loadFolders,
@@ -190,12 +191,12 @@ export function getReportDetail(reportId: string): Record<string, unknown> | nul
  * `.data/reports/<reportId>/dataPoints/iteration-<iteration>-<commandId>.json`。
  * 这里按需读取，并可做等间距抽样，避免一次把几十万点塞给模型。
  */
-export function getReportDataPoints(
+export async function getReportDataPoints(
   reportId: string,
   iteration: number,
   commandId: string,
   limit = 200,
-): {
+): Promise<{
   reportId: string;
   iteration: number;
   commandId: string;
@@ -205,7 +206,7 @@ export function getReportDataPoints(
   returned: number;
   downsampled: boolean;
   points: Array<{ index: number; timestamp: string; value: number; raw: string }>;
-} | { error: string } {
+} | { error: string }> {
   const report = getReportById(reportId);
   if (!report) return { error: '报告不存在' };
   const result = (report.results || []).find((r) => r.iteration === iteration);
@@ -224,12 +225,9 @@ export function getReportDataPoints(
       'dataPoints',
       `iteration-${iteration}-${commandId}.json`,
     );
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as typeof points;
-      if (Array.isArray(parsed)) points = parsed;
-    } catch {
-      points = [];
-    }
+    // 异步读取：采样点文件可能有几十万点，同步读取会卡住其他请求
+    const parsed = await readJsonArrayAsync<{ timestamp: string; value: number; raw: string }>(file);
+    if (parsed.length > 0) points = parsed;
   }
 
   const total = points.length;
