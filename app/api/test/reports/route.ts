@@ -474,7 +474,8 @@ export async function PATCH(request: NextRequest) {
     if (environment !== undefined) report.environment = environment;
     putReport(report);
 
-    return NextResponse.json({ success: true, report });
+    // 同上：改名/移动目录只需回摘要，前端本来也是本地合并这几项
+    return NextResponse.json({ success: true, report: summarizeReportForList(report) });
   } catch (error) {
     const msg = error instanceof Error ? error.message : '更新失败';
     console.error('[Reports API] Update error:', msg);
