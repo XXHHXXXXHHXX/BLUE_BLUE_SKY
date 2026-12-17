@@ -24,9 +24,9 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const RECORDS_ROOT = path.join(DATA_DIR, 'records');
 const INDEX_ROOT = path.join(DATA_DIR, '.index');
 
-/** 6：索引摘要里的报告 config 参数只留 name（5 为去掉 values，4 为去掉 adjustmentCommands，
- *  3 为只保留列表所需字段，2 为新增 summary 字段）；版本不一致时从快照/记录重建一次 */
-const INDEX_VERSION = 6;
+/** 7：报告摘要参数仅保留 name（5 去掉 values、4 去掉 adjustmentCommands、
+ *  3 只保留列表字段、2 新增 summary）；版本不一致时从快照/记录重建一次 */
+const INDEX_VERSION = 7;
 
 export interface RecordIndexEntry {
   id: string;
