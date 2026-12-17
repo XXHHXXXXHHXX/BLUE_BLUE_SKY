@@ -462,7 +462,9 @@ export class RecordStore<T> {
             if (i > 0) await write(',');
             const record = records[i];
             const payload = this.options.serialize ? this.options.serialize(record) : record;
-            await write(JSON.stringify(payload, null, 2));
+            // 紧凑 JSON：快照只被 JSON.parse 读取，无人阅读缩进；
+            // 真实数据下报告快照 137MB，缩进两格会让体积与序列化耗时明显变大。
+            await write(JSON.stringify(payload));
             if (i % 20 === 19) await new Promise<void>((resolve) => setImmediate(resolve));
           }
           await write(']');
