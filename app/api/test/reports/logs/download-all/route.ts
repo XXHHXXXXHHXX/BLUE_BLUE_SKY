@@ -75,7 +75,9 @@ export async function GET(request: NextRequest) {
       await yieldToEventLoop();
     }
 
-    const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    // 各轮次本身已是 zip / tar.gz，再 DEFLATE 一遍几乎压不动却要重复解压+压缩全部数据
+    // （多轮大日志可达数百 MB，纯 CPU 浪费）。直接 STORE 打包，体积几乎相同、耗时大幅下降。
+    const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
     const buffer = Buffer.from(zipBuffer);
     const downloadName = `${reportId}-logs-all.zip`;
 
