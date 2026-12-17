@@ -1576,41 +1576,40 @@ export async function updateJobCustomAvgRanges(
   job.customAvgRanges = { ...job.customAvgRanges, ...ranges };
   job.updatedAt = new Date().toISOString();
 
-  for (const result of job.results) {
-    if (!result.monitorResults) continue;
+  // 流水线任务的 stageResults[*].results 与 job.results 是同一批结果对象的引用，
+  // 处理过一次的结果不再重复读文件（原实现会对同一条结果读两遍采样点）。
+  const handled = new Set<object>();
+  const applyRanges = async (result: JobResult, stageId?: string) => {
+    if (!result.monitorResults || handled.has(result)) return;
+    handled.add(result);
     for (const [commandId, range] of Object.entries(ranges)) {
       const mr = result.monitorResults[commandId];
       if (!mr) continue;
 
       let points = mr.dataPoints;
       if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-        points = await readJsonArrayAsync(getIterationDataPointsFile(jobId, result.iteration, commandId));
+        // 必须带 stageId：流水线各阶段独立落盘在 stage-<id>/ 子目录，
+        // 不带会读到别的阶段同号轮次的文件（原实现漏传）。
+        points = await readJsonArrayAsync(
+          getIterationDataPointsFile(jobId, result.iteration, commandId, stageId),
+        );
       }
 
       if (points && points.length > 0) {
         mr.averageValue = calculateAverageFromPoints(points, range.avgStart, range.avgEnd);
       }
     }
+  };
+
+  for (const result of job.results) {
+    await applyRanges(result, result.stageId);
     await yieldToEventLoop();
   }
 
   if (job.stageResults) {
     for (const stageResult of Object.values(job.stageResults)) {
       for (const result of stageResult.results) {
-        if (!result.monitorResults) continue;
-        for (const [commandId, range] of Object.entries(ranges)) {
-          const mr = result.monitorResults[commandId];
-          if (!mr) continue;
-
-          let points = mr.dataPoints;
-          if ((!points || points.length === 0) && mr.dataPointsCount && mr.dataPointsCount > 0) {
-            points = await readJsonArrayAsync(getIterationDataPointsFile(jobId, result.iteration, commandId));
-          }
-
-          if (points && points.length > 0) {
-            mr.averageValue = calculateAverageFromPoints(points, range.avgStart, range.avgEnd);
-          }
-        }
+        await applyRanges(result, result.stageId ?? stageResult.stageId);
         await yieldToEventLoop();
       }
     }
