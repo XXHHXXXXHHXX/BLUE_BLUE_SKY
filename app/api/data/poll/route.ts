@@ -1,7 +1,7 @@
 /** 数据轮询 API - 支持按拓扑ID查询和字段映射 */
 import { NextRequest, NextResponse } from 'next/server';
 import { topologyStore } from '../../lib/store';
-import type { SensorData } from '../../bmc/sensors/route';
+import { fetchBMCSensors, type SensorData } from '../../../../src/server/bmc/sensorSource';
 import type { TopologyNode, BMCConfig } from '../../../../src/types/topology';
 import { FIXED_FIELD_DEFS } from '../../../../src/types/topology';
 import type { CPUData, MemoryData, DiskData, FanData, IOData, CardData, SensorData as SensorNodeData, MgmtBoardData, SourceData } from '../../../../src/types/power';
@@ -12,12 +12,12 @@ import { buildSensorLookup, evaluateBmcExpression } from '../../../../src/utils/
 
 /** 获取 BMC Sensor 数据（直接使用传入的配置）
  *
- * selfOrigin：调用方（当前请求）的 origin。多个实例同机不同端口运行时（如测试用 5173、
- * 正式用 3000），不能写死端口去回环请求，否则会打到另一个实例上。
+ * 直接在进程内调用采集函数，不再回环 HTTP 请求 `/api/bmc/sensors`：
+ * 监控页每 2 秒轮询一次，回环会多一次网络往返，并把上百条 sensor
+ * 先序列化再解析一遍。采集逻辑本身与 BMC 端口无关，不存在多实例歧义。
  */
 async function fetchBMCSensorsWithConfig(
   bmcConfig: BMCConfig | null | undefined,
-  selfOrigin: string,
 ): Promise<{ sensors?: SensorData[]; error?: string; errorCode?: string }> {
   if (!bmcConfig?.enabled) {
     return { error: 'BMC 未配置或未启用', errorCode: 'BMC_NOT_CONFIGURED' };
@@ -26,28 +26,22 @@ async function fetchBMCSensorsWithConfig(
     return { error: 'BMC 配置不完整，请检查 IP、用户名和密码', errorCode: 'BMC_CONFIG_INCOMPLETE' };
   }
   try {
-    const response = await fetch(`${selfOrigin}/api/bmc/sensors?topologyId=direct`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ bmcConfig }),
-    });
-    const result = await response.json();
-    if (!result.success) {
-      return {
-        error: result.message || '获取 BMC 数据失败',
-        errorCode: result.error || 'BMC_ERROR'
-      };
-    }
-    if (Array.isArray(result.data)) {
-      return { sensors: result.data };
+    const sensors = await fetchBMCSensors(bmcConfig);
+    if (Array.isArray(sensors)) {
+      return { sensors };
     }
     return { error: '无效的 BMC 响应数据', errorCode: 'INVALID_DATA' };
   } catch (error) {
-    console.error('[Poll] Failed to fetch BMC sensors:', error);
-    return {
-      error: error instanceof Error ? error.message : '获取 BMC 数据失败',
-      errorCode: 'BMC_ERROR'
-    };
+    const message = error instanceof Error ? error.message : '获取 BMC 数据失败';
+    const errorCode = message.includes('ECONNREFUSED')
+      ? 'BMC_CONNECTION_REFUSED'
+      : message.includes('authentication') || message.includes('Authentication')
+        ? 'BMC_AUTH_FAILED'
+        : message.includes('timeout') || message.includes('Timeout')
+          ? 'BMC_TIMEOUT'
+          : 'BMC_ERROR';
+    console.error('[Poll] Failed to fetch BMC sensors:', message);
+    return { error: message, errorCode };
   }
 }
 
@@ -364,7 +358,7 @@ export async function POST(request: NextRequest) {
     const bmcConfig = body.bmcConfig as BMCConfig | undefined | null;
     
     // 获取 BMC Sensor 数据；用当前请求的 origin 回环调用同实例（不依赖 PORT 环境变量）
-    const { sensors, error, errorCode } = await fetchBMCSensorsWithConfig(bmcConfig, request.nextUrl.origin);
+    const { sensors, error, errorCode } = await fetchBMCSensorsWithConfig(bmcConfig);
     
     // 如果有错误（BMC 未配置等），返回错误信息
     if (error) {
