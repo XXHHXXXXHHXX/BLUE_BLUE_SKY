@@ -504,7 +504,11 @@ export const topologyStore = {
         return cached.data;
       }
     }
-    const data = loadJsonFile<TopologyExportData>(filePath, defaultTopology);
+    // 文件不存在时返回默认拓扑的独立副本：共享 defaultTopology 会让调用方
+    // 的就地修改（如监控轮询更新节点数据）污染模块级常量
+    const data = stat
+      ? loadJsonFile<TopologyExportData>(filePath, defaultTopology)
+      : JSON.parse(JSON.stringify(defaultTopology)) as TopologyExportData;
     if (stat) topologyCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
     return data;
   },
