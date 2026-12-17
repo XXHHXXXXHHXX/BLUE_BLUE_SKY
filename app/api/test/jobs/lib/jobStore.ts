@@ -879,10 +879,13 @@ export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archiv
     (job) => !options.category || jobCategoryOf(job) === options.category,
   );
 
-  // 归档清单：按月份倒序，统计各月任务数（不受筛选条件影响）
+  // 归档清单：按月份倒序，统计各月任务数（不受筛选条件影响）。
+  // 归档键在这里算一次并缓存，下面的归档范围过滤直接复用（原实现会重新解析每条 createdAt）。
   const counts = new Map<string, number>();
+  const archiveKeyById = new Map<string, string>();
   for (const job of categoryJobs) {
     const key = archiveKeyOf(job);
+    archiveKeyById.set(job.id, key);
     counts.set(key, (counts.get(key) || 0) + 1);
   }
   const archives: JobArchive[] = Array.from(counts.entries())
@@ -899,7 +902,7 @@ export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archiv
   let scoped = categoryJobs;
   if (archive !== 'all') {
     const target = archive === 'current' ? current : archive;
-    scoped = scoped.filter((job) => archiveKeyOf(job) === target);
+    scoped = scoped.filter((job) => archiveKeyById.get(job.id) === target);
   }
 
   // 关键字：任务名 / ID / 目标主机
@@ -918,20 +921,21 @@ export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archiv
     scoped = scoped.filter((job) => (job.config.host || '').toLowerCase().includes(host));
   }
 
+  // 创建时间戳只解析一次：区间过滤与排序都复用它
+  //（原实现过滤时解析一次、排序比较中又反复解析，任务多时是 O(n log n) 次 Date 解析）。
+  const createdTime = new Map<string, number>();
+  for (const job of scoped) createdTime.set(job.id, new Date(job.createdAt).getTime());
+
   // 创建时间范围
   const startTs = toTimestamp(options.startDate);
   const endTs = toTimestamp(options.endDate);
   if (startTs !== undefined) {
-    scoped = scoped.filter((job) => new Date(job.createdAt).getTime() >= startTs);
+    scoped = scoped.filter((job) => (createdTime.get(job.id) ?? 0) >= startTs);
   }
   if (endTs !== undefined) {
-    scoped = scoped.filter((job) => new Date(job.createdAt).getTime() <= endTs);
+    scoped = scoped.filter((job) => (createdTime.get(job.id) ?? 0) <= endTs);
   }
 
-  // 先缓存创建时间戳：原比较函数在排序中反复解析 ISO 字符串，
-  // 任务多（数百条）时是 O(n log n) 次 Date 解析。
-  const createdTime = new Map<string, number>();
-  for (const job of scoped) createdTime.set(job.id, new Date(job.createdAt).getTime());
   scoped.sort((a, b) => (createdTime.get(b.id) ?? 0) - (createdTime.get(a.id) ?? 0));
   return { jobs: scoped, archives };
 }
