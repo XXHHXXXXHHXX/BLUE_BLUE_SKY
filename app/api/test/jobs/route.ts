@@ -20,7 +20,9 @@ import { scheduleJobStart, cancelScheduledStart, restoreScheduledJobs } from './
 /** GET /api/test/jobs - 获取任务列表（支持摘要模式与服务端分页） */
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
-  const includeLogs = searchParams.get('includeLogs') !== 'false';
+  // 列表默认不返回日志：真实数据下 50 条任务日志占 3.7MB，日志只在详情页按需拉取。
+  // 仍可用 includeLogs=true 显式要求（旧调用方兼容）。
+  const includeLogs = searchParams.get('includeLogs') === 'true';
   const includeDataPoints = searchParams.get('includeDataPoints') !== 'false';
   // 摘要模式：不返回每轮结果明细，只返回统计值（任务列表页使用，避免历史任务多时撑爆内存）
   const summary = searchParams.get('summary') === 'true';
