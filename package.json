@@ -8,7 +8,8 @@
     "start": "next start -p 5173",
     "lint": "next lint",
     "test": "node --test \"tests/**/*.test.mjs\"",
-    "clean-orphans": "node scripts/clean-orphan-data.cjs"
+    "clean-orphans": "node scripts/clean-orphan-data.cjs",
+    "check-report-index": "node scripts/check-report-index.cjs"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.25",
