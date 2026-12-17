@@ -4,7 +4,7 @@
  * 等前面的任务（单阶段或整条流水线）结束后自动启动队列中最早的一个。
  * 不同主机互不影响，可并行。
  */
-import { getAllJobs, getJob, updateJob, addJobLog } from './jobStore';
+import { listAllJobsUnsorted, getJob, updateJob, addJobLog } from './jobStore';
 import { runJob } from './jobRunner';
 import { runOptimizationJob } from './optimizationRunner';
 import { runFactorMiningJob } from './factorMiningRunner';
@@ -36,14 +36,14 @@ function hostOf(job: { config?: { host?: string } }): string {
 
 /** 该主机是否已有任务在运行（排除指定任务自身） */
 function isHostBusy(host: string, excludeJobId?: string): boolean {
-  return getAllJobs().some(
+  return listAllJobsUnsorted().some(
     (j) => j.id !== excludeJobId && j.status === 'running' && hostOf(j) === host,
   );
 }
 
 /** 该主机排队中的任务，按创建时间升序 */
 function queuedJobsForHost(host: string) {
-  return getAllJobs()
+  return listAllJobsUnsorted()
     .filter((j) => j.status === 'queued' && hostOf(j) === host)
     .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 }
@@ -123,7 +123,7 @@ export function restoreQueuedJobs(): void {
   g[QUEUE_RESTORED_KEY] = true;
 
   const hosts = new Set(
-    getAllJobs().filter((j) => j.status === 'queued').map((j) => hostOf(j)),
+    listAllJobsUnsorted().filter((j) => j.status === 'queued').map((j) => hostOf(j)),
   );
   for (const host of hosts) {
     dispatchNextForHost(host);

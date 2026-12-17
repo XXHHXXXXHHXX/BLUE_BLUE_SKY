@@ -1,5 +1,5 @@
 /** 定时任务调度器 - 到点后自动启动后台测试任务（单阶段与流水线通用） */
-import { getAllJobs, getJob, updateJob, addJobLog } from './jobStore';
+import { listAllJobsUnsorted, getJob, updateJob, addJobLog } from './jobStore';
 import { enqueueOrRun } from './hostQueue';
 
 /** setTimeout 的最大延迟（约 24.8 天），超过需要分段重新挂起 */
@@ -75,7 +75,7 @@ export function restoreScheduledJobs(): void {
   if (g[RESTORED_KEY]) return;
   g[RESTORED_KEY] = true;
 
-  const scheduled = getAllJobs().filter(
+  const scheduled = listAllJobsUnsorted().filter(
     (job) => job.status === 'pending' && !!job.scheduledStartAt,
   );
   if (scheduled.length === 0) return;

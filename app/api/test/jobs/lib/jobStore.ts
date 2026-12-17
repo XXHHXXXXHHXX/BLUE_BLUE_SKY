@@ -798,6 +798,14 @@ export function getAllJobs(): Job[] {
   return all;
 }
 
+/** 未排序的任务列表（O(n) 复制，不排序）
+ *
+ * 筛选（filterJobs）与队列/调度恢复自己会排序或只需遍历，
+ * 用 getAllJobs 会先白白付一次 O(n log n) 排序成本。 */
+export function listAllJobsUnsorted(): Job[] {
+  return Array.from(jobs.values());
+}
+
 // ==================== 按月度归档 + 全局筛选 ====================
 
 export type JobCategory = 'test' | 'optimize';
@@ -875,7 +883,8 @@ function toTimestamp(value?: string): number | undefined {
  */
 export function filterJobs(options: JobQueryOptions = {}): { jobs: Job[]; archives: JobArchive[] } {
   const current = currentArchiveKey();
-  const categoryJobs = Array.from(jobs.values()).filter(
+  // 不需要预排序：本函数末尾会按创建时间重新排序
+  const categoryJobs = listAllJobsUnsorted().filter(
     (job) => !options.category || jobCategoryOf(job) === options.category,
   );
 
