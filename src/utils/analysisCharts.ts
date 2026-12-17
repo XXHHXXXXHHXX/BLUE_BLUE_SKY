@@ -206,7 +206,8 @@ export function buildWaterfallOption(data: WaterfallData | null | undefined) {
                 ? '#8c8c8c'
                 : i === categories.length - 1
                   ? '#1890ff'
-                  : barValues[i] >= 0
+                  : // 贡献方向看原始 shap（柱高用绝对值，正负号已丢失）
+                    values[i - 1] >= 0
                     ? '#52c41a'
                     : '#ff4d4f',
           },
