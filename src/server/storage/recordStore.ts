@@ -439,8 +439,10 @@ export class RecordStore<T> {
    * 快照只是给旧版本兜底，真正的权威数据是单条记录 + 索引。
    */
   private writeSnapshotNow(): void {
-    this.snapshotDirty = false;
+    // 先判断再清脏标记：重建期间若有新写入把 dirty 置回 true，
+    // 不能在这里清掉（否则那次写入的快照要等到下一次 put 才可能落盘）
     if (this.snapshotRunning) return;
+    this.snapshotDirty = false;
     this.snapshotRunning = true;
     void (async () => {
       try {
@@ -475,6 +477,8 @@ export class RecordStore<T> {
         console.error(`[RecordStore:${this.options.collection}] Failed to save snapshot:`, err);
       } finally {
         this.snapshotRunning = false;
+        // 重建期间又有写入：这一轮快照已落后，重新排一次防抖
+        if (this.snapshotDirty) this.scheduleSnapshot();
       }
     })();
   }
