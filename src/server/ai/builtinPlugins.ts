@@ -19,7 +19,6 @@ import {
   getReportDetail,
   loadFolders,
   loadReportSummaries,
-  loadReports,
   runSmartAnalysis,
   summarizeReport,
 } from './reportTools';

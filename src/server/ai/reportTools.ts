@@ -4,7 +4,6 @@ import fs from 'fs';
 import path from 'path';
 import {
   getReportById,
-  loadReports,
   loadFolders,
   REPORTS_DATA_DIR,
   type TestReportData,
@@ -313,4 +312,4 @@ export async function runSmartAnalysis(
   });
 }
 
-export { loadReports, loadFolders };
+export { loadFolders };
