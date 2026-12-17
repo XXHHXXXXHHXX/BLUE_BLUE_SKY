@@ -487,9 +487,14 @@ export const topologyStore = {
     ensureTopologyDir(topologyId);
     data.exportTime = new Date().toISOString();
     saveJsonFile(getTopologyFilePath(topologyId), data);
-    
-    // 更新元数据中的节点数
-    topologiesStore.updateMeta(topologyId, { nodeCount: data.nodes.length });
+
+    // 更新元数据中的节点数。监控页每 2 秒轮询都会保存一次拓扑，
+    // 节点数通常不变；无条件 updateMeta 会每次都重读+重写整个 topologies.json，
+    // 这里只在真的变化时才写。
+    const meta = topologiesStore.data.topologies.find(t => t.id === topologyId);
+    if (!meta || meta.nodeCount !== data.nodes.length) {
+      topologiesStore.updateMeta(topologyId, { nodeCount: data.nodes.length });
+    }
   },
   
   // 获取当前拓扑的数据（向后兼容）
