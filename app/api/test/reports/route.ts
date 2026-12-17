@@ -151,8 +151,17 @@ function migrateData() {
   }
 }
 
-/** 确保目录数据已完成迁移 */
+/** 确保目录数据已完成迁移
+ *
+ * 列表接口每次请求（含 60s 轮询）都会调用它，而迁移与默认目录创建是幂等的。
+ * 原实现每次要读 3 遍 test-report-folders.json 并可能触发写盘；改为进程内只做一次。
+ */
+const FOLDERS_NORMALIZED_KEY = '__blue_sky_report_folders_normalized__';
+
 function normalizeReportFolders(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (g[FOLDERS_NORMALIZED_KEY]) return;
+  g[FOLDERS_NORMALIZED_KEY] = true;
   migrateData();
   ensureDefaultFolder();
 }
