@@ -143,6 +143,8 @@ export class RecordStore<T> {
   /** 待重建快照标记 */
   private snapshotDirty = false;
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 快照正在重建（避免并发写同一临时文件） */
+  private snapshotRunning = false;
   /** 索引是否需要重新落盘 */
   private indexDirty = false;
   private indexTimer: ReturnType<typeof setTimeout> | null = null;
@@ -423,17 +425,52 @@ export class RecordStore<T> {
     }
   }
 
+  /**
+   * 重建聚合快照（异步流式）
+   *
+   * 报告快照在真实数据下约 137MB，一次性 JSON.stringify + 同步写盘会阻塞事件循环近 1 秒。
+   * 这里改为逐条序列化、写入临时文件并让出事件循环，最长停顿降到单条记录量级。
+   * 快照只是给旧版本兜底，真正的权威数据是单条记录 + 索引。
+   */
   private writeSnapshotNow(): void {
     this.snapshotDirty = false;
-    try {
-      const records = this.options.buildSnapshot ? this.options.buildSnapshot() : this.readAllRecords();
-      writeFileAtomic(this.options.snapshotFile, JSON.stringify(records, null, 2));
-      // 快照指纹变化后需重写索引，否则下次加载会误判为「外部改动」而重建
-      this.indexDirty = true;
-      this.flushIndex();
-    } catch (err) {
-      console.error(`[RecordStore:${this.options.collection}] Failed to save snapshot:`, err);
-    }
+    if (this.snapshotRunning) return;
+    this.snapshotRunning = true;
+    void (async () => {
+      try {
+        const records = (this.options.buildSnapshot
+          ? this.options.buildSnapshot()
+          : this.readAllRecords()) as T[];
+        ensureDir(path.dirname(this.options.snapshotFile));
+        const tmp = `${this.options.snapshotFile}.tmp.${process.pid}`;
+        const stream = fs.createWriteStream(tmp);
+        const write = (chunk: string) =>
+          new Promise<void>((resolve, reject) => {
+            stream.write(chunk, (err) => (err ? reject(err) : resolve()));
+          });
+        try {
+          await write('[');
+          for (let i = 0; i < records.length; i += 1) {
+            if (i > 0) await write(',');
+            const record = records[i];
+            const payload = this.options.serialize ? this.options.serialize(record) : record;
+            await write(JSON.stringify(payload, null, 2));
+            if (i % 20 === 19) await new Promise<void>((resolve) => setImmediate(resolve));
+          }
+          await write(']');
+        } finally {
+          await new Promise<void>((resolve) => stream.end(resolve));
+        }
+        fs.renameSync(tmp, this.options.snapshotFile);
+        // 快照指纹变化后需重写索引，否则下次加载会误判为「外部改动」而重建
+        this.indexDirty = true;
+        this.flushIndex();
+      } catch (err) {
+        console.error(`[RecordStore:${this.options.collection}] Failed to save snapshot:`, err);
+      } finally {
+        this.snapshotRunning = false;
+      }
+    })();
   }
 
   private scheduleSnapshot(): void {
