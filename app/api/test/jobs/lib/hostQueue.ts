@@ -110,8 +110,18 @@ function onJobFinished(jobId: string): void {
 // 注册到 globalThis，供 jobRunner 在任务结束时调用（避免 jobRunner ↔ hostQueue 循环依赖）
 (globalThis as Record<string, unknown>)[FINISHED_HOOK_KEY] = onJobFinished;
 
-/** 服务器重启后恢复排队：为每个有排队任务且主机空闲的队列派发下一位 */
+/** 服务器重启后恢复排队：为每个有排队任务且主机空闲的队列派发下一位
+ *
+ * 列表接口每次 GET 都会调用（轮询场景下每秒一次）。重复执行只会反复全量遍历任务，
+ * 排队状态的变化只发生在 enqueueOrRun 与任务结束回调里，因此启动后恢复一次即可。
+ */
+const QUEUE_RESTORED_KEY = '__blue_sky_queue_restored__';
+
 export function restoreQueuedJobs(): void {
+  const g = globalThis as Record<string, unknown>;
+  if (g[QUEUE_RESTORED_KEY]) return;
+  g[QUEUE_RESTORED_KEY] = true;
+
   const hosts = new Set(
     getAllJobs().filter((j) => j.status === 'queued').map((j) => hostOf(j)),
   );
