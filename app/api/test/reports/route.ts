@@ -241,15 +241,6 @@ export async function GET(request: NextRequest) {
   });
 }
 
-/** 安全 JSON 序列化，超大对象返回占位符而非抛异常 */
-function safeStringify(value: any, fallback = '[too large to stringify]'): string {
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return fallback;
-  }
-}
-
 /** 流式写入 JSON 数组（异步），避免单次 JSON.stringify 超长并让出事件循环 */
 async function writeJsonArray(filePath: string, items: unknown[]) {
   await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -277,6 +268,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { name, description, folderId, config, results, environment, jobId, stageId, stageName } = body;
 
+    // 注意：这里不再为日志把整个 body 序列化一遍。保存报告时 body 可达数十 MB
+    // （含每轮结果），仅为了打印长度做一次 safeStringify 就要几百毫秒。
     console.log('[Reports API] Save report request:', {
       name,
       jobId,
@@ -284,7 +277,6 @@ export async function POST(request: NextRequest) {
       stageName,
       resultsCount: Array.isArray(results) ? results.length : 'invalid',
       configHost: config?.host,
-      bodySize: safeStringify(body).length,
     });
 
     if (!name || !results) {
