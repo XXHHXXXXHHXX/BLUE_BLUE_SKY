@@ -28,7 +28,12 @@ function sanitizeFilename(name: string) {
   return name.replace(/[\\/:*?"<>|]/g, '_');
 }
 
-/** 清理过期导出任务（临时文件 + Map 条目） */
+/** 清理过期导出任务（临时文件 + Map 条目）
+ *
+ * Map 只记录本进程生成的文件，进程重启后会丢失条目，
+ * 旧 xlsx（单份可达数百 MB）就会永久残留在 exports/ 里。
+ * 因此同时按目录内文件的 mtime 扫描清理，兜住跨重启的残留。
+ */
 function cleanupStaleExports() {
   const now = Date.now();
   for (const [token, job] of exportJobs.entries()) {
@@ -39,6 +44,20 @@ function cleanupStaleExports() {
       // ignore
     }
     exportJobs.delete(token);
+  }
+  try {
+    if (!fs.existsSync(EXPORTS_DIR)) return;
+    for (const name of fs.readdirSync(EXPORTS_DIR)) {
+      const full = path.join(EXPORTS_DIR, name);
+      try {
+        const stat = fs.statSync(full);
+        if (stat.isFile() && now - stat.mtimeMs >= EXPORT_TTL_MS) fs.unlinkSync(full);
+      } catch {
+        // 单个文件失败跳过
+      }
+    }
+  } catch {
+    // 目录不可读时忽略
   }
 }
 
@@ -248,6 +267,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const { id } = await params;
   const { searchParams } = new URL(request.url);
   const downloadToken = searchParams.get('download');
+
+  // 每次进入导出/下载都顺带清理过期临时文件（含跨进程重启的残留）
+  cleanupStaleExports();
 
   if (downloadToken) {
     const job = exportJobs.get(downloadToken);
