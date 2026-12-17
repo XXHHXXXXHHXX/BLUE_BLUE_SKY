@@ -101,15 +101,16 @@ function hvRecursive(points: number[][], ref: number[]): number {
   if (dim === 2) {
     const sorted = pts.slice().sort((a, b) => a[0] - b[0]);
     let hv = 0;
-    // 扫描时维护已处理点中的最小 y（越靠后的点 x 越大，条带向右）
+    // 扫描时维护已处理点中的最小 y（越靠后的点 x 越大，条带向右）。
+    // 原实现每个条带都把前缀重新扫一遍求 minY，是 O(n²)，这里增量维护。
+    let minY = ref[1];
     for (let i = 0; i < sorted.length; i += 1) {
       const x = sorted[i][0];
+      if (sorted[i][1] < minY) minY = sorted[i][1];
       // 该点 x 右侧最近的、x 更大的点（或参考点）作为条带右边界
       const rightX = i + 1 < sorted.length ? sorted[i + 1][0] : ref[0];
       if (rightX <= x) continue;
       // 在 [x, rightX) 条带内，被覆盖的最低 y 是前 i 个（含当前）点的最小 y
-      let minY = ref[1];
-      for (let j = 0; j <= i; j += 1) if (sorted[j][1] < minY) minY = sorted[j][1];
       if (minY < ref[1]) hv += (rightX - x) * (ref[1] - minY);
     }
     return Math.max(0, hv);
