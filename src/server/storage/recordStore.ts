@@ -24,8 +24,9 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const RECORDS_ROOT = path.join(DATA_DIR, 'records');
 const INDEX_ROOT = path.join(DATA_DIR, '.index');
 
-/** 2：索引条目新增 summary 摘要字段；版本不一致时从快照/记录重建一次 */
-const INDEX_VERSION = 2;
+/** 3：索引摘要里的报告 config 只保留列表所需字段（2 为新增 summary 字段）
+ *  版本不一致时从快照/记录重建一次 */
+const INDEX_VERSION = 3;
 
 export interface RecordIndexEntry {
   id: string;

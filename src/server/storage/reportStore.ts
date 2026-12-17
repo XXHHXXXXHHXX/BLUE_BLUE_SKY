@@ -284,7 +284,17 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
     description: report.description,
     folderId: report.folderId,
     createdAt: report.createdAt,
-    config: report.config,
+    // 只保留列表/AI 摘要实际读取的配置字段：
+    // 旧报告里 config 还内联了 monitorCommands（全量 710 份约 346KB）、envVars 等执行期字段，
+    // 摘要列表不需要它们；完整配置在按 id 读取报告正文时仍完整返回。
+    config: {
+      host: report.config?.host || '',
+      iterationParams: report.config?.iterationParams,
+      adjustmentCommands: report.config?.adjustmentCommands,
+      startPower: report.config?.startPower,
+      endPower: report.config?.endPower,
+      step: report.config?.step,
+    },
     jobId: report.jobId,
     stageId: report.stageId,
     stageName: report.stageName,
