@@ -55,9 +55,10 @@ export function getJobDetail(
   return {
     ...view,
     results: limit > 0 ? (full.results || []).slice(-limit) : [],
-    stageResults: full.stageResults
+    // 用原始 job.stageResults：视图里的阶段结果已剔除与 job.results 重复的行
+    stageResults: job.stageResults
       ? Object.fromEntries(
-          Object.entries(full.stageResults).map(([key, sr]) => [
+          Object.entries(job.stageResults).map(([key, sr]) => [
             key,
             { ...sr, results: limit > 0 ? (sr.results || []).slice(-limit) : [] },
           ]),

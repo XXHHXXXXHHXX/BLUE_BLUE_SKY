@@ -391,7 +391,10 @@ export default function JobListPage() {
         let savedCount = 0;
         for (const stage of stages.slice().sort((a, b) => a.order - b.order)) {
           const sr = fullJob.stageResults?.[stage.id];
-          if (!sr || sr.results.length === 0) continue;
+          // 阶段明细优先取 job.results 里带 stageId 的行（服务端已剔除重复的阶段结果）
+          const stageRows = fullJob.results.filter((r) => r.stageId === stage.id);
+          const stageResultRows = stageRows.length > 0 ? stageRows : (sr?.results || []);
+          if (stageResultRows.length === 0) continue;
           await addReport({
             name: `${values.name} - ${stage.name}`,
             description: values.description,
@@ -404,7 +407,7 @@ export default function JobListPage() {
                 sessionId: cmd.sessionId ?? null,
               })),
             },
-            results: sr.results as TestReport['results'],
+            results: stageResultRows as TestReport['results'],
             jobId: fullJob.id,
             stageId: stage.id,
             stageName: stage.name,

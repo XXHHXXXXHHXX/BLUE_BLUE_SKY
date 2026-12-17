@@ -1510,17 +1510,35 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
     clone.config = lightJobConfig(job.config);
   } else if (!includeDataPoints) {
     // 内存中的采样点通常已落盘并清空，此时无需逐条复制结果对象（历史任务多时开销很大）
-    if (job.results.length > 0 && hasInlineDataPoints(job.results)) {
+    const stripDataPoints = job.results.length > 0 && hasInlineDataPoints(job.results);
+    if (stripDataPoints) {
       clone.results = job.results.map(stripResultDataPoints);
     }
     if (job.stageResults) {
       const stageEntries = Object.entries(job.stageResults);
-      if (stageEntries.some(([, sr]) => hasInlineDataPoints(sr.results))) {
+      // 与落盘口径一致：阶段结果里与 job.results 重复的行不再重复传输。
+      // 大任务（972 轮）详情里 results 与 stageResults 各 24MB 是同一批数据，
+      // 剔除后载荷减半；消费方按 stageId 从 job.results 回退取阶段明细。
+      const topKeys = job.results.length > 0
+        ? new Set(job.results.map(resultKey))
+        : null;
+      const stageChanged = topKeys !== null || stageEntries.some(([, sr]) => hasInlineDataPoints(sr.results));
+      if (stageChanged) {
         clone.stageResults = Object.fromEntries(
-          stageEntries.map(([key, sr]) => [
-            key,
-            { ...sr, results: sr.results.map(stripResultDataPoints) },
-          ])
+          stageEntries.map(([key, sr]) => {
+            const deduped = topKeys
+              ? sr.results.filter((r) => !topKeys.has(resultKey(r)))
+              : sr.results;
+            return [
+              key,
+              {
+                ...sr,
+                results: stripDataPoints || hasInlineDataPoints(deduped)
+                  ? deduped.map(stripResultDataPoints)
+                  : deduped,
+              },
+            ];
+          })
         );
       }
     }

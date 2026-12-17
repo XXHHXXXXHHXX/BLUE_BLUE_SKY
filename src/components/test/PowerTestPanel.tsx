@@ -1521,14 +1521,18 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         throw new Error('获取流水线任务失败');
       }
       const job = data.job as Job;
-      if (!job.config.stages || !job.stageResults) {
+      if (!job.config.stages || (!job.stageResults && job.results.length === 0)) {
         throw new Error('没有可保存的流水线结果');
       }
 
       let savedCount = 0;
       for (const stage of job.config.stages) {
-        const sr = job.stageResults[stage.id];
+        const sr = job.stageResults?.[stage.id];
+        // 阶段明细优先取 job.results 里带 stageId 的行（服务端已剔除与顶层结果重复的阶段结果）
+        const stageRows = job.results.filter((r) => r.stageId === stage.id);
+        const stageResultRows = stageRows.length > 0 ? stageRows : (sr?.results || []);
         if (!sr || sr.status !== 'completed') continue;
+        if (stageResultRows.length === 0) continue;
         await addReport({
           name: `${tab.name} - ${stage.name}`,
           description: `流水线阶段报告：${stage.name}`,
@@ -1545,7 +1549,7 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
               parameterName: cmd.parameterName,
             })),
           },
-          results: sr.results,
+          results: stageResultRows,
           jobId,
           stageId: stage.id,
           stageName: stage.name,

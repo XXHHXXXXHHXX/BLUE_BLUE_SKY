@@ -281,7 +281,9 @@ export default function JobDetailPage() {
     const stages = job.config.stages;
     const isPipeline = stages && stages.length > 0;
     if (isPipeline) {
-      const hasStageResults = job.stageResults && Object.values(job.stageResults).some(sr => sr.results.length > 0);
+      // 服务端下发的阶段结果已剔除与 job.results 重复的行，需两处都看
+      const hasStageResults = job.results.length > 0
+        || (job.stageResults && Object.values(job.stageResults).some(sr => sr.results.length > 0));
       if (!hasStageResults) return;
     } else {
       if (job.results.length === 0) return;
@@ -303,7 +305,10 @@ export default function JobDetailPage() {
         let savedCount = 0;
         for (const stage of stages.slice().sort((a, b) => a.order - b.order)) {
           const sr = job.stageResults?.[stage.id];
-          if (!sr || sr.results.length === 0) continue;
+          // 阶段明细优先取 job.results 里带 stageId 的行（服务端已剔除重复的阶段结果）
+          const stageRows = job.results.filter((r) => r.stageId === stage.id);
+          const results = stageRows.length > 0 ? stageRows : (sr?.results || []);
+          if (results.length === 0) continue;
           await addReport({
             name: `${values.name} - ${stage.name}`,
             description: values.description,
@@ -316,7 +321,7 @@ export default function JobDetailPage() {
                 sessionId: cmd.sessionId ?? null,
               })),
             },
-            results: sr.results as any,
+            results: results as any,
             jobId: job.id,
             stageId: stage.id,
             stageName: stage.name,
