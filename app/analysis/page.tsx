@@ -42,7 +42,7 @@ import {
   SearchOutlined,
   PartitionOutlined,
 } from '@ant-design/icons';
-import ReactMarkdown from 'react-markdown';
+import Markdown from '@/src/components/common/Markdown';
 import { useTestReportStore } from '../../src/stores/testReportStore';
 import { useAnalysisTreeStore } from '../../src/stores/analysisTreeStore';
 import { useAiContextStore } from '../../src/stores/aiContextStore';
@@ -1343,7 +1343,7 @@ export default function AnalysisPage() {
                         <div className="ef-msg-role">{m.role === 'user' ? '你' : 'AI'}</div>
                         <div className="ef-msg-body">
                           {m.role === 'assistant' ? (
-                            <div className="ai-markdown"><ReactMarkdown>{m.content}</ReactMarkdown></div>
+                            <Markdown content={m.content} />
                           ) : <Text>{m.content}</Text>}
                           <div className="ef-msg-actions">
                             <Tooltip title="复制这条内容">
@@ -1410,7 +1410,7 @@ export default function AnalysisPage() {
                         <div className="ef-live-reasoning-body">{liveReasoning}</div>
                       </div>
                     )}
-                    {liveText && <div className="ai-markdown"><ReactMarkdown>{liveText}</ReactMarkdown></div>}
+                    {liveText && <Markdown content={liveText} />}
                     {liveCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
                   </div>
                 </div>
@@ -1436,9 +1436,7 @@ export default function AnalysisPage() {
                   <div className="ef-msg-role">AI</div>
                   <div className="ef-msg-body">
                     {pendingText && (
-                      <div className="ai-markdown" style={{ marginBottom: 8 }}>
-                        <ReactMarkdown>{pendingText}</ReactMarkdown>
-                      </div>
+                      <Markdown content={pendingText} style={{ marginBottom: 8 }} />
                     )}
                     <div className="ef-approval">
                       <Text strong>需要你确认以下操作</Text>

@@ -3,7 +3,7 @@
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import { Drawer, Input, Button, Space, List, Card, Typography, Tag, Collapse, Alert, Tooltip, Spin } from 'antd';
 import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined } from '@ant-design/icons';
-import ReactMarkdown from 'react-markdown';
+import Markdown from '../common/Markdown';
 import AIPluginPanel from './AIPluginPanel';
 import { getClientId } from '../../utils/clientId';
 import { useAiContextStore } from '../../stores/aiContextStore';
@@ -1034,81 +1034,11 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
           }}
           styles={{ body: { padding: '10px 14px' } }}
         >
-          <div className="ai-markdown" style={{ lineHeight: 1.6 }}>
-            {msg.content ? (
-              <ReactMarkdown
-                components={{
-                  p: ({ children }) => <p style={{ marginBottom: 8, marginTop: 0 }}>{children}</p>,
-                  pre: ({ children }) => (
-                    <pre
-                      style={{
-                        background: '#f5f5f5',
-                        padding: 8,
-                        borderRadius: 4,
-                        overflow: 'auto',
-                        fontSize: 12,
-                        marginBottom: 8,
-                      }}
-                    >
-                      {children}
-                    </pre>
-                  ),
-                  code: ({ children }) => (
-                    <code
-                      style={{
-                        background: '#f5f5f5',
-                        padding: '2px 4px',
-                        borderRadius: 3,
-                        fontSize: 12,
-                      }}
-                    >
-                      {children}
-                    </code>
-                  ),
-                  ul: ({ children }) => <ul style={{ paddingLeft: 20, marginBottom: 8, marginTop: 0 }}>{children}</ul>,
-                  ol: ({ children }) => <ol style={{ paddingLeft: 20, marginBottom: 8, marginTop: 0 }}>{children}</ol>,
-                  li: ({ children }) => <li style={{ marginBottom: 4 }}>{children}</li>,
-                  h1: ({ children }) => <h1 style={{ fontSize: 18, marginBottom: 8, marginTop: 0 }}>{children}</h1>,
-                  h2: ({ children }) => <h2 style={{ fontSize: 16, marginBottom: 8, marginTop: 0 }}>{children}</h2>,
-                  h3: ({ children }) => <h3 style={{ fontSize: 14, marginBottom: 8, marginTop: 0 }}>{children}</h3>,
-                  h4: ({ children }) => <h4 style={{ fontSize: 13, marginBottom: 8, marginTop: 0 }}>{children}</h4>,
-                  table: ({ children }) => (
-                    <table style={{ borderCollapse: 'collapse', width: '100%', marginBottom: 8, fontSize: 12 }}>
-                      {children}
-                    </table>
-                  ),
-                  th: ({ children }) => (
-                    <th style={{ border: '1px solid #d9d9d9', padding: 4, background: '#f5f5f5', textAlign: 'left' }}>
-                      {children}
-                    </th>
-                  ),
-                  td: ({ children }) => <td style={{ border: '1px solid #d9d9d9', padding: 4 }}>{children}</td>,
-                  a: ({ children, href }) => (
-                    <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: '#1890ff' }}>
-                      {children}
-                    </a>
-                  ),
-                  blockquote: ({ children }) => (
-                    <blockquote
-                      style={{
-                        borderLeft: '4px solid #d9d9d9',
-                        paddingLeft: 12,
-                        margin: '0 0 8px 0',
-                        color: '#595959',
-                      }}
-                    >
-                      {children}
-                    </blockquote>
-                  ),
-                  hr: () => <hr style={{ border: 'none', borderTop: '1px solid #f0f0f0', margin: '8px 0' }} />,
-                }}
-              >
-                {msg.content}
-              </ReactMarkdown>
-            ) : (
-              (isThinking ? '正在思考…' : '')
-            )}
-          </div>
+          {msg.content ? (
+            <Markdown content={msg.content} style={{ lineHeight: 1.6 }} />
+          ) : (
+            <div className="ai-markdown" style={{ lineHeight: 1.6 }}>{isThinking ? '正在思考…' : ''}</div>
+          )}
           {msg.error && (
             <Alert message={msg.error} type="error" showIcon style={{ marginTop: 8 }} />
           )}

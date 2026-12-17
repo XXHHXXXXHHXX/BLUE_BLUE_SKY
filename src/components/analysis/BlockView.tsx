@@ -9,7 +9,7 @@ import React, { useRef } from 'react';
 import { Button, Card, Table, Tag, Timeline, Tooltip, Typography, message } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
 import ReactECharts from 'echarts-for-react';
-import ReactMarkdown from 'react-markdown';
+import Markdown from '../common/Markdown';
 import type { AnalysisCanvasBlock } from '../../types/analysisTree';
 
 const { Text } = Typography;
@@ -164,9 +164,7 @@ const BlockView: React.FC<{ block: AnalysisCanvasBlock }> = ({ block }) => {
     default:
       return (
         <Card size="small" title={block.title || '分析'} className="ef-block-card">
-          <div className="ai-markdown">
-            <ReactMarkdown>{block.content || ''}</ReactMarkdown>
-          </div>
+          <Markdown content={block.content || ''} />
           {block.description && <Tag>{block.description}</Tag>}
         </Card>
       );

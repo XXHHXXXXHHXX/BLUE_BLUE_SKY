@@ -33,6 +33,7 @@
     "react-dom": "^19.0.0",
     "react-grid-layout": "^1.5.4",
     "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "socket.io-client": "^4.8.3",
     "undici": "^7.29.0",
     "zod": "^4.4.3",
