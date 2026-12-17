@@ -173,9 +173,9 @@ export async function GET(request: NextRequest) {
   normalizeReportFolders();
   const store = getReportStore();
   const folders = loadFolders();
-  const folderCounts = buildFolderCounts(store, folders);
 
-  // 单条查询：直接按 ID 读取单条记录文件（用于详情页刷新，避免拉取全量列表）
+  // 单条查询：直接按 ID 读取单条记录文件（用于打开图表/详情，避免拉取全量列表）。
+  // 调用方只用 report，不必为了回目录计数再遍历一遍索引。
   const singleId = searchParams.get('id');
   if (singleId) {
     const report = getReportById(singleId);
@@ -185,9 +185,10 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       success: true,
       report: stripReportForList(report),
-      folderCounts,
     });
   }
+
+  const folderCounts = buildFolderCounts(store, folders);
 
   // 目录过滤：含子目录，用索引里的 folderId 集合做过滤
   let filter: Record<string, Set<string>> | undefined;
