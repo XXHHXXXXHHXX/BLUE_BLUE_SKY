@@ -10,6 +10,7 @@ import {
   REPORTS_DATA_DIR,
   getReportById,
   putReport,
+  summarizeReportForList,
 } from '../../../../../src/server/storage/reportStore';
 
 interface MonitorResult {
@@ -185,7 +186,9 @@ export async function POST(request: NextRequest) {
       iterationOffset: maxIteration1,
     });
 
-    return NextResponse.json({ success: true, report: mergedReport });
+    // 只回摘要：合并出的报告含全部轮次明细（大报告可达数 MB），
+    // 前端拿到后只用于提示成功并刷新列表，没必要整份传回。
+    return NextResponse.json({ success: true, report: summarizeReportForList(mergedReport) });
   } catch (error) {
     const msg = error instanceof Error ? error.message : '合并失败';
     console.error('[Report Merge] Error:', msg);
