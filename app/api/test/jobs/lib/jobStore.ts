@@ -1347,8 +1347,22 @@ export interface JobViewOptions {
   includeResults?: boolean;
 }
 
+/** 结果摘要缓存：结果行只追加，按数组引用 + 长度缓存，避免列表每 3 秒重扫全部轮次
+ *  （真实大任务 900+ 轮 × 20 行/页，摘要模式每次轮询要扫上万行） */
+const resultSummaryCache = new WeakMap<JobResult[], { length: number; summary: JobResultSummary }>();
+
 /** 由结果数组计算列表页所需的统计摘要 */
 export function buildResultSummary(results: JobResult[]): JobResultSummary {
+  if (results.length > 0) {
+    const cached = resultSummaryCache.get(results);
+    if (cached && cached.length === results.length) return cached.summary;
+  }
+  const summary = computeResultSummary(results);
+  if (results.length > 0) resultSummaryCache.set(results, { length: results.length, summary });
+  return summary;
+}
+
+function computeResultSummary(results: JobResult[]): JobResultSummary {
   // 单次遍历：原实现按分数名再扫一遍成功结果（名字多 × 轮数多），
   // 且 Math.max(...数组) 在超长结果集上会撞参数个数上限。
   // 分数名仍收录所有出现过的名字（沿用旧语义），bestScores 只保留有限数值。
