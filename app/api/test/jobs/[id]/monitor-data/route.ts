@@ -24,6 +24,16 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
     );
   }
 
+  // commandId / stageId 会拼进采样点文件名，拒绝含路径分隔符或 ../ 的输入
+  const isSafeSegment = (value: string) =>
+    Boolean(value) && !value.includes('..') && !/[\\/]/.test(value) && value.length <= 200;
+  if (!isSafeSegment(commandId) || (stageId !== undefined && !isSafeSegment(stageId))) {
+    return NextResponse.json(
+      { success: false, message: '参数非法' },
+      { status: 400 }
+    );
+  }
+
   const iteration = parseInt(iterationParam, 10);
   if (isNaN(iteration)) {
     return NextResponse.json(
