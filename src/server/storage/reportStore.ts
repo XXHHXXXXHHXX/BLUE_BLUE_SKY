@@ -290,7 +290,6 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
     config: {
       host: report.config?.host || '',
       iterationParams: report.config?.iterationParams,
-      adjustmentCommands: report.config?.adjustmentCommands,
       startPower: report.config?.startPower,
       endPower: report.config?.endPower,
       step: report.config?.step,
