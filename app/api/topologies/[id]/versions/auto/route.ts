@@ -61,10 +61,16 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
 
     versionsStore.saveVersions(id, versions);
 
-    console.log('[Versions] Auto saved for topology:', id);
+    // 自动保存频率高（每次设计变更后），调用方只看 success；
+    // 不回传整份拓扑，避免每次自动保存都多传几十 KB~几 MB。
     return NextResponse.json({
       success: true,
-      data: versions[0],
+      data: {
+        id: versions[0].id,
+        label: versions[0].label,
+        timestamp: versions[0].timestamp,
+        isAuto: versions[0].isAuto,
+      },
     });
   } catch (error) {
     console.error('[Versions] Auto save error:', error);
