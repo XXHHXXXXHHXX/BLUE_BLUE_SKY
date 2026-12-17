@@ -141,13 +141,16 @@ export function summarizeReport(report: TestReportData & {
     monitorCommands: report.results?.[0]?.monitorResults
       ? Object.values(report.results[0].monitorResults).map((mr) => mr.commandName)
       : [],
-    scoreRange: scores.length
-      ? {
-          min: Math.min(...scores),
-          max: Math.max(...scores),
-          avg: scores.reduce((a, b) => a + b, 0) / scores.length,
-        }
-      : null,
+    // 只统计有限数值：损坏数据里的 NaN 会让 Math.min/max 整体变 NaN
+    scoreRange: (() => {
+      const valid = scores.filter((v) => Number.isFinite(v));
+      if (valid.length === 0) return null;
+      return {
+        min: Math.min(...valid),
+        max: Math.max(...valid),
+        avg: valid.reduce((a, b) => a + b, 0) / valid.length,
+      };
+    })(),
     namedScoreRanges: Object.keys(namedScores).length ? namedScores : undefined,
   };
 }

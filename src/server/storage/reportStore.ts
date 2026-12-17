@@ -276,6 +276,12 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
     }
     if (Number.isFinite(best)) bestScores[name] = best;
   }
+  // 全部分数都非有限（损坏数据）时 Math.max 会得到 -Infinity，JSON 序列化成 null，
+  // 前端拿到的就不是数字。统一收敛为 0（与 buildResultSummary 口径一致）。
+  const bestScoreRaw = results.length > 0
+    ? Math.max(...results.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
+    : 0;
+
   return {
     id: report.id,
     name: report.name,
@@ -293,9 +299,7 @@ export function summarizeReportForList(report: TestReportData): TestReportData &
       count: results.length,
       scoreNames,
       bestScores,
-      bestScore: results.length > 0
-        ? Math.max(...results.map((r) => (Number.isFinite(r.score) ? r.score : -Infinity)))
-        : 0,
+      bestScore: Number.isFinite(bestScoreRaw) ? bestScoreRaw : 0,
     },
   };
 }
