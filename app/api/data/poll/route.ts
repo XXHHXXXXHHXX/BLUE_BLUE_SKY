@@ -109,19 +109,13 @@ function updateNodesWithFieldMappings(nodes: TopologyNode[], sensors: SensorData
     const newNode = JSON.parse(JSON.stringify(node));
     
     // 根据字段映射从 BMC 数据获取值
+    // 注意：监控页每 2 秒轮询一次，这里逐字段打印日志会在控制台刷屏
+    //（32 节点 × 多字段 × 30 次/分钟），故不保留调试日志。
     const mappedData: Record<string, number | string | boolean | null> = {};
-    console.log(`[Poll] Processing node ${node.id} (${nodeType}), fieldMappings:`, fieldMappings);
-    console.log(`[Poll] Available sensors:`, sensors.map(s => s.sensorName));
-    
+
     for (const mapping of fieldMappings || []) {
       const { fieldKey, bmcField } = mapping;
-      
-      const value = evaluateBmcExpression(bmcField, sensors);
-      
-      console.log(`[Poll] Matching fieldKey=${fieldKey}, bmcField=${bmcField} -> value=${value}`);
-      
-      mappedData[fieldKey] = value;
-      console.log(`[Poll]   -> assigned value=${value}`);
+      mappedData[fieldKey] = evaluateBmcExpression(bmcField, sensors);
     }
     
     // CPU 电源域字段映射同样求值（用于"电源域详情"弹窗）
@@ -391,8 +385,6 @@ export async function POST(request: NextRequest) {
     const body = await request.json().catch(() => ({}));
     const topologyId = body.topologyId as string | undefined | null;
     const bmcConfig = body.bmcConfig as BMCConfig | undefined | null;
-    
-    console.log('[Poll] Data request received for topology:', topologyId || 'default');
     
     // 获取 BMC Sensor 数据；用当前请求的 origin 回环调用同实例（不依赖 PORT 环境变量）
     const { sensors, error, errorCode } = await fetchBMCSensorsWithConfig(bmcConfig, request.nextUrl.origin);
