@@ -502,13 +502,15 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         // 增量拉取日志（只取上次之后的新日志），采样点已在落盘时从内存剔除，无需再传；
         // 结果明细也不随每秒轮询传输（大任务可达数十 MB），只在迭代推进/终态时单独拉一次
         const res = await fetch(
-          `/api/test/jobs/${activeJobId}?includeDataPoints=false&includeResults=false&logsAfterSeq=${lastLogSeqRef.current}`
+          `/api/test/jobs/${activeJobId}?includeDataPoints=false&includeResults=false&includeConfig=false&logsAfterSeq=${lastLogSeqRef.current}`
         );
         const data = await res.json();
         if (!data.success) return;
 
         const job = data.job as Job;
-        setActiveJob(job);
+        // 轮询取的是轻量 config（阶段明细被清空）：进度要用当前阶段的 iterationParams，
+        // 因此保留已有的完整配置，不让轮询覆盖。
+        setActiveJob((prev) => (prev ? { ...job, config: prev.config } : job));
 
         // 处理新增日志（job.logs 已是增量部分，批量添加，减少渲染次数）
         const newLogs = job.logs;

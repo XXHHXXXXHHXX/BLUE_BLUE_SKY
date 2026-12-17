@@ -130,7 +130,7 @@ export default function JobDetailPage() {
         // 增量拉取：只取上次之后的新日志（首次 lastLogSeqRef=-1 时取全量，仍受服务端上限约束）。
         // 结果明细默认不随每秒轮询传输（大任务可达数十 MB），只在迭代推进/终态时单独拉一次。
         const res = await fetch(
-          `/api/test/jobs/${jobId}?includeLogs=true&includeDataPoints=false&includeResults=false&logsAfterSeq=${lastLogSeqRef.current}`
+          `/api/test/jobs/${jobId}?includeLogs=true&includeDataPoints=false&includeResults=false&includeConfig=false&logsAfterSeq=${lastLogSeqRef.current}`
         );
         const data = await res.json();
         if (!data.success) return;
@@ -141,6 +141,8 @@ export default function JobDetailPage() {
           if (!prev) return fetchedJob;
           return {
             ...fetchedJob,
+            // 轮询取的是轻量 config（阶段明细被清空），保留首帧的完整配置
+            config: prev.config,
             results: prev.results,
             stageResults: prev.stageResults,
             logs: [...prev.logs, ...(fetchedJob.logs || [])],
