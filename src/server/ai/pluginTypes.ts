@@ -15,6 +15,9 @@ export type ToolCapability = 'analysis';
 export interface AiToolContext {
   /** 发起请求的浏览器 clientId（用于归属隔离） */
   clientId?: string;
+  /** 数据分析页的分析树 / 当前节点：树操作与实验工具据此定位分支 */
+  treeId?: string;
+  nodeId?: string;
 }
 
 /** 单个工具定义（与 ai 包的 tool() 解耦，便于单测） */

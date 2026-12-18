@@ -104,6 +104,8 @@ export async function POST(request: NextRequest) {
       extraSystem: fullExtra,
       workspaceRoot,
       capability,
+      treeId,
+      nodeId,
     });
 
     return new Response(stream, { headers: SSE_HEADERS });

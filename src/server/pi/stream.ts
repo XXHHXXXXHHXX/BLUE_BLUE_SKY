@@ -34,6 +34,9 @@ export interface PiRunInput {
   extraSystem?: string;
   workspaceRoot?: string;
   capability?: ToolCapability;
+  /** 数据分析页的树/节点：树操作与实验工具据此知道自己在哪条分支上 */
+  treeId?: string;
+  nodeId?: string;
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };
@@ -64,7 +67,11 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
   if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
 
   const { model, streamFn } = await getPiRuntime();
-  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, input.clientId);
+  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, {
+    clientId: input.clientId,
+    treeId: input.treeId,
+    nodeId: input.nodeId,
+  });
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
   const inputBudget = Math.max(
