@@ -71,15 +71,36 @@ export default function JobDetailPage() {
   const lastIterationRef = useRef<number>(-1);
   const terminalResultsLoadedRef = useRef(false);
 
-  /** 拉取完整结果（不含日志），合并进当前 job */
+  /** 增量拉取结果（不含日志）：只取本地还没有的轮次，避免大任务每轮重传几十 MB */
   const loadFullResults = async () => {
     try {
-      const res = await fetch(`/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false`);
-      const data = await res.json();
-      if (data.success && data.job) {
-        const full = data.job as Job;
-        setJob((prev) => (prev ? { ...prev, results: full.results, stageResults: full.stageResults } : full));
+      const loaded = jobRef.current?.results.length ?? 0;
+      const fetchResults = async (offset: number) => {
+        const res = await fetch(
+          `/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false&resultsOffset=${offset}`
+        );
+        return res.json();
+      };
+      let data = await fetchResults(loaded);
+      if (!data.success || !data.job) return;
+      let full = data.job as Job;
+      const total = typeof data.resultsTotal === 'number' ? data.resultsTotal : full.results.length + loaded;
+      let replace = total < loaded;
+      if (replace) {
+        // 服务端结果比本地少（任务被恢复/重建）时整体重取一次
+        data = await fetchResults(0);
+        if (!data.success || !data.job) return;
+        full = data.job as Job;
+        replace = true;
       }
+      setJob((prev) => {
+        if (!prev) return full;
+        return {
+          ...prev,
+          results: replace ? full.results : [...prev.results, ...full.results],
+          stageResults: full.stageResults,
+        };
+      });
     } catch (err) {
       console.error('Failed to load full results:', err);
     }

@@ -1364,6 +1364,8 @@ export interface JobViewOptions {
   includeResults?: boolean;
   /** 是否返回完整 config；详情页每秒轮询时置 false（流水线 stages 可达上百 KB），前端保留首帧配置 */
   includeConfig?: boolean;
+  /** 结果明细分段返回：只返回前 offset 条之后的结果（详情页按迭代增量补拉，避免每次重传几十 MB） */
+  resultsOffset?: number;
 }
 
 /** 结果摘要缓存：结果行只追加，按数组引用 + 长度缓存，避免列表每 3 秒重扫全部轮次
@@ -1452,9 +1454,11 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
     logsLimit,
     includeResults = true,
     includeConfig = true,
+    resultsOffset = 0,
   } = options;
   const needsLogWindow = logsAfterSeq !== undefined || logsLimit !== undefined;
-  if (includeLogs && includeDataPoints && !summary && !needsLogWindow && includeResults && includeConfig) return job;
+  const hasResultsOffset = includeResults && Number.isFinite(resultsOffset) && resultsOffset > 0;
+  if (includeLogs && includeDataPoints && !summary && !needsLogWindow && includeResults && includeConfig && !hasResultsOffset) return job;
 
   // 只要结果明细：详情页高频轮询用（大任务结果可达数十 MB，避免每秒重复传输）
   if (!includeResults && !summary) {
@@ -1477,6 +1481,12 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
   }
 
   const clone: Job = { ...job };
+
+  // 结果行只追加，详情页可按已收到的条数增量补拉（大任务 972 轮约 25MB，
+  // 每推进一轮就重传一遍既慢又占浏览器内存）
+  if (hasResultsOffset) {
+    clone.results = job.results.slice(Math.floor(resultsOffset));
+  }
 
   // 日志：支持增量窗口，避免详情页每秒拉取全量（最多 5000 条）日志
   if (!includeLogs) {
@@ -1512,7 +1522,7 @@ export function toJobView(job: Job, options: JobViewOptions = {}): Job {
     // 内存中的采样点通常已落盘并清空，此时无需逐条复制结果对象（历史任务多时开销很大）
     const stripDataPoints = job.results.length > 0 && hasInlineDataPoints(job.results);
     if (stripDataPoints) {
-      clone.results = job.results.map(stripResultDataPoints);
+      clone.results = clone.results.map(stripResultDataPoints);
     }
     if (job.stageResults) {
       const stageEntries = Object.entries(job.stageResults);

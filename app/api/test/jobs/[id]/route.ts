@@ -34,14 +34,29 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
   const logsLimit = Number.isFinite(logsLimitParam) && logsLimitParam > 0
     ? Math.floor(logsLimitParam)
     : undefined;
+  // 结果增量：resultsOffset 表示前端已有多少条结果，只回其后的新增行
+  const resultsOffsetParam = Number(searchParams.get('resultsOffset'));
+  const resultsOffset = Number.isFinite(resultsOffsetParam) && resultsOffsetParam > 0
+    ? Math.floor(resultsOffsetParam)
+    : undefined;
 
-  const view = toJobView(job, { includeLogs, includeDataPoints, logsAfterSeq, logsLimit, includeResults, includeConfig });
+  const view = toJobView(job, {
+    includeLogs,
+    includeDataPoints,
+    logsAfterSeq,
+    logsLimit,
+    includeResults,
+    includeConfig,
+    resultsOffset,
+  });
   // 服务端当前最大日志序号与总条数，便于前端维护增量游标
   const logsTotal = job.logs.length;
   const lastLogSeq = job.logs.length > 0 ? job.logs[job.logs.length - 1].seq : undefined;
+  // 结果总数：前端据此判断增量是否连续（任务被恢复/清空时需整体重建）
+  const resultsTotal = job.results.length;
 
   try {
-    return NextResponse.json({ success: true, job: view, logsTotal, lastLogSeq });
+    return NextResponse.json({ success: true, job: view, logsTotal, lastLogSeq, resultsTotal });
   } catch (err) {
     // 兜底：极端情况下（历史内存仍残留超大采样点）单次 JSON 序列化会超 V8 字符串上限，
     // 此时退化为不含采样点的视图，保证任务详情/保存报告仍可完成
@@ -54,8 +69,9 @@ export async function GET(request: NextRequest, { params }: RouteParams) {
         logsLimit,
         includeResults,
         includeConfig,
+        resultsOffset,
       });
-      return NextResponse.json({ success: true, job: fallback, logsTotal, lastLogSeq });
+      return NextResponse.json({ success: true, job: fallback, logsTotal, lastLogSeq, resultsTotal });
     }
     throw err;
   }

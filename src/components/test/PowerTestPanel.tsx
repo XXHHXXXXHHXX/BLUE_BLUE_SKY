@@ -346,13 +346,14 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
     activeJobIdRef.current = activeJobId;
   }, [activeJobId]);
 
-  /** 把服务端结果增量合并进本地（服务端结果变少时整体重建，避免残留） */
-  const applyJobResults = (job: Job) => {
-    if (job.results.length < processedResultCountRef.current) {
+  /** 把服务端结果增量合并进本地（服务端结果变少时整体重建，避免残留）
+   *  isDelta=true 表示 job.results 只含服务端返回的新增行（resultsOffset 分页），不再按本地条数切片 */
+  const applyJobResults = (job: Job, isDelta = false) => {
+    if (!isDelta && job.results.length < processedResultCountRef.current) {
       clearTestResults(tab.id);
       processedResultCountRef.current = 0;
     }
-    const newResults = job.results.slice(processedResultCountRef.current);
+    const newResults = isDelta ? job.results : job.results.slice(processedResultCountRef.current);
     for (const r of newResults) {
       addTestResult(tab.id, {
         iteration: r.iteration,
@@ -370,7 +371,9 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         stageName: r.stageName,
       });
     }
-    processedResultCountRef.current = job.results.length;
+    processedResultCountRef.current = isDelta
+      ? processedResultCountRef.current + newResults.length
+      : job.results.length;
   };
 
   // 页面加载时：检测当前主机是否有运行中的后台任务，自动恢复查看
@@ -589,11 +592,26 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           lastResultFetchStageRef.current = stageIdx;
           if (terminal) terminalResultsLoadedRef.current = true;
           try {
-            const fullRes = await fetch(`/api/test/jobs/${activeJobId}?includeLogs=false&includeDataPoints=false`);
-            const fullData = await fullRes.json();
+            // 只取本地还没有的轮次（大任务 900+ 轮，每轮都重传几十 MB 没必要）；
+            // 服务端结果比本地少（任务被恢复/清空）时改为整体重取
+            const fetchResults = async (offset: number) => {
+              const res = await fetch(
+                `/api/test/jobs/${activeJobId}?includeLogs=false&includeDataPoints=false&resultsOffset=${offset}`
+              );
+              return res.json();
+            };
+            const loaded = processedResultCountRef.current;
+            let fullData = await fetchResults(loaded);
             if (fullData.success && fullData.job) {
-              const fullJob = fullData.job as Job;
-              applyJobResults(fullJob);
+              let fullJob = fullData.job as Job;
+              let delta = true;
+              if (typeof fullData.resultsTotal === 'number' && fullData.resultsTotal < loaded) {
+                fullData = await fetchResults(0);
+                if (!fullData.success || !fullData.job) throw new Error('refetch failed');
+                fullJob = fullData.job as Job;
+                delta = false;
+              }
+              applyJobResults(fullJob, delta);
             }
           } catch (fullErr) {
             console.error('拉取任务完整结果失败:', fullErr);
