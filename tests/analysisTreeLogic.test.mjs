@@ -16,6 +16,7 @@ import {
   makeRootNode,
   makeTurnNode,
   forkNode,
+  collectSubtreeIds,
 } from '../src/server/ai/analysisTreeLogic.ts';
 
 /** 构造节点 */
@@ -135,4 +136,29 @@ test('newId 生成稳定前缀且互不重复', () => {
   const b = makeRootNode('x').id;
   assert.match(a, /^n-/);
   assert.notEqual(a, b);
+});
+
+test('collectSubtreeIds：含自身与全部后代，多父合并节点一并算入', () => {
+  const t = {
+    ...tree,
+    nodes: [
+      node('a', []),
+      node('b', ['a']),
+      node('c', ['b']),
+      node('d', ['a']),
+      node('m', ['c', 'd']), // 合并节点：一条父链在子树里即算入
+      node('x', ['d']),      // 只挂在未删除分支上的兄弟节点
+    ],
+  };
+  assert.deepEqual(collectSubtreeIds(t, 'b').sort(), ['b', 'c', 'm']);
+  assert.deepEqual(collectSubtreeIds(t, 'a').sort(), ['a', 'b', 'c', 'd', 'm', 'x']);
+  assert.deepEqual(collectSubtreeIds(t, 'x'), ['x']);
+});
+
+test('collectSubtreeIds：环引用不会死循环', () => {
+  const t = {
+    ...tree,
+    nodes: [node('a', ['b']), node('b', ['a'])],
+  };
+  assert.deepEqual(collectSubtreeIds(t, 'a').sort(), ['a', 'b']);
 });

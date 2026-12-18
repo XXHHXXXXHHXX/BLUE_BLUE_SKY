@@ -111,6 +111,26 @@ export function makeTurnNode(
   };
 }
 
+/** 某节点及其全部后代（删除分支/统计影响范围用）
+ *
+ * 按「父节点已在集合里」逐轮扩张，天然支持环与多父节点（合并节点）：
+ * 只要有一条父链被删，合并节点也属于该子树。
+ */
+export function collectSubtreeIds(tree: AnalysisTree, nodeId: string): string[] {
+  const doomed = new Set<string>([nodeId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of tree.nodes) {
+      if (!doomed.has(n.id) && n.parents.some((p) => doomed.has(p))) {
+        doomed.add(n.id);
+        grew = true;
+      }
+    }
+  }
+  return [...doomed];
+}
+
 /** fork：把源节点及其祖先作为新分支的父链（新节点挂在源节点下） */
 export function forkNode(tree: AnalysisTree, fromNodeId: string): AnalysisTreeNode {
   const src = tree.nodes.find((n) => n.id === fromNodeId);

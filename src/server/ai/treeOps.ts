@@ -15,7 +15,7 @@ import {
   copyWorkspace,
 } from '../storage/analysisTreeStore';
 import { cloneFile, writeFileCoW } from '../storage/workspaceCow';
-import { makeTurnNode, collectAncestors } from './analysisTreeLogic';
+import { makeTurnNode, collectAncestors, collectSubtreeIds } from './analysisTreeLogic';
 import { writeReportsToDir } from './reportToCsv';
 import { getReportById } from '../storage/reportStore';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
@@ -129,17 +129,7 @@ export function deleteBranch(treeId: string, fromNodeId: string): { trees: Analy
   const tree = requireTree(loadTrees(), treeId);
   const start = requireNode(tree, fromNodeId);
   if (start.parents.length === 0) throw new TreeOpError('根节点不能删除');
-  const doomed = new Set<string>([start.id]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const n of tree.nodes) {
-      if (!doomed.has(n.id) && n.parents.some((p) => doomed.has(p))) {
-        doomed.add(n.id);
-        grew = true;
-      }
-    }
-  }
+  const doomed = new Set(collectSubtreeIds(tree, start.id));
   const next: AnalysisTree = {
     ...tree,
     nodes: tree.nodes.filter((n) => !doomed.has(n.id)),
