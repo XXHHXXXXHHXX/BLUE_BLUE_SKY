@@ -11,7 +11,12 @@ export type PluginSource = 'builtin' | 'declarative';
 /** 能力场景：不填 = 所有场景；analysis = 仅数据分析页（含画布/数据剖析等专用工具） */
 export type ToolCapability = 'analysis';
 
-/** 工具执行上下文 */
+/** 工具执行上下文
+ *
+ * 一次 Agent 运行内所有工具共享同一个对象实例，因此这里的状态是**运行级**的：
+ * AI 分叉出新分支后可以就地改 `nodeId`，后续工具（回灌报告/加数据）自动落到新分支。
+ * 比 AsyncLocalStorage 可靠：工具回调的执行时机不由我们控制，ALS 上下文可能丢失。
+ */
 export interface AiToolContext {
   /** 发起请求的浏览器 clientId（用于归属隔离） */
   clientId?: string;

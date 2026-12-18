@@ -5,7 +5,6 @@
  */
 import { z } from 'zod';
 import type { AiPlugin } from './pluginTypes';
-import { getCurrentNodeId } from './nodeContext';
 import {
   listExperimentPresets,
   runExperiment,
@@ -168,7 +167,7 @@ export const experimentPlugin: AiPlugin = {
       execute: async (args, ctx) => {
         try {
           const treeId = String(args.treeId || ctx.treeId || '');
-          const nodeId = String(args.nodeId || getCurrentNodeId() || ctx.nodeId || '');
+          const nodeId = String(args.nodeId || ctx.nodeId || '');
           return await saveJobResultToBranch(
             String(args.jobId || ''),
             treeId,

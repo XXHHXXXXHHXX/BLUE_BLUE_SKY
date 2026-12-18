@@ -19,7 +19,6 @@ import {
 } from './treeOps';
 import { nodeWorkspaceDir } from '../storage/analysisTreeStore';
 import { setRequestWorkspaceRoot } from './workspaceContext';
-import { getCurrentNodeId, setCurrentNodeId } from './nodeContext';
 
 /** 统一错误映射：TreeOpError 是业务拒绝，其余是内部异常 */
 function asError(err: unknown): { error: string } {
@@ -73,7 +72,7 @@ export const analysisTreePlugin: AiPlugin = {
       execute: async (args, ctx) => {
         try {
           const treeId = String(args.treeId || ctx.treeId || '');
-          const fromNodeId = String(args.fromNodeId || getCurrentNodeId() || ctx.nodeId || '');
+          const fromNodeId = String(args.fromNodeId || ctx.nodeId || '');
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           if (!fromNodeId) return { error: '缺少 fromNodeId（当前没有选中节点）' };
           const result = forkBranch(
@@ -86,7 +85,7 @@ export const analysisTreePlugin: AiPlugin = {
           // 都作用在新分支的数据副本上，不会污染源节点
           const switched = setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, result.newNodeId));
           // 同一请求内后续工具（回灌报告/加数据）也要落到新分支
-          setCurrentNodeId(result.newNodeId);
+          ctx.nodeId = result.newNodeId;
           return {
             success: true,
             newNodeId: result.newNodeId,
@@ -119,7 +118,7 @@ export const analysisTreePlugin: AiPlugin = {
           // 合并后继续在合并节点上研究：工作区切到融合目录（包含双方数据副本）
           const switched = setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, result.newNodeId));
           // 同一请求内后续工具（回灌报告/加数据）也要落到新分支
-          setCurrentNodeId(result.newNodeId);
+          ctx.nodeId = result.newNodeId;
           return {
             success: true,
             newNodeId: result.newNodeId,
@@ -146,7 +145,7 @@ export const analysisTreePlugin: AiPlugin = {
       execute: async (args, ctx) => {
         try {
           const treeId = String(args.treeId || ctx.treeId || '');
-          const nodeId = String(args.nodeId || getCurrentNodeId() || ctx.nodeId || '');
+          const nodeId = String(args.nodeId || ctx.nodeId || '');
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           if (!nodeId) return { error: '缺少 nodeId（当前没有选中节点）' };
           const reportIds = Array.isArray(args.reportIds) ? args.reportIds.map(String) : [];
@@ -174,7 +173,7 @@ export const analysisTreePlugin: AiPlugin = {
       execute: async (args, ctx) => {
         try {
           const treeId = String(args.treeId || ctx.treeId || '');
-          const nodeId = String(args.nodeId || getCurrentNodeId() || ctx.nodeId || '');
+          const nodeId = String(args.nodeId || ctx.nodeId || '');
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           if (!nodeId) return { error: '缺少 nodeId（当前没有选中节点）' };
           renameNode(treeId, nodeId, String(args.title || ''));

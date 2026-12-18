@@ -11,7 +11,7 @@
  */
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import type { AiToolSpec } from '../ai/pluginTypes';
+import type { AiToolSpec, AiToolContext } from '../ai/pluginTypes';
 import { sanitizeToolOutput } from '../ai/agentRuntime';
 
 /** 把 zod schema 转成 pi 需要的 JSON Schema 对象 */
@@ -52,7 +52,7 @@ export interface PiToolSet {
  */
 export function buildPiTools(
   specs: AiToolSpec[],
-  ctx: { clientId?: string; treeId?: string; nodeId?: string } = {},
+  ctx: AiToolContext,
 ): PiToolSet {
   const tools: AgentTool<any>[] = specs.map((spec) => {
     const needsServerExecute = !spec.clientSide && !!spec.execute;

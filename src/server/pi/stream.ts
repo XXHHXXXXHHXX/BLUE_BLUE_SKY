@@ -15,8 +15,7 @@ import { buildToolRegistry } from '../ai/pluginRegistry';
 import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
-import { runWithCurrentNode } from '../ai/nodeContext';
-import type { AiToolSpec, ToolCapability } from '../ai/pluginTypes';
+import type { AiToolSpec, AiToolContext, ToolCapability } from '../ai/pluginTypes';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
@@ -69,11 +68,13 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
   if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
 
   const { model, streamFn } = await getPiRuntime();
-  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, {
+  // 运行级工具上下文：所有工具共享同一实例，AI 分叉后改 nodeId 即可让后续工具跟上
+  const toolCtx: AiToolContext = {
     clientId: input.clientId,
     treeId: input.treeId,
     nodeId: input.nodeId,
-  });
+  };
+  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, toolCtx);
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
   const inputBudget = Math.max(
@@ -411,10 +412,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
     });
   };
 
-  // 工作区根与「当前节点」都是请求级作用域：AI 分叉后可在工具里就地切换，
-  // 后续工具调用随之落到新分支/新节点。
-  const withNode = () => (input.nodeId ? runWithCurrentNode(input.nodeId, pump) : pump());
-  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, withNode) : withNode();
+  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, pump) : pump();
 }
 
 /** SSE 响应头 */
