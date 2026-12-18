@@ -77,7 +77,7 @@ export default function JobDetailPage() {
       const loaded = jobRef.current?.results.length ?? 0;
       const fetchResults = async (offset: number) => {
         const res = await fetch(
-          `/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false&resultsOffset=${offset}`
+          `/api/test/jobs/${jobId}?includeLogs=false&includeDataPoints=false&includeConfig=false&resultsOffset=${offset}`
         );
         return res.json();
       };

@@ -596,7 +596,7 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
             // 服务端结果比本地少（任务被恢复/清空）时改为整体重取
             const fetchResults = async (offset: number) => {
               const res = await fetch(
-                `/api/test/jobs/${activeJobId}?includeLogs=false&includeDataPoints=false&resultsOffset=${offset}`
+                `/api/test/jobs/${activeJobId}?includeLogs=false&includeDataPoints=false&includeConfig=false&resultsOffset=${offset}`
               );
               return res.json();
             };
