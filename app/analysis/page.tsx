@@ -142,6 +142,8 @@ interface ToolCallLite {
 interface ResumeCtx {
   treeId: string;
   tipId: string;
+  /** 本轮 AI 分叉/合并后实际所在的节点；审批续跑要带它，否则回灌会写回旧节点 */
+  currentNodeId?: string;
   userText: string;
   ancestorContext: string;
   /** 本轮已发出的完整消息历史（续跑前缀） */
@@ -578,7 +580,9 @@ export default function AnalysisPage() {
           messages,
           clientId: getClientId(),
           treeId: ctx.treeId,
-          nodeId: ctx.tipId,
+          // AI 本轮已经分叉/合并过就落到新节点：审批续跑时若仍发旧节点，
+          // 服务端会按旧节点执行写操作（例如回灌写到分叉前的分支）。
+          nodeId: ctx.currentNodeId || ctx.tipId,
           ancestorContext: ctx.ancestorContext,
           bypass,
         }),
@@ -648,7 +652,11 @@ export default function AnalysisPage() {
             // AI 改了树（分叉/合并/删分支/改名/加报告）：服务端已落库，本地快照需要同步
             if (TREE_MUTATION_TOOLS.has(ev.toolResult.toolName)) {
               const out = ev.toolResult.output as { newNodeId?: string; removed?: string[] } | undefined;
-              if (out?.newNodeId) roundNewNodeId = out.newNodeId;
+              if (out?.newNodeId) {
+                roundNewNodeId = out.newNodeId;
+                // 后续轮次（含审批续跑）都以新节点为准
+                ctx.currentNodeId = out.newNodeId;
+              }
               if (out?.removed?.length) roundRemovedNodeIds.push(...out.removed);
               treeChangedInRound = true;
             }

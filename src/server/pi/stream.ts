@@ -15,7 +15,7 @@ import { buildToolRegistry } from '../ai/pluginRegistry';
 import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
-import type { AiToolSpec, AiToolContext, ToolCapability } from '../ai/pluginTypes';
+import { createToolContext, type AiToolSpec, type ToolCapability } from '../ai/pluginTypes';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
@@ -69,11 +69,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
 
   const { model, streamFn } = await getPiRuntime();
   // 运行级工具上下文：所有工具共享同一实例，AI 分叉后改 nodeId 即可让后续工具跟上
-  const toolCtx: AiToolContext = {
-    clientId: input.clientId,
-    treeId: input.treeId,
-    nodeId: input.nodeId,
-  };
+  const toolCtx = createToolContext(input);
   const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, toolCtx);
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
@@ -95,6 +91,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
 
   const { messages, preExecuted } = await convertHistory(input.messages, {
     clientId: input.clientId,
+    toolCtx,
     specs,
   });
 

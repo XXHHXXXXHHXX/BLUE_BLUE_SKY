@@ -25,6 +25,15 @@ export interface AiToolContext {
   nodeId?: string;
 }
 
+/** 构造工具上下文：审批续跑的历史转换与 pi 工具循环共用同一份取值 */
+export function createToolContext(src: {
+  clientId?: string;
+  treeId?: string;
+  nodeId?: string;
+}): AiToolContext {
+  return { clientId: src.clientId, treeId: src.treeId, nodeId: src.nodeId };
+}
+
 /** 单个工具定义（与 ai 包的 tool() 解耦，便于单测） */
 export interface AiToolSpec {
   name: string;

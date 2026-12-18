@@ -25,7 +25,7 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai';
 import { estimateTokens, generateSummary, shouldCompact } from '@earendil-works/pi-coding-agent';
-import type { AiToolSpec } from '../ai/pluginTypes';
+import type { AiToolContext, AiToolSpec } from '../ai/pluginTypes';
 import { PROVIDER_ID } from './model';
 
 type ContentPart = Record<string, any>;
@@ -107,6 +107,9 @@ export interface ConvertResult {
 
 export interface ConvertOptions {
   clientId?: string;
+  /** 审批通过后服务端执行工具时的上下文。必须与 pi 工具循环共用同一个运行级对象：
+   *  同一请求里 AI 可能先分叉出分支，审批通过的 saveJobResultToBranch 才知道该写到哪个节点。 */
+  toolCtx?: AiToolContext;
   specs: AiToolSpec[];
 }
 
@@ -183,7 +186,10 @@ export async function convertHistory(raw: RawMessage[], options: ConvertOptions)
           let output: unknown = null;
           if (part.approved === true && spec?.execute) {
             try {
-              output = await spec.execute((target.input || {}) as Record<string, unknown>, { clientId: options.clientId });
+              output = await spec.execute(
+                (target.input || {}) as Record<string, unknown>,
+                options.toolCtx ?? { clientId: options.clientId },
+              );
               text = typeof output === 'string' ? output : JSON.stringify(output ?? null);
             } catch (err) {
               isError = true;
