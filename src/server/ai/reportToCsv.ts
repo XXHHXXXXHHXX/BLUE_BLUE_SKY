@@ -15,6 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { REPORTS_DATA_DIR, type TestReportData } from '../storage/reportStore';
 import { writeFileCoW } from '../storage/workspaceCow';
+import { sampleStride } from '../../utils/csvSampling';
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -94,10 +95,29 @@ function readReportDataPoints(
  * 为什么单独一个文件：主 CSV 是「每轮一行」，只能看到均值；
  * 想看每个监控列的详细采样必须逐点展开，否则模型只能拿到均值。
  */
-export function buildReportSamplesCsv(report: TestReportData): { csv: string; rows: number } {
+/** 长表行数上限：真实报告最大 1000 万采样点，拼完整字符串约 800MB，
+ *  既撑爆内存也超过文件工具 1MB 的读取上限（读了也没用）。
+ *  超过上限时按等间距抽样，保留整体形状。 */
+const MAX_SAMPLE_ROWS = 200_000;
+
+export function buildReportSamplesCsv(report: TestReportData): {
+  csv: string;
+  rows: number;
+  totalRows: number;
+  downsampled: boolean;
+} {
   const headers = ['iteration', 'commandId', 'commandName', 'index', 'timestamp', 'value', 'raw', 'averageValue'];
   const lines = [headers.map(csvCell).join(',')];
   const results = Array.isArray(report.results) ? report.results : [];
+  // 先粗算总量，决定抽样步长（避免先拼完再截断）
+  let totalRows = 0;
+  for (const r of results) {
+    for (const mr of Object.values(r.monitorResults || {})) {
+      if (mr) totalRows += mr.dataPointsCount ?? mr.dataPoints?.length ?? 0;
+    }
+  }
+  const stride = sampleStride(totalRows, MAX_SAMPLE_ROWS);
+  let seen = 0;
   for (const r of results) {
     if (!r.monitorResults) continue;
     for (const [commandId, mr] of Object.entries(r.monitorResults)) {
@@ -107,6 +127,9 @@ export function buildReportSamplesCsv(report: TestReportData): { csv: string; ro
       const points = readReportDataPoints(report.id, r.iteration, commandId, mr.dataPoints);
       if (points.length === 0) continue;
       points.forEach((p, i) => {
+        const keep = stride === 1 || seen % stride === 0;
+        seen += 1;
+        if (!keep) return;
         lines.push(
           [
             r.iteration,
@@ -124,7 +147,12 @@ export function buildReportSamplesCsv(report: TestReportData): { csv: string; ro
       });
     }
   }
-  return { csv: lines.join('\n'), rows: lines.length - 1 };
+  return {
+    csv: lines.join('\n'),
+    rows: lines.length - 1,
+    totalRows,
+    downsampled: stride > 1,
+  };
 }
 
 /** 给已有工作目录补生成原始采样点长表
@@ -139,7 +167,7 @@ export function ensureSamplesFiles(
 ): number {
   const indexPath = path.join(dir, 'reports-index.json');
   if (!fs.existsSync(indexPath)) return 0;
-  type IndexEntry = { id?: string; csv?: string; samples?: string; samplesRows?: number };
+  type IndexEntry = { id?: string; csv?: string; samples?: string; samplesRows?: number; samplesDownsampledFrom?: number };
   let parsed: { reports?: IndexEntry[] };
   try {
     parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { reports?: IndexEntry[] };
@@ -195,6 +223,8 @@ export interface WrittenReportFile {
   /** 原始采样点长表（每点一行）；没有采样点时为 undefined */
   samplesFile?: string;
   samplesRows?: number;
+  /** 采样点过多被等间距抽样时，记录原始总点数（提示 AI 看到的是抽样后的形状） */
+  samplesDownsampledFrom?: number;
   jsonFile: string;
   rows: number;
   columns: string[];
@@ -225,6 +255,7 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
       rows: Math.max(0, (report.results?.length || 0)),
       columns: header ? header.split(',') : [],
       ...(samples.rows > 0 ? { samplesFile, samplesRows: samples.rows } : {}),
+      ...(samples.downsampled ? { samplesDownsampledFrom: samples.totalRows } : {}),
     });
   }
   // 索引与已有内容合并（往同一节点追加报告时不能冲掉前面报告的索引）
@@ -259,6 +290,7 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
       rows: r.rows,
       columns: r.columns,
       ...(r.samplesFile ? { samples: r.samplesFile, samplesRows: r.samplesRows } : {}),
+      ...(r.samplesDownsampledFrom ? { samplesDownsampledFrom: r.samplesDownsampledFrom } : {}),
     });
   }
   const index = {
