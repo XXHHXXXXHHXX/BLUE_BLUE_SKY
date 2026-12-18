@@ -24,9 +24,10 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const RECORDS_ROOT = path.join(DATA_DIR, 'records');
 const INDEX_ROOT = path.join(DATA_DIR, '.index');
 
-/** 7：报告摘要参数仅保留 name（5 去掉 values、4 去掉 adjustmentCommands、
- *  3 只保留列表字段、2 新增 summary）；版本不一致时从快照/记录重建一次 */
-const INDEX_VERSION = 7;
+/** 8：报告索引新增 jobId 过滤字段（7 参数只留 name、5 去掉 values、
+ *  4 去掉 adjustmentCommands、3 只保留列表字段、2 新增 summary）；
+ *  版本不一致时从快照/记录重建一次 */
+const INDEX_VERSION = 8;
 
 export interface RecordIndexEntry {
   id: string;

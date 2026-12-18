@@ -110,7 +110,8 @@ export function getReportStore(): RecordStore<TestReportData> {
       snapshotFile: REPORTS_FILE,
       idOf: (report) => report.id,
       sortKeyOf: reportSortKey,
-      filterOf: (report) => ({ folderId: report.folderId || DEFAULT_FOLDER_ID }),
+      // jobId 也入索引：按任务反查报告（判重，避免同一任务重复落成多份报告）
+      filterOf: (report) => ({ folderId: report.folderId || DEFAULT_FOLDER_ID, jobId: report.jobId }),
       searchFieldsOf: (report) => [
         report.name,
         report.description,

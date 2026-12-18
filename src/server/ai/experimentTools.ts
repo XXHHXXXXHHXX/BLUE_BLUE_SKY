@@ -12,7 +12,7 @@ import fs from 'fs';
 import path from 'path';
 import { createTestJob, getJobDetail, type CreateJobInput } from './testTools';
 import { getAllJobs, getJob, type JobConfig, type JobResult } from '../../../app/api/test/jobs/lib/jobStore';
-import { putReport, getReportById, JOB_DATA_POINTS_DIR, type TestReportData } from '../storage/reportStore';
+import { putReport, getReportById, getReportStore, JOB_DATA_POINTS_DIR, type TestReportData } from '../storage/reportStore';
 import { writeJsonArrayAsync } from '../storage/asyncIo';
 import { writeReportsToDir } from './reportToCsv';
 import { addReportsToNode, TreeOpError } from './treeOps';
@@ -280,6 +280,24 @@ export async function saveJobResultToBranch(
   if (!nodeId) return { error: '缺少 nodeId（当前没有选中节点）' };
   const job = getJob(jobId);
   if (!job) return { error: `任务不存在: ${jobId}` };
+
+  // 同一任务重复回灌会生成多份同名报告，先按 jobId 在索引里查一次
+  const existing = getReportStore().queryIndex({ filter: { jobId: new Set([jobId]) }, limit: 1 });
+  const already = existing.entries[0]?.summary as { id?: string } | undefined;
+  if (already?.id) {
+    try {
+      const result = addReportsToNode(treeId, nodeId, [already.id]);
+      return {
+        success: true,
+        reportId: already.id,
+        added: result.added,
+        skipped: result.skipped,
+        message: `该任务已有报告 ${already.id}，已直接写入分支 ${nodeId}（未重复生成）`,
+      };
+    } catch {
+      return { success: true, reportId: already.id, message: `该任务已有报告 ${already.id}，但写入分支失败` };
+    }
+  }
 
   const created = await createReportFromJob(jobId, name || `${job.name}（分析补充实验）`);
   if ('error' in created) return created;
