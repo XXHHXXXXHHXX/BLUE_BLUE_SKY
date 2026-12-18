@@ -10,7 +10,7 @@ import {
   buildResultSummary,
   type JobConfig,
 } from '../../../app/api/test/jobs/lib/jobStore';
-import { runJob } from '../../../app/api/test/jobs/lib/jobRunner';
+import { enqueueOrRun } from '../../../app/api/test/jobs/lib/hostQueue';
 import { loadIndex as loadPackageIndex } from '../../../app/api/test/lib/packageStore';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -225,15 +225,16 @@ export function createTestJob(input: CreateJobInput): { job?: Record<string, unk
 
   try {
     const job = createJob(config, input.name.trim(), undefined, input.clientId);
-    // 后台启动，不阻塞工具返回
-    runJob(job.id).catch((err) => {
-      console.error(`[AI Test Tool] Job ${job.id} crashed:`, err);
-    });
+    // 走同主机排队（与页面创建任务完全一致）：直接 runJob 会绕过排队，
+    // 在共享机器上与其他任务并发抢占，测试数据互相污染。
+    enqueueOrRun(job.id);
+    const started = getJob(job.id);
     return {
       job: {
         id: job.id,
         name: job.name,
-        status: 'pending',
+        status: started?.status || 'pending',
+        queued: started?.status === 'queued',
         mode: isHuoyan ? 'huoyan' : isPipeline ? 'pipeline' : 'iteration',
       },
     };
