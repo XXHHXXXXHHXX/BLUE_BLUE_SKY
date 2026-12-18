@@ -255,18 +255,55 @@ async function readPoints(file: string): Promise<Array<{ timestamp: string; valu
   }
 }
 
-/** 由任务结果构建报告并落库（采样点写入报告目录，正文只保留统计） */
-export async function createReportFromJob(jobId: string, name: string): Promise<{ reportId: string } | { error: string }> {
+/** 由任务结果构建报告并落库（采样点写入报告目录，正文只保留统计）
+ *
+ * 流水线任务按阶段拆成多份报告：页面上保存时也是一阶段一份，报告的
+ * `stageId/stageName` 是报告级字段；混在一份里会把「阶段 A 第 1 轮」和
+ * 「阶段 B 第 1 轮」画成相邻点，且采样点文件名只带 iteration 会互相覆盖。
+ */
+export async function createReportsFromJob(
+  jobId: string,
+  name: string,
+): Promise<{ reportIds: string[] } | { error: string }> {
   const job = getJob(jobId);
   if (!job) return { error: `任务不存在: ${jobId}` };
-  const results: JobResult[] = job.results.length > 0
+  const all: JobResult[] = job.results.length > 0
     ? job.results
     : job.stageResults
       ? Object.values(job.stageResults).flatMap((sr) => sr.results)
       : [];
-  if (results.length === 0) return { error: '任务没有任何结果，无法生成报告' };
+  if (all.length === 0) return { error: '任务没有任何结果，无法生成报告' };
 
-  const reportId = `report-${Date.now()}`;
+  // 有阶段信息就按阶段分组（保持结果出现顺序）；纯迭代任务只有一组
+  const groups = new Map<string, JobResult[]>();
+  for (const r of all) {
+    const key = job.config.stages?.length ? String(r.stageId ?? '') : '';
+    const list = groups.get(key) || [];
+    list.push(r);
+    groups.set(key, list);
+  }
+  const multi = groups.size > 1;
+
+  const reportIds: string[] = [];
+  let seq = 0;
+  for (const [, results] of groups) {
+    seq += 1;
+    const first = results[0];
+    const reportName = multi ? `${name}（${first?.stageName || `阶段 ${seq}`}）` : name;
+    const reportId = await writeReport(job, results, reportName, jobId);
+    reportIds.push(reportId);
+  }
+  return { reportIds };
+}
+
+/** 写一份报告（采样点单独落盘，正文只保留统计） */
+async function writeReport(
+  job: NonNullable<ReturnType<typeof getJob>>,
+  results: JobResult[],
+  name: string,
+  jobId: string,
+): Promise<string> {
+  const reportId = `report-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const dataDir = path.join(REPORTS_DIR, reportId, 'dataPoints');
   const trimmed: TestReportData['results'] = [];
   for (const r of results) {
@@ -326,7 +363,7 @@ export async function createReportFromJob(jobId: string, name: string): Promise<
     stageName: job.config.stages?.length ? results[0]?.stageName : undefined,
   };
   putReport(report);
-  return { reportId };
+  return reportId;
 }
 
 /** 把任务结果落成报告并写进分析分支工作目录（供该分支后续分析） */
@@ -342,40 +379,47 @@ export async function saveJobResultToBranch(
   const job = getJob(jobId);
   if (!job) return { error: `任务不存在: ${jobId}` };
 
-  // 同一任务重复回灌会生成多份同名报告，先按 jobId 在索引里查一次
-  const existing = getReportStore().queryIndex({ filter: { jobId: new Set([jobId]) }, limit: 1 });
-  const already = existing.entries[0]?.summary as { id?: string } | undefined;
-  if (already?.id) {
+  // 同一任务重复回灌会生成多份同名报告，先按 jobId 在索引里查。
+  // 流水线任务一个任务对应多份报告（一阶段一份），必须全部写进分支，
+  // 只取第一条会让分支里缺掉其余阶段的数据。
+  const existing = getReportStore().queryIndex({ filter: { jobId: new Set([jobId]) } });
+  const existingIds = existing.entries
+    .map((e) => (e.summary as { id?: string } | undefined)?.id)
+    .filter((id): id is string => Boolean(id));
+  if (existingIds.length > 0) {
     try {
-      const result = addReportsToNode(treeId, nodeId, [already.id]);
+      const result = addReportsToNode(treeId, nodeId, existingIds);
       return {
         success: true,
-        reportId: already.id,
+        reportIds: existingIds,
         added: result.added,
         skipped: result.skipped,
-        message: `该任务已有报告 ${already.id}，已直接写入分支 ${nodeId}（未重复生成）`,
+        message: `该任务已有 ${existingIds.length} 份报告，已直接写入分支 ${nodeId}（未重复生成）`,
       };
     } catch {
-      return { success: true, reportId: already.id, message: `该任务已有报告 ${already.id}，但写入分支失败` };
+      return { success: true, reportIds: existingIds, message: `该任务已有 ${existingIds.length} 份报告，但写入分支失败` };
     }
   }
 
-  const created = await createReportFromJob(jobId, name || `${job.name}（分析补充实验）`);
+  const created = await createReportsFromJob(jobId, name || `${job.name}（分析补充实验）`);
   if ('error' in created) return created;
-  const report = getReportById(created.reportId);
-  if (!report) return { error: '报告保存后读取失败' };
+  for (const id of created.reportIds) {
+    if (!getReportById(id)) return { error: `报告 ${id} 保存后读取失败` };
+  }
   try {
-    const result = addReportsToNode(treeId, nodeId, [created.reportId]);
+    const result = addReportsToNode(treeId, nodeId, created.reportIds);
     return {
       success: true,
-      reportId: created.reportId,
+      reportIds: created.reportIds,
       added: result.added,
       skipped: result.skipped,
-      message: `实验数据已落成报告 ${created.reportId} 并写入分支 ${nodeId}，可直接读取 ${result.added.join('、')}`,
+      message:
+        `实验数据已落成 ${created.reportIds.length} 份报告并写入分支 ${nodeId}` +
+        (result.added.length ? `，可直接读取 ${result.added.join('、')}` : ''),
       clientId,
     };
   } catch (err) {
-    if (err instanceof TreeOpError) return { success: true, reportId: created.reportId, warning: err.message };
+    if (err instanceof TreeOpError) return { success: true, reportIds: created.reportIds, warning: err.message };
     throw err;
   }
 }
