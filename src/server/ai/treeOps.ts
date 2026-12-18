@@ -112,7 +112,7 @@ export function addReportsToNode(
   treeId: string,
   nodeId: string,
   reportIds: string[],
-): { trees: AnalysisTree[]; added: string[]; skipped: number } {
+): { trees: AnalysisTree[]; added: string[]; skipped: number; missing: string[] } {
   const tree = requireTree(loadTrees(), treeId);
   const node = requireNode(tree, nodeId);
   const ids = Array.isArray(reportIds) ? reportIds.map(String) : [];
@@ -129,19 +129,29 @@ export function addReportsToNode(
     /* 没有索引 = 目录还是空的 */
   }
   const fresh = ids.filter((id) => !existing.has(id));
+  // 不存在的 id（模型编造/已删除的报告）要单独告诉调用方：
+  // 否则 added=0、skipped=0，AI 会以为「没写也没跳过」是别的原因。
+  const missing: string[] = [];
   const reports = fresh
-    .map((id) => getReportById(id))
+    .map((id) => {
+      const report = getReportById(id);
+      if (!report) missing.push(id);
+      return report;
+    })
     .filter((r): r is NonNullable<ReturnType<typeof getReportById>> => Boolean(r));
   const written = reports.length > 0 ? writeReportsToDir(reports, dir) : [];
+  // reportIds 只记录真正在树里的报告（不存在的 id 不该把树撑大）
+  const valid = ids.filter((id) => !missing.includes(id));
   const next: AnalysisTree = {
     ...tree,
-    reportIds: Array.from(new Set([...tree.reportIds, ...ids])),
+    reportIds: Array.from(new Set([...tree.reportIds, ...valid])),
     updatedAt: Date.now(),
   };
   return {
     trees: upsertTree(next),
     added: written.map((f) => f.csvFile),
     skipped: ids.length - fresh.length,
+    missing,
   };
 }
 

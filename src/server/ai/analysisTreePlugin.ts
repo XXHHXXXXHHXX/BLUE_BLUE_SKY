@@ -154,10 +154,14 @@ export const analysisTreePlugin: AiPlugin = {
             success: true,
             added: result.added,
             skipped: result.skipped,
-            message:
-              result.added.length === 0 && result.skipped > 0
-                ? `节点 ${nodeId} 的工作目录里已有这些报告，未重复写入`
-                : `已写入 ${result.added.length} 份报告数据到节点 ${nodeId}`,
+            ...(result.missing?.length ? { missing: result.missing } : {}),
+            message: [
+              result.added.length > 0 ? `已写入 ${result.added.length} 份报告数据到节点 ${nodeId}` : '',
+              result.skipped > 0 ? `${result.skipped} 份已在当前节点，未重复写入` : '',
+              result.missing?.length ? `${result.missing.length} 份报告不存在：${result.missing.join('、')}` : '',
+            ]
+              .filter(Boolean)
+              .join('；') || '没有可写入的报告',
           };
         } catch (err) {
           return asError(err);
