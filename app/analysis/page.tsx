@@ -949,8 +949,8 @@ export default function AnalysisPage() {
         const added = data.added?.length || 0;
         message.success(
           added > 0
-            ? `已追加 ${added} 份报告数据${data.skipped ? `（${data.skipped} 份已在树中跳过）` : ''}`
-            : '这些报告的数据已在树中，无需重复追加',
+            ? `已追加 ${added} 份报告数据${data.skipped ? `（${data.skipped} 份已在当前节点跳过）` : ''}`
+            : '这些报告的数据已在当前节点，无需重复追加',
         );
       } else message.error(data.message || '追加失败');
     } finally {

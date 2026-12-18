@@ -106,12 +106,22 @@ export function addReportsToNode(
   const node = requireNode(tree, nodeId);
   const ids = Array.isArray(reportIds) ? reportIds.map(String) : [];
   if (ids.length === 0) throw new TreeOpError('至少选择一份报告');
-  // 只处理该树里还没有的数据文件，避免覆盖 AI 后续改动
-  const fresh = ids.filter((id) => !tree.reportIds.includes(id));
+  // 去重是**按节点**判断，不是按整棵树：分叉/合并出来的新分支目录里原本没有这些文件，
+  // 按 tree.reportIds 过滤会让 AI 在分支上回灌同一份报告时「什么都不写」，分支永远空着。
+  const dir = nodeWorkspaceDir(tree.id, node.id);
+  const existing = new Set<string>();
+  try {
+    const raw = fs.readFileSync(path.join(dir, 'reports-index.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as { reports?: Array<{ id?: string }> };
+    for (const e of parsed.reports || []) if (e?.id) existing.add(String(e.id));
+  } catch {
+    /* 没有索引 = 目录还是空的 */
+  }
+  const fresh = ids.filter((id) => !existing.has(id));
   const reports = fresh
     .map((id) => getReportById(id))
     .filter((r): r is NonNullable<ReturnType<typeof getReportById>> => Boolean(r));
-  const written = reports.length > 0 ? writeReportsToDir(reports, nodeWorkspaceDir(tree.id, node.id)) : [];
+  const written = reports.length > 0 ? writeReportsToDir(reports, dir) : [];
   const next: AnalysisTree = {
     ...tree,
     reportIds: Array.from(new Set([...tree.reportIds, ...ids])),

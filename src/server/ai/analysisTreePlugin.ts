@@ -154,7 +154,10 @@ export const analysisTreePlugin: AiPlugin = {
             success: true,
             added: result.added,
             skipped: result.skipped,
-            message: `已写入 ${result.added.length} 份报告数据到节点 ${nodeId}`,
+            message:
+              result.added.length === 0 && result.skipped > 0
+                ? `节点 ${nodeId} 的工作目录里已有这些报告，未重复写入`
+                : `已写入 ${result.added.length} 份报告数据到节点 ${nodeId}`,
           };
         } catch (err) {
           return asError(err);
