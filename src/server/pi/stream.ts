@@ -277,7 +277,12 @@ function parseToolText(text: string): unknown {
 
 /** 运行一次 pi Agent，返回 SSE 流 */
 export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uint8Array>> {
-  const prepared = await preparePiRun(input);
+  // 审批续跑时服务端会在 preparePiRun → convertHistory 里**真正执行**工具
+  // （写文件、跑命令）。这一步早于下面的 pump，必须同样在节点工作区作用域内，
+  // 否则会写进全局沙箱 .data/ai-workspace，而不是用户正在看的分析分支目录。
+  const prepared = input.workspaceRoot
+    ? await runWithWorkspaceRoot(input.workspaceRoot, () => preparePiRun(input))
+    : await preparePiRun(input);
   const afterTokens = prepared.agent.state.messages.reduce((acc, m) => acc + estimateTokens(m), 0);
   console.info(
     `[AI Agent] pi 运行：窗口 ${prepared.model.contextWindow} · 历史 ${prepared.tokensBefore} tokens` +
