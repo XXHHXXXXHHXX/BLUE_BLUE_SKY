@@ -17,6 +17,8 @@ import {
   addReportsToNode,
   TreeOpError,
 } from './treeOps';
+import { nodeWorkspaceDir } from '../storage/analysisTreeStore';
+import { setRequestWorkspaceRoot } from './workspaceContext';
 
 /** 统一错误映射：TreeOpError 是业务拒绝，其余是内部异常 */
 function asError(err: unknown): { error: string } {
@@ -79,10 +81,16 @@ export const analysisTreePlugin: AiPlugin = {
             typeof args.title === 'string' ? args.title : undefined,
             typeof args.note === 'string' ? args.note : undefined,
           );
+          // 分叉后把本请求的工作区切到新分支：后续 readFile/profileData/writeFile
+          // 都作用在新分支的数据副本上，不会污染源节点
+          const switched = setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, result.newNodeId));
           return {
             success: true,
             newNodeId: result.newNodeId,
-            message: `已从 ${fromNodeId} 分叉出新分支 ${result.newNodeId}`,
+            workspaceSwitched: switched,
+            message:
+              `已从 ${fromNodeId} 分叉出新分支 ${result.newNodeId}` +
+              (switched ? '，当前工作目录已切到新分支，后续分析在新分支上进行' : ''),
           };
         } catch (err) {
           return asError(err);
@@ -105,10 +113,15 @@ export const analysisTreePlugin: AiPlugin = {
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           const nodeIds = Array.isArray(args.nodeIds) ? args.nodeIds.map(String) : [];
           const result = mergeBranches(treeId, nodeIds, [], typeof args.title === 'string' ? args.title : undefined);
+          // 合并后继续在合并节点上研究：工作区切到融合目录（包含双方数据副本）
+          const switched = setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, result.newNodeId));
           return {
             success: true,
             newNodeId: result.newNodeId,
-            message: `已合并 ${nodeIds.length} 个分支为 ${result.newNodeId}`,
+            workspaceSwitched: switched,
+            message:
+              `已合并 ${nodeIds.length} 个分支为 ${result.newNodeId}` +
+              (switched ? '，当前工作目录已切到合并节点' : ''),
           };
         } catch (err) {
           return asError(err);

@@ -432,14 +432,28 @@ export default function AnalysisPage() {
       // 或实际调用过数据工具（读文件、剖析、取采样点等）。
       // 纯询问、确认、解释类对话（不碰任何工具）只并入当前节点，避免把节点越撑越深。
       const producedAnalysis = ctx.accCanvas.length > 0 || ctx.calls.length > 0;
-      if (!producedAnalysis) {
+      // 本轮里 AI 自己分叉出的节点：这一轮的结论属于新分支，不能挂回旧分支，
+      // 否则用户会看到「新分支空着、旧分支上多了新数据」的错位。
+      const aiCreatedNode = [...ctx.calls]
+        .reverse()
+        .map((c) => (c.toolName === 'forkBranch' ? ctx.results.get(c.toolCallId)?.output : undefined))
+        .map((o) => (o as { newNodeId?: string } | undefined)?.newNodeId)
+        .find((id): id is string => Boolean(id));
+      const attachTo = aiCreatedNode || ctx.tipId;
+      const attachNode = tree.nodes.find((n) => n.id === attachTo);
+      if (!attachNode) {
         treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps);
+        setRefreshKey((k) => k + 1);
+        return;
+      }
+      if (!producedAnalysis || aiCreatedNode) {
+        treeStore.appendTurnsToNode(ctx.treeId, attachTo, turns, ctx.steps);
         setRefreshKey((k) => k + 1);
         return;
       }
       const node: AnalysisTreeNode = {
         id: `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        parents: [ctx.tipId],
+        parents: [attachTo],
         kind: 'turn',
         title: ctx.userText.length > 16 ? `${ctx.userText.slice(0, 16)}…` : ctx.userText,
         turns,
@@ -447,7 +461,7 @@ export default function AnalysisPage() {
         steps: ctx.steps,
         createdAt: Date.now(),
       };
-      treeStore.appendNode(ctx.treeId, node, ctx.tipId);
+      treeStore.appendNode(ctx.treeId, node, attachTo);
       setRefreshKey((k) => k + 1);
     },
     [treeStore],
