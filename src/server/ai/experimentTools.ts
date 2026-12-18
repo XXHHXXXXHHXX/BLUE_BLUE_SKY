@@ -32,6 +32,8 @@ export interface ExperimentPreset {
   iterationParams: string[];
   monitorCommands: string[];
   stageCount: number;
+  /** 流水线阶段名（按执行顺序）；runExperiment 的 stageName 要填这里的值 */
+  stageNames: string[];
   lastStatus: string;
   updatedAt: string;
 }
@@ -71,6 +73,7 @@ export function listExperimentPresets(limit = 10): ExperimentPreset[] {
       iterationParams: paramNames,
       monitorCommands: monitorNames,
       stageCount: cfg.stages?.length ?? 0,
+      stageNames: (cfg.stages || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).map((s) => s.name),
       lastStatus: job.status,
       updatedAt: job.updatedAt,
     });
@@ -165,6 +168,12 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
     const target = input.stageName
       ? source.config.stages.find((s) => s.name === input.stageName)
       : source.config.stages[source.config.stages.length - 1];
+    if (input.stageName && !target) {
+      // 静默落到「不改任何阶段」会让 AI 以为配置生效了，实际跑的还是源任务
+      return {
+        error: `源任务的流水线里没有阶段「${input.stageName}」，可选：${source.config.stages.map((s) => s.name).join('、')}`,
+      };
+    }
     base.stages = source.config.stages.map((s) => ({
       name: s.name,
       order: s.order,

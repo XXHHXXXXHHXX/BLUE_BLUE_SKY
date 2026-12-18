@@ -65,7 +65,8 @@ export const experimentPlugin: AiPlugin = {
   tools: [
     {
       name: 'listExperimentPresets',
-      description: '列出最近可复用的实验环境（目标机、用例包、迭代参数名、监控命令名、任务模式），用于派实验时复用',
+      description:
+        '列出最近可复用的实验环境（目标机、用例包、迭代参数名、监控命令名、任务模式、流水线阶段名），用于派实验时复用',
       inputSchema: z.object({
         limit: z.number().int().optional().describe('最多返回几条，默认 10'),
       }),
