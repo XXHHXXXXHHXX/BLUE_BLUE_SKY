@@ -42,9 +42,22 @@ export function listExperimentPresets(limit = 10): ExperimentPreset[] {
   for (const job of getAllJobs()) {
     const cfg = job.config;
     if (!cfg?.host && !cfg?.huoyan) continue;
+    // 寻优/因子挖掘任务的参数空间不在 iterationParams 里，复用其环境时会派成普通迭代任务，
+    // 对 AI 毫无意义，直接跳过。
+    if (cfg.kind === 'optimization' || cfg.kind === 'factor-mining') continue;
     const mode = cfg.huoyan ? 'huoyan' : cfg.stages?.length ? 'pipeline' : 'iteration';
     const packageLibraryId = cfg.packageLibraryId || cfg.stages?.[0]?.packageLibraryId;
-    const key = [cfg.host, packageLibraryId, (cfg.iterationParams || []).map((p) => p.name).join('|'), mode].join('::');
+    // 流水线任务的参数与监控命令在 stages 里（顶层通常为空），必须一并取出来，
+    // 否则 AI 看到 presets 里全是空数组，无法判断这个环境能跑什么。
+    const paramNames = Array.from(new Set([
+      ...(cfg.iterationParams || []).map((p) => p.name),
+      ...(cfg.stages || []).flatMap((s) => (s.iterationParams || []).map((p) => p.name)),
+    ])).filter(Boolean);
+    const monitorNames = Array.from(new Set([
+      ...(cfg.monitorCommands || []).map((c) => c.name),
+      ...(cfg.stages || []).flatMap((s) => (s.monitorCommands || []).map((c) => c.name)),
+    ])).filter(Boolean);
+    const key = [cfg.host, packageLibraryId, paramNames.join('|'), monitorNames.join('|'), mode].join('::');
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -54,8 +67,8 @@ export function listExperimentPresets(limit = 10): ExperimentPreset[] {
       mode,
       packageLibraryId,
       packageFileName: cfg.packageFileName,
-      iterationParams: (cfg.iterationParams || []).map((p) => p.name),
-      monitorCommands: (cfg.monitorCommands || []).map((c) => c.name),
+      iterationParams: paramNames,
+      monitorCommands: monitorNames,
       stageCount: cfg.stages?.length ?? 0,
       lastStatus: job.status,
       updatedAt: job.updatedAt,
