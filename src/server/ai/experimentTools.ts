@@ -1,0 +1,302 @@
+/** 实验编排工具实现：让「侦探」能让「助理」去跑任务并把数据拿回来
+ *
+ * 数据分析 Agent 的职责是提出假设、指出数据缺口；
+ * 真正下发实验（迭代测试/流水线/火眼）与取回数据由这里的工具完成。
+ *
+ * 设计取舍：
+ * - 不在一次工具调用里死等几小时（会把 SSE 流挂满），而是「派发 → 有界等待 → 未完成就再等」；
+ * - 实验必须能复用已有任务的真实环境（host/用例包/监控命令），否则 AI 只能瞎猜密码；
+ * - 结果落成正式报告后再写进分支工作目录，与用户手动保存报告的产物完全一致。
+ */
+import fs from 'fs';
+import path from 'path';
+import { createTestJob, getJobDetail, type CreateJobInput } from './testTools';
+import { getAllJobs, getJob, type JobConfig, type JobResult } from '../../../app/api/test/jobs/lib/jobStore';
+import { putReport, getReportById, JOB_DATA_POINTS_DIR, type TestReportData } from '../storage/reportStore';
+import { writeJsonArrayAsync } from '../storage/asyncIo';
+import { writeReportsToDir } from './reportToCsv';
+import { addReportsToNode, TreeOpError } from './treeOps';
+
+const DATA_DIR = path.join(process.cwd(), '.data');
+const REPORTS_DIR = path.join(DATA_DIR, 'reports');
+
+/** 可复用的实验环境：从历史任务里提取（脱敏，不含密码） */
+export interface ExperimentPreset {
+  jobId: string;
+  name: string;
+  host: string;
+  mode: 'iteration' | 'pipeline' | 'huoyan';
+  packageLibraryId?: string;
+  packageFileName?: string;
+  iterationParams: string[];
+  monitorCommands: string[];
+  stageCount: number;
+  lastStatus: string;
+  updatedAt: string;
+}
+
+/** 列出最近可复用的实验环境（按 host/用例包/参数组合去重） */
+export function listExperimentPresets(limit = 10): ExperimentPreset[] {
+  const seen = new Set<string>();
+  const out: ExperimentPreset[] = [];
+  for (const job of getAllJobs()) {
+    const cfg = job.config;
+    if (!cfg?.host && !cfg?.huoyan) continue;
+    const mode = cfg.huoyan ? 'huoyan' : cfg.stages?.length ? 'pipeline' : 'iteration';
+    const packageLibraryId = cfg.packageLibraryId || cfg.stages?.[0]?.packageLibraryId;
+    const key = [cfg.host, packageLibraryId, (cfg.iterationParams || []).map((p) => p.name).join('|'), mode].join('::');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      jobId: job.id,
+      name: job.name,
+      host: cfg.host || cfg.huoyan?.baseUrl || '',
+      mode,
+      packageLibraryId,
+      packageFileName: cfg.packageFileName,
+      iterationParams: (cfg.iterationParams || []).map((p) => p.name),
+      monitorCommands: (cfg.monitorCommands || []).map((c) => c.name),
+      stageCount: cfg.stages?.length ?? 0,
+      lastStatus: job.status,
+      updatedAt: job.updatedAt,
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export interface RunExperimentInput {
+  name: string;
+  /** 复用某个历史任务的环境（host/用例包/参数/监控命令） */
+  sourceJobId?: string;
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  packageLibraryId?: string;
+  iterationParams?: JobConfig['iterationParams'];
+  monitorCommands?: JobConfig['monitorCommands'];
+  stages?: JobConfig['stages'];
+  clientId?: string;
+  /** 派发后最多等多少秒（默认 60，上限 300）：未完成返回 running，稍后再用 waitForJob */
+  waitSeconds?: number;
+}
+
+function terminal(status: string): boolean {
+  return status === 'completed' || status === 'error' || status === 'aborted';
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** 把任务结果整理成「实验结论」摘要，避免把整份明细推给模型 */
+export function summarizeExperiment(jobId: string): Record<string, unknown> | null {
+  const job = getJob(jobId);
+  if (!job) return null;
+  const view = getJobDetail(jobId, false, 10);
+  return {
+    jobId: job.id,
+    name: job.name,
+    status: job.status,
+    progress: job.progress,
+    errorMessage: job.errorMessage,
+    resultCount: job.results.length,
+    resultSummary: view?.resultSummary,
+    recentResults: view?.results,
+    stageStatus: job.stageResults
+      ? Object.fromEntries(Object.entries(job.stageResults).map(([k, v]) => [k, { name: v.stageName, status: v.status, results: v.results.length }]))
+      : undefined,
+  };
+}
+
+/** 创建并启动实验，随后有界等待；返回终态摘要或「仍在运行」 */
+export async function runExperiment(input: RunExperimentInput): Promise<Record<string, unknown>> {
+  const source = input.sourceJobId ? getJob(input.sourceJobId) : undefined;
+  if (input.sourceJobId && !source) return { error: `源任务不存在: ${input.sourceJobId}` };
+
+  // 复用源任务环境：host/凭证/用例包/参数/监控命令
+  const base: CreateJobInput = {
+    name: input.name,
+    host: input.host ?? source?.config.host,
+    port: input.port ?? source?.config.port,
+    username: input.username ?? source?.config.username,
+    password: input.password ?? source?.config.password,
+    packageLibraryId: input.packageLibraryId ?? source?.config.packageLibraryId,
+    iterationParams: input.iterationParams ?? source?.config.iterationParams,
+    monitorCommands: input.monitorCommands ?? source?.config.monitorCommands,
+    stages: input.stages,
+    clientId: input.clientId,
+    huoyan: source?.config.huoyan,
+  };
+  if (source?.config.stages?.length && !input.stages) {
+    // 复用流水线：只保留阶段名/顺序/包/参数/监控，运行时字段由 createTestJob 补齐
+    base.stages = source.config.stages.map((s) => ({
+      name: s.name,
+      order: s.order,
+      packageMode: s.packageMode,
+      packageLibraryId: s.packageLibraryId,
+      iterationParams: s.iterationParams,
+      monitorCommands: s.monitorCommands,
+      huoyan: s.huoyan,
+    })) as CreateJobInput['stages'];
+  }
+
+  const created = createTestJob(base);
+  if (created.error || !created.job) return { error: created.error || '创建任务失败' };
+  const jobId = String(created.job.id);
+  const waitSeconds = Math.min(Math.max(input.waitSeconds ?? 60, 0), 300);
+  const deadline = Date.now() + waitSeconds * 1000;
+  while (Date.now() < deadline) {
+    const job = getJob(jobId);
+    if (job && terminal(job.status)) return { ...(summarizeExperiment(jobId) || {}), done: true };
+    await sleep(3000);
+  }
+  return {
+    jobId,
+    done: false,
+    status: getJob(jobId)?.status || 'pending',
+    message: `任务已派发，${waitSeconds}s 内未结束；稍后用 waitForJob 继续等待，或先做别的方向。`,
+  };
+}
+
+/** 等待已有任务到终态（有界），未完成返回当前进度 */
+export async function waitForJob(jobId: string, waitSeconds = 120): Promise<Record<string, unknown>> {
+  const job = getJob(jobId);
+  if (!job) return { error: `任务不存在: ${jobId}` };
+  const seconds = Math.min(Math.max(waitSeconds, 0), 300);
+  const deadline = Date.now() + seconds * 1000;
+  while (Date.now() < deadline) {
+    const cur = getJob(jobId);
+    if (cur && terminal(cur.status)) return { ...(summarizeExperiment(jobId) || {}), done: true };
+    await sleep(3000);
+  }
+  return {
+    jobId,
+    done: false,
+    status: getJob(jobId)?.status || 'unknown',
+    progress: getJob(jobId)?.progress,
+    message: `仍在运行，已等待 ${seconds}s；可继续 waitForJob 或先处理其他分支。`,
+  };
+}
+
+// ==================== 结果落成报告并写进分支 ====================
+
+function jobDataPointsFile(jobId: string, iteration: number, commandId: string, stageId?: string): string {
+  const base = path.join(JOB_DATA_POINTS_DIR, jobId);
+  return stageId
+    ? path.join(base, `stage-${stageId}`, `iteration-${iteration}-${commandId}.json`)
+    : path.join(base, `iteration-${iteration}-${commandId}.json`);
+}
+
+async function readPoints(file: string): Promise<Array<{ timestamp: string; value: number; raw: string }>> {
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(file, 'utf-8')) as unknown;
+    return Array.isArray(parsed) ? (parsed as Array<{ timestamp: string; value: number; raw: string }>) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 由任务结果构建报告并落库（采样点写入报告目录，正文只保留统计） */
+export async function createReportFromJob(jobId: string, name: string): Promise<{ reportId: string } | { error: string }> {
+  const job = getJob(jobId);
+  if (!job) return { error: `任务不存在: ${jobId}` };
+  const results: JobResult[] = job.results.length > 0
+    ? job.results
+    : job.stageResults
+      ? Object.values(job.stageResults).flatMap((sr) => sr.results)
+      : [];
+  if (results.length === 0) return { error: '任务没有任何结果，无法生成报告' };
+
+  const reportId = `report-${Date.now()}`;
+  const dataDir = path.join(REPORTS_DIR, reportId, 'dataPoints');
+  const trimmed: TestReportData['results'] = [];
+  for (const r of results) {
+    const monitorResults: NonNullable<TestReportData['results'][number]['monitorResults']> = {};
+    for (const [key, mr] of Object.entries(r.monitorResults || {})) {
+      const points = await readPoints(jobDataPointsFile(jobId, r.iteration, key, r.stageId));
+      const count = points.length || mr.dataPointsCount || 0;
+      monitorResults[key] = {
+        commandId: mr.commandId || key,
+        commandName: mr.commandName || key,
+        averageValue: typeof mr.averageValue === 'number' ? mr.averageValue : 0,
+        dataPoints: [],
+        dataPointsCount: count,
+      };
+      if (points.length > 0) {
+        await writeJsonArrayAsync(path.join(dataDir, `iteration-${r.iteration}-${key}.json`), points);
+      }
+    }
+    trimmed.push({
+      iteration: r.iteration,
+      power: r.power,
+      score: r.score,
+      scores: r.scores,
+      status: r.status,
+      message: r.message,
+      timestamp: r.timestamp,
+      iterationValues: r.iterationValues,
+      iterationLabel: r.iterationLabel,
+      monitorResults: Object.keys(monitorResults).length > 0 ? monitorResults : undefined,
+    });
+  }
+
+  const report: TestReportData = {
+    id: reportId,
+    createdAt: new Date().toISOString(),
+    name,
+    folderId: 'uncategorized',
+    config: {
+      host: job.config.host,
+      iterationParams: job.config.iterationParams,
+      // 报告类型要求 sessionId 显式为 null（任务里可能缺省）
+      adjustmentCommands: (job.config.adjustmentCommands || []).map((cmd) => ({
+        ...cmd,
+        sessionId: cmd.sessionId ?? null,
+      })),
+    },
+    results: trimmed,
+    environment: {},
+    chartData: {
+      powerData: trimmed.map((r) => r.power),
+      scoreData: trimmed.map((r) => r.score),
+    },
+    jobId,
+    stageId: job.config.stages?.length ? job.results[0]?.stageId : undefined,
+    stageName: job.config.stages?.length ? job.results[0]?.stageName : undefined,
+  };
+  putReport(report);
+  return { reportId };
+}
+
+/** 把任务结果落成报告并写进分析分支工作目录（供该分支后续分析） */
+export async function saveJobResultToBranch(
+  jobId: string,
+  treeId: string,
+  nodeId: string,
+  name?: string,
+  clientId?: string,
+): Promise<Record<string, unknown>> {
+  if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
+  if (!nodeId) return { error: '缺少 nodeId（当前没有选中节点）' };
+  const job = getJob(jobId);
+  if (!job) return { error: `任务不存在: ${jobId}` };
+
+  const created = await createReportFromJob(jobId, name || `${job.name}（分析补充实验）`);
+  if ('error' in created) return created;
+  const report = getReportById(created.reportId);
+  if (!report) return { error: '报告保存后读取失败' };
+  try {
+    const result = addReportsToNode(treeId, nodeId, [created.reportId]);
+    return {
+      success: true,
+      reportId: created.reportId,
+      added: result.added,
+      skipped: result.skipped,
+      message: `实验数据已落成报告 ${created.reportId} 并写入分支 ${nodeId}，可直接读取 ${result.added.join('、')}`,
+      clientId,
+    };
+  } catch (err) {
+    if (err instanceof TreeOpError) return { success: true, reportId: created.reportId, warning: err.message };
+    throw err;
+  }
+}

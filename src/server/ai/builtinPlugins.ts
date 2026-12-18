@@ -31,6 +31,7 @@ import { canvasPlugin } from './canvasPlugin';
 import { fsPlugin } from './fsPlugin';
 import { dataPlugin } from './dataPlugin';
 import { analysisTreePlugin } from './analysisTreePlugin';
+import { experimentPlugin } from './experimentPlugin';
 
 /** 报告查询插件 */
 const reportQueryPlugin: AiPlugin = {
@@ -266,4 +267,5 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   fsPlugin,
   dataPlugin,
   analysisTreePlugin,
+  experimentPlugin,
 ];
