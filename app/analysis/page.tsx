@@ -1714,7 +1714,7 @@ export default function AnalysisPage() {
         width={680}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 10, fontSize: 12 }}>
-          报告会被转换成 CSV / JSON 写入当前节点的工作目录，AI 之后就能直接读取分析。已在树中的报告会自动跳过。
+          报告会被转换成 CSV / JSON 写入当前节点的工作目录，AI 之后就能直接读取分析。当前节点已有的报告会自动跳过（不同分支各自保留一份）。
         </Text>
         <Select
           mode="multiple"
