@@ -104,6 +104,10 @@ export const experimentPlugin: AiPlugin = {
           .array(z.object({ name: z.string(), command: z.string(), interval: z.number().optional() }))
           .optional()
           .describe('监控命令：只描述要采的指标与命令'),
+        stageName: z
+          .string()
+          .optional()
+          .describe('复用流水线任务时改哪个阶段（默认最后一个阶段）；迭代任务无需填'),
         waitSeconds: z.number().int().optional().describe('派发后最多等多少秒，默认 60，上限 300'),
       }),
       execute: async (args, ctx) => {
@@ -118,6 +122,7 @@ export const experimentPlugin: AiPlugin = {
             packageLibraryId: typeof args.packageLibraryId === 'string' ? args.packageLibraryId : undefined,
             iterationParams: toIterationParams(args.iterationParams as never),
             monitorCommands: toMonitorCommands(args.monitorCommands as never),
+            stageName: typeof args.stageName === 'string' ? args.stageName : undefined,
             clientId: ctx.clientId,
             waitSeconds: typeof args.waitSeconds === 'number' ? args.waitSeconds : undefined,
           });

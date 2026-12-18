@@ -16,6 +16,7 @@ import { putReport, getReportById, getReportStore, JOB_DATA_POINTS_DIR, type Tes
 import { writeJsonArrayAsync } from '../storage/asyncIo';
 import { writeReportsToDir } from './reportToCsv';
 import { addReportsToNode, TreeOpError } from './treeOps';
+import { mergeByName } from './experimentMerge';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -90,6 +91,8 @@ export interface RunExperimentInput {
   iterationParams?: JobConfig['iterationParams'];
   monitorCommands?: JobConfig['monitorCommands'];
   stages?: JobConfig['stages'];
+  /** 复用流水线时改哪个阶段：顶层 iterationParams/monitorCommands 合并进该阶段 */
+  stageName?: string;
   clientId?: string;
   /** 派发后最多等多少秒（默认 60，上限 300）：未完成返回 running，稍后再用 waitForJob */
   waitSeconds?: number;
@@ -126,6 +129,15 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
   const source = input.sourceJobId ? getJob(input.sourceJobId) : undefined;
   if (input.sourceJobId && !source) return { error: `源任务不存在: ${input.sourceJobId}` };
 
+  // 参数/监控命令按名字合并：AI 只描述要改的部分，其余沿用源任务。
+  // 整组替换会让「只改 end」变成「只剩一个参数」，实验跑的不是它以为的配置。
+  const iterationParams = input.iterationParams
+    ? (mergeByName(source?.config.iterationParams, input.iterationParams) as JobConfig['iterationParams'])
+    : source?.config.iterationParams;
+  const monitorCommands = input.monitorCommands
+    ? (mergeByName(source?.config.monitorCommands, input.monitorCommands) as JobConfig['monitorCommands'])
+    : source?.config.monitorCommands;
+
   // 复用源任务环境：host/凭证/用例包/参数/监控命令
   const base: CreateJobInput = {
     name: input.name,
@@ -134,21 +146,32 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
     username: input.username ?? source?.config.username,
     password: input.password ?? source?.config.password,
     packageLibraryId: input.packageLibraryId ?? source?.config.packageLibraryId,
-    iterationParams: input.iterationParams ?? source?.config.iterationParams,
-    monitorCommands: input.monitorCommands ?? source?.config.monitorCommands,
+    iterationParams,
+    monitorCommands,
     stages: input.stages,
     clientId: input.clientId,
     huoyan: source?.config.huoyan,
   };
   if (source?.config.stages?.length && !input.stages) {
-    // 复用流水线：只保留阶段名/顺序/包/参数/监控，运行时字段由 createTestJob 补齐
+    // 复用流水线：只保留阶段名/顺序/包/参数/监控，运行时字段由 createTestJob 补齐。
+    // AI 给的顶层参数/监控命令是「要改的部分」，合并到指定阶段（默认最后一个阶段，
+    // 也就是通常真正在跑的那一段），否则会落进顶层、对流水线毫无作用。
+    const target = input.stageName
+      ? source.config.stages.find((s) => s.name === input.stageName)
+      : source.config.stages[source.config.stages.length - 1];
     base.stages = source.config.stages.map((s) => ({
       name: s.name,
       order: s.order,
       packageMode: s.packageMode,
       packageLibraryId: s.packageLibraryId,
-      iterationParams: s.iterationParams,
-      monitorCommands: s.monitorCommands,
+      iterationParams:
+        s === target && input.iterationParams
+          ? (mergeByName(s.iterationParams, input.iterationParams) as JobConfig['iterationParams'])
+          : s.iterationParams,
+      monitorCommands:
+        s === target && input.monitorCommands
+          ? (mergeByName(s.monitorCommands, input.monitorCommands) as JobConfig['monitorCommands'])
+          : s.monitorCommands,
       huoyan: s.huoyan,
     })) as CreateJobInput['stages'];
   }
