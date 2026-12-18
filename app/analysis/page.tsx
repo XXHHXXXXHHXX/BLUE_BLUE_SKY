@@ -94,6 +94,11 @@ const CANVAS_TOOLS = new Set([
   'renderChart', 'renderMetrics', 'renderTable', 'renderFormula', 'renderTimeline', 'renderMarkdown',
 ]);
 
+/** 会改变分析树结构的工具：执行后需要刷新本地树快照 */
+const TREE_MUTATION_TOOLS = new Set([
+  'forkBranch', 'mergeBranches', 'deleteBranch', 'renameBranch', 'addReportsToBranch',
+]);
+
 type Msg = { role: string; content: unknown };
 
 /** 工具参数摘要（限长，避免步骤列表被超长 JSON 撑爆） */
@@ -401,9 +406,23 @@ export default function AnalysisPage() {
     }
   };
 
+  /** AI 直接操作了树（分叉/合并/删分支/改名/加报告）时，服务端已落库，
+   *  但本地 store 仍是旧快照；这里重新拉一次树并把新节点接上。
+   *  返回新的树快照（可能为 undefined，表示拉取失败、保持本地）。 */
+  const refreshTreeAfterAiOp = useCallback(async (treeId: string): Promise<AnalysisTree | undefined> => {
+    try {
+      await treeStore.fetchTrees();
+      return useAnalysisTreeStore.getState().trees.find((t) => t.id === treeId);
+    } catch {
+      return undefined;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [treeStore]);
+
   const commitTurn = useCallback(
     (ctx: ResumeCtx) => {
-      const tree = treeStore.trees.find((t) => t.id === ctx.treeId);
+      // 用 store 的实时快照：AI 刚才可能分叉/合并过，render 时的 treeStore 已是旧值
+      const tree = useAnalysisTreeStore.getState().trees.find((t) => t.id === ctx.treeId);
       if (!tree) return;
       const turns: AnalysisTreeNode['turns'] = [
         { role: 'user', content: ctx.userText, createdAt: Date.now() },
@@ -533,6 +552,10 @@ export default function AnalysisPage() {
       const roundApprovals: ApprovalLite[] = [];
       let roundText = '';
       let finishReason = '';
+      /** 本轮 AI 是否改过树；改了则在收尾时重新拉取，并接上新分叉的节点 */
+      let treeChangedInRound = false;
+      let roundNewNodeId: string | undefined;
+      const roundRemovedNodeIds: string[] = [];
 
       const res = await fetch('/api/ai/analyze', {
         method: 'POST',
@@ -607,6 +630,13 @@ export default function AnalysisPage() {
           } else if (ev.type === 'tool-result' && ev.toolResult) {
             if (ev.toolResult.toolCallId) {
               ctx.results.set(ev.toolResult.toolCallId, { toolName: ev.toolResult.toolName, output: ev.toolResult.output });
+            }
+            // AI 改了树（分叉/合并/删分支/改名/加报告）：服务端已落库，本地快照需要同步
+            if (TREE_MUTATION_TOOLS.has(ev.toolResult.toolName)) {
+              const out = ev.toolResult.output as { newNodeId?: string; removed?: string[] } | undefined;
+              if (out?.newNodeId) roundNewNodeId = out.newNodeId;
+              if (out?.removed?.length) roundRemovedNodeIds.push(...out.removed);
+              treeChangedInRound = true;
             }
             ctx.steps.push({
               type: 'result',
@@ -693,12 +723,33 @@ export default function AnalysisPage() {
         return;
       }
 
+      // AI 改过树：先刷新快照，再落节点（否则 commitTurn 看不到新分支）
+      if (treeChangedInRound) {
+        const latest = await refreshTreeAfterAiOp(ctx.treeId);
+        if (latest) {
+          // 分支末端被删除/替换时，把视图落到仍然存在的节点上，避免停在已删节点
+          const removed = new Set(roundRemovedNodeIds);
+          const active = useAnalysisTreeStore.getState().activeNodeId;
+          if (active && (removed.has(active) || !latest.nodes.some((n) => n.id === active))) {
+            useAnalysisTreeStore.getState().setActiveNode(
+              roundNewNodeId || latest.nodes[latest.nodes.length - 1]?.id || null,
+            );
+          }
+        }
+      }
+
       // 本轮完成
       commitTurn(ctx);
+      // AI 新开的分支：把用户接到新分支上（与手动 fork 的行为一致）
+      if (treeChangedInRound && roundNewNodeId) {
+        const exists = useAnalysisTreeStore.getState().trees
+          .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === roundNewNodeId);
+        if (exists) useAnalysisTreeStore.getState().setActiveNode(roundNewNodeId);
+      }
       finishLive(key);
       analysisRuntime.abort.delete(key);
     },
-    [commitTurn, bypass],
+    [commitTurn, refreshTreeAfterAiOp, bypass],
   );
 
   /** 用户确认/拒绝写操作后，回传审批结果并继续 */
