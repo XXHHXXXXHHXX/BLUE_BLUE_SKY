@@ -292,6 +292,8 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
   const pump = (): ReadableStream<Uint8Array> => {
     let unsubscribe: (() => void) | null = null;
     let finished = false;
+    /** SSE 心跳定时器（长工具执行期间保活）；cancel 时也要能清掉 */
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
     return new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -328,6 +330,19 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
               : { toolResult: { toolName: r.toolName, output: sanitizeToolOutput(r.output), toolCallId: r.toolCallId } }),
           });
         }
+
+        // 长工具（runExperiment 等最多等 300s）期间没有任何事件：给代理/浏览器发注释心跳，
+        // 避免空闲连接被中间层掐断。注释行以 ":" 开头，前端只解析 "data: "，天然忽略。
+        const heartbeat = setInterval(() => {
+          if (finished) return;
+          try {
+            controller.enqueue(encoder.encode(': keepalive\n\n'));
+          } catch {
+            /* 流已关闭 */
+          }
+        }, 15000);
+        if (typeof heartbeat.unref === 'function') heartbeat.unref();
+        heartbeatTimer = heartbeat;
 
         unsubscribe = prepared.agent.subscribe(async (event: AgentEvent) => {
           map(event);
@@ -371,6 +386,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
         } finally {
           finished = true;
+          clearInterval(heartbeat);
           unsubscribe?.();
           try {
             controller.close();
@@ -382,6 +398,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
       cancel() {
         // 客户端断开（关抽屉/刷新/点取消）：中止 pi 运行，别让工具继续跑
         finished = true;
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
         try {
           prepared.agent.abort();
         } catch {
