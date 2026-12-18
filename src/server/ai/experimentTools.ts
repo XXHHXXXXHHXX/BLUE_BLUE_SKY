@@ -192,11 +192,16 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
     if (job && terminal(job.status)) return { ...(summarizeExperiment(jobId) || {}), done: true };
     await sleep(3000);
   }
+  const queued = getJob(jobId)?.status === 'queued';
   return {
     jobId,
     done: false,
     status: getJob(jobId)?.status || 'pending',
-    message: `任务已派发，${waitSeconds}s 内未结束；稍后用 waitForJob 继续等待，或先做别的方向。`,
+    // 排队中与运行中是两种不同的等待：目标机上还有别人的任务，
+    // 告诉模型「在排队」它才不会反复 waitForJob 干等、或误判实验环境不可用。
+    message: queued
+      ? `任务已加入同主机排队（目标机上已有任务在跑），尚未开始；可稍后用 waitForJob 再看，或先处理其他分支。`
+      : `任务已派发，${waitSeconds}s 内未结束；稍后用 waitForJob 继续等待，或先做别的方向。`,
   };
 }
 
@@ -216,7 +221,10 @@ export async function waitForJob(jobId: string, waitSeconds = 120): Promise<Reco
     done: false,
     status: getJob(jobId)?.status || 'unknown',
     progress: getJob(jobId)?.progress,
-    message: `仍在运行，已等待 ${seconds}s；可继续 waitForJob 或先处理其他分支。`,
+    message:
+      getJob(jobId)?.status === 'queued'
+        ? `目标机上还有任务在跑，本任务仍在排队（已等待 ${seconds}s）；可继续 waitForJob 或先处理其他分支。`
+        : `仍在运行，已等待 ${seconds}s；可继续 waitForJob 或先处理其他分支。`,
   };
 }
 
