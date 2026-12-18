@@ -54,6 +54,42 @@ function shellQuote(value: string): string {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
+/** 用独立 SSH 连接终止一轮评估的远程进程树（run.sh → run_bluesky → runcpu → specinvoke/chroot/被测进程）。
+ *  单轮超时或用户中止时调用：流式 ssh.exec 只断开本地连接不会杀远程进程，
+ *  病态配置（如某些 lsu 寄存器组合令内存密集负载病态变慢）会一直占用目标机。 */
+async function killRemoteEvaluation(
+  host: string,
+  port: number | undefined,
+  username: string,
+  password: string,
+  label: string,
+): Promise<void> {
+  const k = new NodeSSH();
+  try {
+    await withTimeout(
+      k.connect({ host, port: port || 22, username, password, readyTimeout: 10000 }),
+      20000,
+      `${label} SSH 连接`,
+    );
+    // 先 SIGTERM 给 run.sh 机会清理子进程，再对残余进程树兜底 SIGKILL
+    const cmd = [
+      'pkill -TERM -f "run.sh" 2>/dev/null',
+      'pkill -TERM -f "run_bluesky" 2>/dev/null',
+      'sleep 2',
+      'pkill -KILL -f "run.sh" 2>/dev/null',
+      'pkill -KILL -f "run_bluesky" 2>/dev/null',
+      'pkill -KILL -f "runcpu" 2>/dev/null',
+      'pkill -KILL -f "specinvoke" 2>/dev/null',
+      'pkill -KILL -f "chroot.sh" 2>/dev/null',
+      'pkill -KILL -f "mcf_r" 2>/dev/null',
+      'echo done',
+    ].join('; ');
+    await withTimeout(k.execCommand(cmd), 30000, `${label} 终止进程`);
+  } finally {
+    try { k.dispose(); } catch { /* ignore */ }
+  }
+}
+
 function notifyHostQueue(jobId: string): void {
   const hook = (globalThis as Record<string, unknown>)['__blue_sky_job_finished_hook__'] as
     | ((id: string) => void)
@@ -625,6 +661,21 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
           ...(config.envVars || []).map((e) => `${e.key}=${shellQuote(e.value)}`),
         ].map((e) => `export ${e}`).join(' && ');
 
+        // 单轮超时（可选，缺省 0=不超时）：启用后超时即杀远程评估进程树并按无效点跳过，
+        // 避免病态配置（如某些 lsu 寄存器组合令内存密集负载病态变慢）令整条寻优永久挂起。
+        const iterationTimeoutMs = Math.max(0, opt.iterationTimeoutMinutes ?? 0) * 60 * 1000;
+        let iterTimedOut = false;
+        let iterTimer: ReturnType<typeof setTimeout> | null = null;
+        const timeoutPromise = iterationTimeoutMs > 0
+          ? new Promise<never>((_, reject) => {
+              iterTimer = setTimeout(() => {
+                iterTimedOut = true;
+                reject(new Error(`ITERATION_TIMEOUT`));
+              }, iterationTimeoutMs);
+            })
+          : null;
+        timeoutPromise?.catch(() => { /* 避免未处理拒绝 */ });
+
         try {
           const result = await Promise.race([
             ssh.exec(`${envExports} && cd ${shellQuote(scriptDir)} && ./run.sh ${positionalArgs}`, [], {
@@ -642,17 +693,28 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
               },
             }),
             abortPromise,
+            ...(timeoutPromise ? [timeoutPromise] : []),
           ]) as unknown as { code: number | null };
           exitCode = result.code ?? 0;
         } catch (err) {
           if (isAborted()) {
+            await killRemoteEvaluation(host, port, username, password, '中止').catch(() => { /* ignore */ });
             if (monitor) { await monitor.abort().catch(() => { /* ignore */ }); monitor = null; }
             addJobLog(jobId, 'info', '寻优已中止');
             updateJob(jobId, { status: 'aborted' });
             return;
           }
-          adjustFailed = err instanceof Error ? err.message : String(err);
-          exitCode = -1;
+          if (iterTimedOut) {
+            await killRemoteEvaluation(host, port, username, password, '超时').catch(() => { /* ignore */ });
+            adjustFailed = `单轮评估超时（${Math.round(iterationTimeoutMs / 60000)} 分钟），已终止远程进程`;
+            addJobLog(jobId, 'warning', `第 ${iteration} 轮${adjustFailed}，按无效点跳过`);
+            exitCode = -1;
+          } else {
+            adjustFailed = err instanceof Error ? err.message : String(err);
+            exitCode = -1;
+          }
+        } finally {
+          if (iterTimer) clearTimeout(iterTimer);
         }
       }
 
