@@ -90,7 +90,22 @@ export async function POST(request: NextRequest) {
           '如果用户提到报告，用 listReports + getReportDetail 取数据；需要某个监控列的逐点采样时用 getReportDataPoints（reportId+iteration+commandId）；' +
           '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。';
     }
-    const fullExtra = [extraSystem, workspaceHint].filter(Boolean).join('\n\n') || undefined;
+    // 研究流程：只在数据分析页（有 treeId/nodeId）出现，明确「侦探/助理」分工，
+    // 避免模型在该动手时只给建议、或在该收手时到处分叉跑机器。
+    const researchHint = treeId && nodeId
+      ? '【研究流程】你是侦探，负责思考与结论；系统里的用例测试/实验工具是助理，负责替你跑机器。' +
+        '分析时如果发现结论缺少数据支撑（样本太少、缺某个参数的对照组、缺某个监控指标），不要只给建议：' +
+        '① 先想清楚要验证什么假设、需要哪些数据；' +
+        '② 用 forkBranch 从当前节点开一条分支，把假设写进 note；' +
+        '③ 在该分支上 listExperimentPresets 找可复用环境，再 runExperiment 派实验（优先复用 sourceJobId，不要编造目标机或密码）；' +
+        '④ 实验没结束就用 waitForJob 继续等，或先切到别的分支做别的方向；' +
+        '⑤ 结束后 saveJobResultToBranch 把结果写进该分支，再读文件分析；' +
+        '⑥ 多条分支都有可比较结论时，用 mergeBranches 合并继续研究，并在合并节点里说明各自结论。' +
+        '派实验前必须用一句话说明「要验证的假设、为什么现有数据不够」；一次只派必要实验；' +
+        '用户没有明确要求跑机器、只问现象/解释时，不要擅自派任务，先给分析结论。' +
+        '树与实验都是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。'
+      : undefined;
+    const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
     // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
     // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰
