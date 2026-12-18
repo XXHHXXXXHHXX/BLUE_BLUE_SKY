@@ -16,6 +16,7 @@ import path from 'path';
 import { REPORTS_DATA_DIR, type TestReportData } from '../storage/reportStore';
 import { writeFileCoW } from '../storage/workspaceCow';
 import { sampleStride } from '../../utils/csvSampling';
+import { assignReportFileStem } from '../../utils/reportFileNames';
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -211,11 +212,6 @@ export function ensureSamplesFiles(
   return written;
 }
 
-/** 文件名安全化 */
-function safeName(name: string): string {
-  return (name || 'report').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
-}
-
 export interface WrittenReportFile {
   reportId: string;
   reportName: string;
@@ -234,31 +230,8 @@ export interface WrittenReportFile {
 export function writeReportsToDir(reports: TestReportData[], dir: string): WrittenReportFile[] {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const out: WrittenReportFile[] = [];
-  for (const report of reports) {
-    const base = safeName(report.name);
-    const csvFile = `${base}.csv`;
-    const samplesFile = `${base}.samples.csv`;
-    const jsonFile = `${base}.json`;
-    const csv = buildReportCsv(report);
-    // CoW 写入：这些文件名可能已被其他分支硬链接共享，直接覆盖会改穿对方
-    writeFileCoW(path.join(dir, csvFile), csv, 'utf-8');
-    writeFileCoW(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
-    // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值
-    const samples = buildReportSamplesCsv(report);
-    if (samples.rows > 0) writeFileCoW(path.join(dir, samplesFile), samples.csv, 'utf-8');
-    const header = csv.split('\n')[0] || '';
-    out.push({
-      reportId: report.id,
-      reportName: report.name,
-      csvFile,
-      jsonFile,
-      rows: Math.max(0, (report.results?.length || 0)),
-      columns: header ? header.split(',') : [],
-      ...(samples.rows > 0 ? { samplesFile, samplesRows: samples.rows } : {}),
-      ...(samples.downsampled ? { samplesDownsampledFrom: samples.totalRows } : {}),
-    });
-  }
-  // 索引与已有内容合并（往同一节点追加报告时不能冲掉前面报告的索引）
+  // 先读索引：同名的不同报告会算出同一个文件名，第二个会把第一个的数据覆盖掉，
+  // 而索引按文件名去重，用户/AI 会以为只写进了一份。冲突时用报告 id 后缀区分。
   const indexPath = path.join(dir, 'reports-index.json');
   type IndexEntry = {
     name: string;
@@ -279,8 +252,39 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
   } catch {
     previous = [];
   }
+  /** 本批次内分配过的文件名 */
+  const taken = new Set<string>();
+  for (const report of reports) {
+    const stem = assignReportFileStem(report, previous, taken);
+    const csvFile = `${stem}.csv`;
+    const samplesFile = `${stem}.samples.csv`;
+    const jsonFile = `${stem}.json`;
+    taken.add(csvFile);
+    const csv = buildReportCsv(report);
+    // CoW 写入：这些文件名可能已被其他分支硬链接共享，直接覆盖会改穿对方
+    writeFileCoW(path.join(dir, csvFile), csv, 'utf-8');
+    writeFileCoW(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
+    // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值
+    const samples = buildReportSamplesCsv(report);
+    if (samples.rows > 0) writeFileCoW(path.join(dir, samplesFile), samples.csv, 'utf-8');
+    const header = csv.split('\n')[0] || '';
+    out.push({
+      reportId: report.id,
+      reportName: report.name,
+      csvFile,
+      jsonFile,
+      rows: Math.max(0, (report.results?.length || 0)),
+      columns: header ? header.split(',') : [],
+      ...(samples.rows > 0 ? { samplesFile, samplesRows: samples.rows } : {}),
+      ...(samples.downsampled ? { samplesDownsampledFrom: samples.totalRows } : {}),
+    });
+  }
+  // 索引与已有内容合并（往同一节点追加报告时不能冲掉前面报告的索引）
   const merged = new Map<string, IndexEntry>();
-  for (const e of previous) merged.set(e.csv, e);
+  // 同一份报告重写时可能换了文件名（例如加了冲突后缀），旧的索引项要去掉，
+  // 否则索引里会同时挂着两个名字、指向同一份（或已被覆盖的）数据。
+  const rewritten = new Set(out.map((r) => r.reportId));
+  for (const e of previous) if (!rewritten.has(String(e.id || ''))) merged.set(e.csv, e);
   for (const r of out) {
     merged.set(r.csvFile, {
       name: r.reportName,
