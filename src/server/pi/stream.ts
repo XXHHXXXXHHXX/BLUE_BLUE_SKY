@@ -15,6 +15,7 @@ import { buildToolRegistry } from '../ai/pluginRegistry';
 import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
+import { runWithCurrentNode } from '../ai/nodeContext';
 import type { AiToolSpec, ToolCapability } from '../ai/pluginTypes';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
@@ -410,7 +411,10 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
     });
   };
 
-  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, pump) : pump();
+  // 工作区根与「当前节点」都是请求级作用域：AI 分叉后可在工具里就地切换，
+  // 后续工具调用随之落到新分支/新节点。
+  const withNode = () => (input.nodeId ? runWithCurrentNode(input.nodeId, pump) : pump());
+  return input.workspaceRoot ? runWithWorkspaceRoot(input.workspaceRoot, withNode) : withNode();
 }
 
 /** SSE 响应头 */
