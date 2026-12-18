@@ -434,13 +434,10 @@ export default function AnalysisPage() {
       // 或实际调用过数据工具（读文件、剖析、取采样点等）。
       // 纯询问、确认、解释类对话（不碰任何工具）只并入当前节点，避免把节点越撑越深。
       const producedAnalysis = ctx.accCanvas.length > 0 || ctx.calls.length > 0;
-      // 本轮里 AI 自己分叉出的节点：这一轮的结论属于新分支，不能挂回旧分支，
+      // 本轮里 AI 自己分叉/合并出的节点：这一轮的结论属于新节点，不能挂回旧分支，
       // 否则用户会看到「新分支空着、旧分支上多了新数据」的错位。
-      const aiCreatedNode = [...ctx.calls]
-        .reverse()
-        .map((c) => (c.toolName === 'forkBranch' ? ctx.results.get(c.toolCallId)?.output : undefined))
-        .map((o) => (o as { newNodeId?: string } | undefined)?.newNodeId)
-        .find((id): id is string => Boolean(id));
+      // currentNodeId 由 streamRound 从分叉/合并结果里记录（含审批续跑后的新节点）。
+      const aiCreatedNode = ctx.currentNodeId && ctx.currentNodeId !== ctx.tipId ? ctx.currentNodeId : undefined;
       const attachTo = aiCreatedNode || ctx.tipId;
       const attachNode = tree.nodes.find((n) => n.id === attachTo);
       if (!attachNode) {
