@@ -320,8 +320,10 @@ export async function createReportFromJob(jobId: string, name: string): Promise<
       scoreData: trimmed.map((r) => r.score),
     },
     jobId,
-    stageId: job.config.stages?.length ? job.results[0]?.stageId : undefined,
-    stageName: job.config.stages?.length ? job.results[0]?.stageName : undefined,
+    // 流水线任务的结果可能只在 stageResults 里：用实际写入的结果行取阶段信息，
+    // 直接读 job.results[0] 会得到 undefined（报告丢掉阶段归属）。
+    stageId: job.config.stages?.length ? results[0]?.stageId : undefined,
+    stageName: job.config.stages?.length ? results[0]?.stageName : undefined,
   };
   putReport(report);
   return { reportId };
