@@ -648,11 +648,17 @@ export default function AnalysisPage() {
             }
             // AI 改了树（分叉/合并/删分支/改名/加报告）：服务端已落库，本地快照需要同步
             if (TREE_MUTATION_TOOLS.has(ev.toolResult.toolName)) {
-              const out = ev.toolResult.output as { newNodeId?: string; removed?: string[] } | undefined;
+              const out = ev.toolResult.output as
+                | { newNodeId?: string; removed?: string[]; currentNodeId?: string }
+                | undefined;
               if (out?.newNodeId) {
                 roundNewNodeId = out.newNodeId;
                 // 后续轮次（含审批续跑）都以新节点为准
                 ctx.currentNodeId = out.newNodeId;
+              }
+              // 删掉了正在用的分支：服务端落回幸存节点，前端视图也要跟上
+              if (out?.currentNodeId && out.currentNodeId !== ctx.currentNodeId) {
+                ctx.currentNodeId = out.currentNodeId;
               }
               if (out?.removed?.length) roundRemovedNodeIds.push(...out.removed);
               treeChangedInRound = true;

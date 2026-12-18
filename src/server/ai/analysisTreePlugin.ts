@@ -199,10 +199,26 @@ export const analysisTreePlugin: AiPlugin = {
           const treeId = String(args.treeId || ctx.treeId || '');
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           const result = deleteBranch(treeId, String(args.nodeId || ''));
+          // 删掉的正好是本轮所在分支时，上下文里的 nodeId/工作目录都指向已不存在的节点，
+          // 后续工具（回灌/读写文件）会全部失败。落回一个幸存节点（优先根节点）。
+          let movedTo: string | undefined;
+          if (ctx.nodeId && result.removed.includes(ctx.nodeId)) {
+            const info = describeTree(treeId);
+            const alive = info?.nodes.filter((n) => !result.removed.includes(n.id)) || [];
+            const fallback = alive.find((n) => n.kind === 'root') || alive[0];
+            if (fallback) {
+              movedTo = fallback.id;
+              ctx.nodeId = fallback.id;
+              setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, fallback.id));
+            }
+          }
           return {
             success: true,
             removed: result.removed,
-            message: `已删除 ${result.removed.length} 个节点`,
+            ...(movedTo ? { currentNodeId: movedTo } : {}),
+            message:
+              `已删除 ${result.removed.length} 个节点` +
+              (movedTo ? `；当前节点已切到 ${movedTo}` : ''),
           };
         } catch (err) {
           return asError(err);
