@@ -22,9 +22,10 @@ import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from '
 import { getPiRuntime } from './model';
 
 /** 单轮最多几次「模型 → 工具 → 模型」循环。
- * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示，
- * 这里放宽到 12，并在触顶时补一条可见说明（见 runPiStream）。 */
-const MAX_TURNS = 12;
+ * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示。
+ * 自主研究更长：查树 → 分叉 → 找环境 → 派实验 → 等结果 → 落报告 → 读数据 → 合并，
+ * 12 轮会在「等完实验还没来得及分析」时被截断。放宽到 20，触顶时补一条可见说明（见 runPiStream）。 */
+const MAX_TURNS = 20;
 
 export interface PiRunInput {
   messages: RawMessage[];
