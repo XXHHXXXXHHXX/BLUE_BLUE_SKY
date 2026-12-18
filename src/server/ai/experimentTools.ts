@@ -17,6 +17,7 @@ import { writeJsonArrayAsync } from '../storage/asyncIo';
 import { writeReportsToDir } from './reportToCsv';
 import { addReportsToNode, TreeOpError } from './treeOps';
 import { fillParamDefaults, mergeByName } from './experimentMerge';
+import { groupResultsByStage } from '../../utils/stageGrouping';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -275,22 +276,16 @@ export async function createReportsFromJob(
   if (all.length === 0) return { error: '任务没有任何结果，无法生成报告' };
 
   // 有阶段信息就按阶段分组（保持结果出现顺序）；纯迭代任务只有一组
-  const groups = new Map<string, JobResult[]>();
-  for (const r of all) {
-    const key = job.config.stages?.length ? String(r.stageId ?? '') : '';
-    const list = groups.get(key) || [];
-    list.push(r);
-    groups.set(key, list);
-  }
-  const multi = groups.size > 1;
+  const groups = groupResultsByStage(all, Boolean(job.config.stages?.length));
+  const multi = groups.length > 1;
 
   const reportIds: string[] = [];
   let seq = 0;
-  for (const [, results] of groups) {
+  for (const group of groups) {
     seq += 1;
-    const first = results[0];
+    const first = group.results[0];
     const reportName = multi ? `${name}（${first?.stageName || `阶段 ${seq}`}）` : name;
-    const reportId = await writeReport(job, results, reportName, jobId);
+    const reportId = await writeReport(job, group.results, reportName, jobId);
     reportIds.push(reportId);
   }
   return { reportIds };
