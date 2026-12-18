@@ -6,7 +6,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeByName } from '../src/server/ai/experimentMerge.ts';
+import { fillParamDefaults, mergeByName } from '../src/server/ai/experimentMerge.ts';
 
 const srcParams = [
   { id: 'p1', name: 'c-state', mode: 'range', start: 0, end: 1, step: 1, values: [] },
@@ -50,4 +50,21 @@ test('监控命令同样按名字合并（command 被替换）', () => {
   assert.equal(merged[0].command, 'new');
   assert.equal(merged[0].interval, 5);
   assert.equal(merged[0].target, 'host');
+});
+
+test('fillParamDefaults：缺省数值字段补 0/0/1，非正值 step 归一为 1', () => {
+  const filled = fillParamDefaults([{ name: 'cpus', end: 8 }, { name: 'x', start: 1, end: 2, step: 0 }]);
+  assert.equal(filled[0].start, 0);
+  assert.equal(filled[0].end, 8);
+  assert.equal(filled[0].step, 1);
+  assert.equal(filled[1].step, 1, 'step<=0 会让 generateIterations 产出空集，必须归一');
+});
+
+test('fillParamDefaults：缺失数组原样返回', () => {
+  assert.equal(fillParamDefaults(undefined), undefined);
+});
+
+test('只改 end 的新参数经合并+补齐后，start/step 沿用源任务', () => {
+  const merged = fillParamDefaults(mergeByName(srcParams, [{ name: 'cpus', end: 16 }]));
+  assert.deepEqual(merged[1], { id: 'p2', name: 'cpus', mode: 'range', start: 1, end: 16, step: 1, values: [] });
 });

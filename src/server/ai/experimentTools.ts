@@ -16,7 +16,7 @@ import { putReport, getReportById, getReportStore, JOB_DATA_POINTS_DIR, type Tes
 import { writeJsonArrayAsync } from '../storage/asyncIo';
 import { writeReportsToDir } from './reportToCsv';
 import { addReportsToNode, TreeOpError } from './treeOps';
-import { mergeByName } from './experimentMerge';
+import { fillParamDefaults, mergeByName } from './experimentMerge';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
 const REPORTS_DIR = path.join(DATA_DIR, 'reports');
@@ -88,7 +88,11 @@ export interface RunExperimentInput {
   username?: string;
   password?: string;
   packageLibraryId?: string;
-  iterationParams?: JobConfig['iterationParams'];
+  /** AI 给出的迭代参数：数值字段可缺省（合并时回落源任务/默认值） */
+  iterationParams?: Array<
+    Omit<JobConfig['iterationParams'][number], 'start' | 'end' | 'step'> &
+      Partial<Pick<JobConfig['iterationParams'][number], 'start' | 'end' | 'step'>>
+  >;
   monitorCommands?: JobConfig['monitorCommands'];
   stages?: JobConfig['stages'];
   /** 复用流水线时改哪个阶段：顶层 iterationParams/monitorCommands 合并进该阶段 */
@@ -131,9 +135,11 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
 
   // 参数/监控命令按名字合并：AI 只描述要改的部分，其余沿用源任务。
   // 整组替换会让「只改 end」变成「只剩一个参数」，实验跑的不是它以为的配置。
-  const iterationParams = input.iterationParams
-    ? (mergeByName(source?.config.iterationParams, input.iterationParams) as JobConfig['iterationParams'])
-    : source?.config.iterationParams;
+  const iterationParams = fillParamDefaults(
+    input.iterationParams
+      ? (mergeByName(source?.config.iterationParams, input.iterationParams) as JobConfig['iterationParams'])
+      : source?.config.iterationParams,
+  );
   const monitorCommands = input.monitorCommands
     ? (mergeByName(source?.config.monitorCommands, input.monitorCommands) as JobConfig['monitorCommands'])
     : source?.config.monitorCommands;
@@ -166,7 +172,7 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
       packageLibraryId: s.packageLibraryId,
       iterationParams:
         s === target && input.iterationParams
-          ? (mergeByName(s.iterationParams, input.iterationParams) as JobConfig['iterationParams'])
+          ? (fillParamDefaults(mergeByName(s.iterationParams, input.iterationParams)) as JobConfig['iterationParams'])
           : s.iterationParams,
       monitorCommands:
         s === target && input.monitorCommands

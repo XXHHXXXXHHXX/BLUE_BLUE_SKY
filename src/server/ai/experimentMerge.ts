@@ -46,6 +46,27 @@ export function mergeByName<T extends Named, U extends Named>(
   return out;
 }
 
+interface ParamLike extends Named {
+  start?: number;
+  end?: number;
+  step?: number;
+}
+
+/** 补齐迭代参数的缺省数值字段（合并完成后调用）
+ *
+ * AI 没给 start/end/step 时要落到旧默认值（0/0/1），
+ * 而不是把 undefined 带进 jobRunner（那里直接做算术，会得到 NaN）。
+ */
+export function fillParamDefaults<T extends ParamLike>(params: T[] | undefined): T[] | undefined {
+  if (!Array.isArray(params)) return params;
+  return params.map((p) => ({
+    ...p,
+    start: typeof p.start === 'number' && Number.isFinite(p.start) ? p.start : 0,
+    end: typeof p.end === 'number' && Number.isFinite(p.end) ? p.end : 0,
+    step: typeof p.step === 'number' && Number.isFinite(p.step) && p.step > 0 ? p.step : 1,
+  }));
+}
+
 /** 去掉值为 undefined 的键，避免覆盖源任务的已有字段 */
 function stripEmpty<T extends Named>(item: T): Partial<T> {
   const out: Record<string, unknown> = {};

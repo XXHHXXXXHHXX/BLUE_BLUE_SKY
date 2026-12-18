@@ -21,13 +21,15 @@ function toIterationParams(
   return specs.map((p, i) => {
     const values = Array.isArray(p.values) ? p.values.map(String) : [];
     const useCustom = values.length > 0;
+    // 未给出的数值字段留给 mergeByName 回落源任务（服务端补默认值），
+    // 这里填 0 会把「只改 end」变成「start/step 也被改成 0/1」。
     return {
       id: `ai-param-${Date.now()}-${i}`,
       name: p.name,
       mode: (useCustom ? 'custom' : 'range') as 'custom' | 'range',
-      start: p.start ?? 0,
-      end: p.end ?? 0,
-      step: p.step ?? 1,
+      start: p.start,
+      end: p.end,
+      step: p.step,
       values,
     };
   });
