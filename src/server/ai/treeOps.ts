@@ -256,8 +256,11 @@ export function mergeBranches(
     'merge',
   );
   const targetDir = nodeWorkspaceDir(tree.id, node.id);
+  // 改名映射必须跨来源累积：同一份报告在两条分支里都是 `X.csv`，
+  // 第二个来源的 `X.csv` 被改名后，它的索引项也要改指到新名字，否则等于丢数据。
+  const renames = new Map<string, string>();
   for (const s of mergeSources) {
-    overlayCopy(nodeWorkspaceDir(s.workspaceFrom.treeId, s.workspaceFrom.nodeId), targetDir);
+    overlayCopy(nodeWorkspaceDir(s.workspaceFrom.treeId, s.workspaceFrom.nodeId), targetDir, renames);
   }
   mergedNodes.push(node);
 
