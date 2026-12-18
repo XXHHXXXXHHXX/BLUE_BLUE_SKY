@@ -17,6 +17,7 @@ import {
 import { cloneFile, writeFileCoW } from '../storage/workspaceCow';
 import { makeTurnNode, collectAncestors, collectSubtreeIds } from './analysisTreeLogic';
 import { writeReportsToDir } from './reportToCsv';
+import { mergeReportIndexEntries, type ReportIndexEntry } from '../../utils/reportIndexMerge';
 import { getReportById } from '../storage/reportStore';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
@@ -28,46 +29,56 @@ export class TreeOpError extends Error {
   }
 }
 
-/** 把多份 reports-index.json 合成一份（按 csv 文件名去重） */
-function mergeIndexInto(srcIndex: string, dstIndex: string) {
-  type Entry = { csv?: string; [k: string]: unknown };
-  const read = (p: string): Entry[] => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as { reports?: Entry[] };
-      return Array.isArray(parsed.reports) ? parsed.reports : [];
-    } catch {
-      return [];
-    }
-  };
-  const merged = new Map<string, Entry>();
-  for (const e of read(dstIndex)) if (e.csv) merged.set(String(e.csv), e);
-  for (const e of read(srcIndex)) if (e.csv && !merged.has(String(e.csv))) merged.set(String(e.csv), e);
+/** 读取索引条目 */
+function readIndexEntries(indexPath: string): ReportIndexEntry[] {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as { reports?: ReportIndexEntry[] };
+    return Array.isArray(parsed.reports) ? parsed.reports : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 合并索引并落盘；renames 记录数据文件被改名后的映射 */
+function mergeIndexInto(srcIndex: string, dstIndex: string, renames: Map<string, string>) {
+  const merged = mergeReportIndexEntries(readIndexEntries(dstIndex), readIndexEntries(srcIndex), renames);
   // dstIndex 可能是其他分支文件的硬链接，必须断链后再写
   writeFileCoW(
     dstIndex,
-    JSON.stringify({ generatedAt: new Date().toISOString(), reports: Array.from(merged.values()) }, null, 2),
+    JSON.stringify({ generatedAt: new Date().toISOString(), reports: merged }, null, 2),
     'utf-8',
   );
 }
 
-/** 复制一个目录下所有文件到目标（合并用，不覆盖已有） */
-function overlayCopy(from: string, to: string) {
+/** 复制一个目录下所有文件到目标（合并用，不覆盖已有）
+ *
+ * 重名文件会改名成 `X.merged-abcd`，并把改名映射带进索引合并——
+ * 否则索引仍指向旧文件名，AI 按索引就找不到这份数据（目录里有文件但等于丢了）。
+ */
+function overlayCopy(from: string, to: string, renames = new Map<string, string>()) {
   if (!fs.existsSync(from)) return;
   fs.mkdirSync(to, { recursive: true });
+  // 索引要最后再合并：数据文件先复制完，改名的映射才齐全
+  let pendingIndex = false;
   for (const d of fs.readdirSync(from, { withFileTypes: true })) {
     const src = path.join(from, d.name);
     const dst = path.join(to, d.name);
-    if (d.isDirectory()) overlayCopy(src, dst);
-    else if (d.name === 'reports-index.json' && fs.existsSync(dst)) {
-      // 索引文件合并而不是另存副本，否则 AI 只读到其中一份
-      mergeIndexInto(src, dst);
+    if (d.isDirectory()) overlayCopy(src, dst, renames);
+    else if (d.name === 'reports-index.json') {
+      if (!fs.existsSync(dst)) cloneFile(src, dst);
+      else pendingIndex = true;
     } else {
       // 同名文件加前缀避免互相覆盖
       let target = dst;
       if (fs.existsSync(target)) target = `${dst}.merged-${Math.random().toString(36).slice(2, 6)}`;
+      if (target !== dst) renames.set(d.name, path.basename(target));
       cloneFile(src, target);
     }
   }
+  const srcIndex = path.join(from, 'reports-index.json');
+  const dstIndex = path.join(to, 'reports-index.json');
+  // 索引文件合并而不是另存副本，否则 AI 只读到其中一份
+  if (pendingIndex && fs.existsSync(srcIndex)) mergeIndexInto(srcIndex, dstIndex, renames);
 }
 
 function requireTree(trees: AnalysisTree[], treeId: string): AnalysisTree {
