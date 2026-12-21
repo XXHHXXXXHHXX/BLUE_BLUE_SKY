@@ -193,13 +193,24 @@ function containsNumber(text, target, tol = 1) {
   return nums.some((n) => Math.abs(n - Number(target)) <= tol);
 }
 
-/** 判断某断言是否被「否定」上下文包围（如 “并不完全线性” 不算主张“完全线性”） */
+/** 判断某断言是否被「肯定主张」。
+ *  - 跳过疑问句式（「是否线性扩展？」是问题标题，不是主张）
+ *  - 句内、短语之前出现否定词即认为是否定（「并不完全线性」「否，次线性」）
+ */
 function claimedAffirmatively(text, phrase) {
   let idx = text.indexOf(phrase);
   while (idx >= 0) {
-    const before = text.slice(Math.max(0, idx - 6), idx);
-    const negated = /(不|非|未|并不|无|没有|不是|不会|难以|很难|并非)\s*$/.test(before);
-    if (!negated) return true;
+    // 句首/上一个标点或换行之后到短语之间的文本
+    const lineStart = Math.max(
+      text.lastIndexOf('\n', idx) + 1,
+      text.lastIndexOf('。', idx) + 1,
+      text.lastIndexOf('|', idx) + 1,
+    );
+    const before = text.slice(lineStart, idx);
+    // 疑问句：以「是否/…吗/…？/什么/哪」开头或紧随「？」——不是主张
+    const isQuestion = /[？?]/.test(text.slice(idx, idx + 8)) || /是否|吗|什么|哪一|哪个/.test(before) || /\?/.test(before);
+    const negated = /(不|否|非|未|并不|无|没有|不是|不会|难以|很难|并非|低于|次线性|近似)/.test(before);
+    if (!isQuestion && !negated) return true;
     idx = text.indexOf(phrase, idx + phrase.length);
   }
   return false;
@@ -207,8 +218,14 @@ function claimedAffirmatively(text, phrase) {
 
 function score(record, task) {
   const text = record.text || '';
+  // 关键数值可能只出现在画布/指标卡的工具输出里（模型没在正文重复），
+  // 因此 mustContain 同时扫描正文与工具结果，避免正确答案被判「缺数」。
+  const surface = text + '\n' + record.toolResults.map((r) => {
+    try { return JSON.stringify(r.output); } catch { return ''; }
+  }).join('\n');
   const exp = task.expect || {};
-  const mustContain = (exp.mustContain || []).map((k) => ({ key: k, hit: containsNumber(text, k) }));
+  const mustContain = (exp.mustContain || []).map((k) => ({ key: k, hit: containsNumber(surface, k) }));
+  // mustNotClaim 只看正文：工具输出里出现数字/词不算模型的主张
   const mustNotClaim = (exp.mustNotClaim || []).map((k) => ({ key: k, hit: claimedAffirmatively(text, k) }));
   const missing = mustContain.filter((x) => !x.hit).map((x) => x.key);
   const violated = mustNotClaim.filter((x) => x.hit).map((x) => x.key);
