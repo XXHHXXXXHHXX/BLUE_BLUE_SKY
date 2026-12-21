@@ -125,6 +125,12 @@ export interface CreateJobInput {
   packageLibraryId?: string;
   /** 迭代参数 */
   iterationParams?: JobConfig['iterationParams'];
+  /** 调整命令：每轮把参数值下发到目标机（没有它，参数只是记录值、不会真正生效） */
+  adjustmentCommands?: JobConfig['adjustmentCommands'];
+  /** 环境变量 */
+  envVars?: JobConfig['envVars'];
+  /** 日志监控 */
+  logMonitorConfig?: JobConfig['logMonitorConfig'];
   /** 监控命令 */
   monitorCommands?: JobConfig['monitorCommands'];
   /** 火眼模式配置 */
@@ -167,6 +173,8 @@ function normalizeStages(
             : input.iterationParams || [],
         adjustmentCommands: stage.adjustmentCommands || [],
         monitorCommands,
+        ...(stage.envVars ? { envVars: stage.envVars } : {}),
+        ...(stage.logMonitorConfig ? { logMonitorConfig: stage.logMonitorConfig } : {}),
         packageMode: (isHuoyanStage ? 'huoyan' : 'local') as 'local' | 'huoyan',
         ...(isHuoyanStage && stage.huoyan ? { huoyan: stage.huoyan } : {}),
       };
@@ -216,8 +224,10 @@ export function createTestJob(input: CreateJobInput): { job?: Record<string, unk
     username: input.username || '',
     password: input.password || '',
     iterationParams: input.iterationParams || [],
-    adjustmentCommands: [],
+    adjustmentCommands: input.adjustmentCommands || [],
     monitorCommands: input.monitorCommands || [],
+    ...(input.envVars ? { envVars: input.envVars } : {}),
+    ...(input.logMonitorConfig ? { logMonitorConfig: input.logMonitorConfig } : {}),
     packageLibraryId: input.packageLibraryId,
     ...(isHuoyan ? { huoyan: input.huoyan } : {}),
     ...(isPipeline ? { stages: normalizeStages(input.stages!, input) } : {}),

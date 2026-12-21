@@ -98,6 +98,10 @@ export interface RunExperimentInput {
       Partial<Pick<JobConfig['iterationParams'][number], 'start' | 'end' | 'step'>>
   >;
   monitorCommands?: JobConfig['monitorCommands'];
+  /** 调整命令：不传则沿用源任务（参数要真正下发到目标机就靠它） */
+  adjustmentCommands?: JobConfig['adjustmentCommands'];
+  envVars?: JobConfig['envVars'];
+  logMonitorConfig?: JobConfig['logMonitorConfig'];
   stages?: JobConfig['stages'];
   /** 复用流水线时改哪个阶段：顶层 iterationParams/monitorCommands 合并进该阶段 */
   stageName?: string;
@@ -147,8 +151,13 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
   const monitorCommands = input.monitorCommands
     ? (mergeByName(source?.config.monitorCommands, input.monitorCommands) as JobConfig['monitorCommands'])
     : source?.config.monitorCommands;
+  // 调整命令同样按 name 合并、缺省沿用源任务。丢掉它会让 iterationParams 只变成
+  // 结果里的记录值，目标机上参数根本没被设置——实验「跑了但配置没变」，结论无效。
+  const adjustmentCommands = input.adjustmentCommands
+    ? (mergeByName(source?.config.adjustmentCommands, input.adjustmentCommands) as JobConfig['adjustmentCommands'])
+    : source?.config.adjustmentCommands;
 
-  // 复用源任务环境：host/凭证/用例包/参数/监控命令
+  // 复用源任务环境：host/凭证/用例包/参数/调整命令/监控命令
   const base: CreateJobInput = {
     name: input.name,
     host: input.host ?? source?.config.host,
@@ -157,6 +166,9 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
     password: input.password ?? source?.config.password,
     packageLibraryId: input.packageLibraryId ?? source?.config.packageLibraryId,
     iterationParams,
+    adjustmentCommands,
+    envVars: input.envVars ?? source?.config.envVars,
+    logMonitorConfig: input.logMonitorConfig ?? source?.config.logMonitorConfig,
     monitorCommands,
     stages: input.stages,
     clientId: input.clientId,
@@ -188,6 +200,13 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
         s === target && input.monitorCommands
           ? (mergeByName(s.monitorCommands, input.monitorCommands) as JobConfig['monitorCommands'])
           : s.monitorCommands,
+      // 阶段自带调整命令：丢了它阶段参数同样不会真正下发
+      adjustmentCommands:
+        s === target && input.adjustmentCommands
+          ? (mergeByName(s.adjustmentCommands, input.adjustmentCommands) as JobConfig['adjustmentCommands'])
+          : s.adjustmentCommands,
+      ...(s.envVars ? { envVars: s.envVars } : {}),
+      ...(s.logMonitorConfig ? { logMonitorConfig: s.logMonitorConfig } : {}),
       huoyan: s.huoyan,
     })) as CreateJobInput['stages'];
   }
