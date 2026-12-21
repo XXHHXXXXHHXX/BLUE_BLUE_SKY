@@ -276,6 +276,8 @@ export function analyzeGroupEffectsWithinBlocks(
     const ts = blockRows.map((r) => Number((r[targetIdx] ?? '').trim())).filter(Number.isFinite);
     const { mean, std } = meanStd(ts);
     const groups = computeGroups(headers, blockRows, targetIdx, maxLevels, maxGroupColumns, skip);
+    // 只给最强的那个分组列保留 levels 明细，其余列只留 η²/verdict，避免载荷过大（10 块×多列×多档会爆）
+    for (let i = 1; i < groups.length; i++) groups[i] = { ...groups[i], levels: [] };
     const top = groups[0];
     const note = top
       ? top.verdict === 'strong'
