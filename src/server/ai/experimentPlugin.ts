@@ -55,7 +55,10 @@ export const experimentPlugin: AiPlugin = {
   capabilities: ['analysis'],
   promptHint:
     '当分析结论需要更多数据支撑时，你可以自己派实验：' +
-    '先 listExperimentPresets 看有哪些可复用的环境（目标机/用例包/参数/监控命令），' +
+    '先 listExperimentPresets 看有哪些可复用的环境（目标机/用例包/参数/监控命令/主机是否可达），' +
+    'presets 里的 reachable 表示目标机 22 端口是否在线：优先复用 reachable=true 的环境；' +
+    '若唯一匹配的环境 reachable=false，不要盲目派发（会握手超时白跑一次），先在结论里说明需要哪台在线主机或等待恢复，' +
+    '或挑一个 reachable=true 且用例包/参数语义相近的环境再派。' +
     '再 runExperiment 下发（sourceJobId 复用环境，iterationParams/monitorCommands 只描述要改的部分），' +
     '返回 done=false 说明还在跑，用 waitForJob 继续等，或先在别的分支做别的方向。' +
     '实验结束后用 saveJobResultToBranch 把结果落成报告并写进当前分支，再用 readFile/profileData 分析。' +
@@ -72,7 +75,7 @@ export const experimentPlugin: AiPlugin = {
       }),
       execute: async (args) => {
         try {
-          return { presets: listExperimentPresets(typeof args.limit === 'number' ? args.limit : 10) };
+          return { presets: await listExperimentPresets(typeof args.limit === 'number' ? args.limit : 10) };
         } catch (err) {
           return { error: err instanceof Error ? err.message : 'listExperimentPresets 失败' };
         }

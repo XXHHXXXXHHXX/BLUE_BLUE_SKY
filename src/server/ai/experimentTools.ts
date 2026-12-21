@@ -9,6 +9,7 @@
  * - 结果落成正式报告后再写进分支工作目录，与用户手动保存报告的产物完全一致。
  */
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
 import { createTestJob, getJobDetail, type CreateJobInput } from './testTools';
 import { getAllJobs, getJob, type JobConfig, type JobResult } from '../../../app/api/test/jobs/lib/jobStore';
@@ -37,10 +38,42 @@ export interface ExperimentPreset {
   stageNames: string[];
   lastStatus: string;
   updatedAt: string;
+  /**
+   * 目标机 22 端口是否可达（探测失败/超时=false）。
+   * 历史任务的主机可能早已下线：AI 若照旧复用会握手超时、白跑一次实验，
+   * 所以这里给出在线状态，让它优先挑可达的主机或在结论里说明阻塞。
+   */
+  reachable?: boolean;
 }
 
-/** 列出最近可复用的实验环境（按 host/用例包/参数组合去重） */
-export function listExperimentPresets(limit = 10): ExperimentPreset[] {
+/** 探测 host:22 是否可达（短超时，避免拖慢 presets 返回） */
+function probeHost(host: string, timeoutMs = 1500): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (!host) return resolve(false);
+    // 只探测 IP/主机名，去掉可能带的端口或协议前缀
+    const target = host.replace(/^\w+:\/\//, '').split(':')[0];
+    const socket = new net.Socket();
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      try { socket.destroy(); } catch { /* ignore */ }
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    try {
+      socket.connect(22, target);
+    } catch {
+      finish(false);
+    }
+  });
+}
+
+/** 列出最近可复用的实验环境（按 host/用例包/参数组合去重），并标注主机可达性 */
+export async function listExperimentPresets(limit = 10): Promise<ExperimentPreset[]> {
   const seen = new Set<string>();
   const out: ExperimentPreset[] = [];
   for (const job of getAllJobs()) {
@@ -80,6 +113,16 @@ export function listExperimentPresets(limit = 10): ExperimentPreset[] {
     });
     if (out.length >= limit) break;
   }
+  // 并行探测每个环境主机的 22 端口（火眼环境没有本地 SSH 主机，标记 undefined）
+  await Promise.all(
+    out.map(async (preset) => {
+      if (preset.mode === 'huoyan' && !preset.host.match(/^\d+\.\d+\.\d+\.\d+$/)) {
+        preset.reachable = undefined;
+        return;
+      }
+      preset.reachable = await probeHost(preset.host);
+    }),
+  );
   return out;
 }
 

@@ -97,7 +97,7 @@ export async function POST(request: NextRequest) {
         '分析时如果发现结论缺少数据支撑（样本太少、缺某个参数的对照组、缺某个监控指标），不要只给建议：' +
         '① 先想清楚要验证什么假设、需要哪些数据；' +
         '② 用 forkBranch 从当前节点开一条分支，把假设写进 note；' +
-        '③ 在该分支上 listExperimentPresets 找可复用环境，再 runExperiment 派实验（优先复用 sourceJobId，不要编造目标机或密码）；' +
+        '③ 在该分支上 listExperimentPresets 找可复用环境（看 reachable 选在线主机），再 runExperiment 派实验（优先复用 sourceJobId，不要编造目标机或密码；reachable=false 的先说明阻塞或换在线环境，别盲目派）；' +
         '④ 实验没结束就用 waitForJob 继续等，或先切到别的分支做别的方向；' +
         '⑤ 结束后 saveJobResultToBranch 把结果写进该分支，再读文件分析；' +
         '⑥ 多条分支都有可比较结论时，用 mergeBranches 合并继续研究，并在合并节点里说明各自结论。' +
