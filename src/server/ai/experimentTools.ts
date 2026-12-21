@@ -217,6 +217,23 @@ export async function runExperiment(input: RunExperimentInput): Promise<Record<s
     clientId: input.clientId,
     huoyan: source?.config.huoyan,
   };
+
+  // 预检目标机可达性：复用历史任务环境时主机可能早已下线，直接建任务会握手超时、
+  // 白占一次排队与一轮 Agent。先探测 22 端口，不通就直接返回可操作的错误，
+  // 让模型改挑在线环境或在结论里说明阻塞，而不是派一个注定失败的任务。
+  const targetHost = base.huoyan ? '' : base.host;
+  if (targetHost && !/^(127\.0\.0\.1|localhost)$/.test(targetHost)) {
+    const reachable = await probeHost(targetHost, 2000);
+    if (!reachable) {
+      return {
+        error: `目标机 ${targetHost}:22 不可达（无法建立 SSH 连接），未派发实验。` +
+          `请改用在线主机（可用 listExperimentPresets 查看各环境 reachable 状态），` +
+          `或在结论里说明需要该主机上线。`,
+        unreachableHost: targetHost,
+      };
+    }
+  }
+
   if (source?.config.stages?.length && !input.stages) {
     // 复用流水线：只保留阶段名/顺序/包/参数/监控，运行时字段由 createTestJob 补齐。
     // AI 给的顶层参数/监控命令是「要改的部分」，合并到指定阶段（默认最后一个阶段，
