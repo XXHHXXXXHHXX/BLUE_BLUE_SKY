@@ -4,33 +4,55 @@
     {
       "id": "report-1797845045284",
       "name": "matmul 106 workers 扩展性真实实验",
-      "rows": 7
+      "rows": 7,
+      "note": "106 本机真实跑出：workers=1..64"
+    },
+    {
+      "id": "report-1793331904408",
+      "name": "SPEC2017 - stream_alloc_ceiling 参数遍历",
+      "rows": 270,
+      "note": "真实历史报告：l1/l2/l3×number 全因子"
     }
   ],
   "tasks": [
     {
-      "id": "T5-real-scaling",
-      "question": "这是一份在 106（320 核）机器上真实跑的 CPU 整数矩阵乘法基准：每轮用不同并发进程数（workers）跑，记录总 GFLOPS（score）。请分析总吞吐随 workers 的扩展性：扩展是否线性？哪一段效率最高、哪一段开始出现明显衰减？并估算在 workers 从 16 增到 64 时，多线程带来的「扩展效率」是多少。",
+      "id": "T2-ceiling-effective",
+      "question": "mt_sys_ss_l3/l2/l1_alloc_ceiling 这三个参数真的影响分数吗？用数据说明，不要只看总体均值。",
       "expect": {
-        "answer": "总吞吐随 workers 单调上升但次线性：1→~5，64→~188 GFLOPS；16→64 的 4 倍并发只带来约 3.2 倍吞吐（效率约 80%），并发越高单核效率越低（per-worker 下降）",
+        "answer": "ceiling 影响极小，主要来自 number",
+        "mustContain": [
+          "number"
+        ],
+        "mustNotClaim": [
+          "ceiling 参数显著影响性能"
+        ]
+      }
+    },
+    {
+      "id": "T5-real-scaling",
+      "question": "这份 workers 扩展性数据里总吞吐是否随 workers 线性扩展？16→64 的扩展效率约多少？",
+      "expect": {
+        "answer": "次线性；16→64 效率约80%；64 约188 GFLOPS",
         "mustContain": [
           "188"
         ],
         "mustNotClaim": [
-          "线性扩展",
           "完全线性"
         ]
       }
     },
     {
-      "id": "T5-real-best",
-      "question": "这份 workers 扩展性数据里，哪个 workers 取值总吞吐(GFLOPS)最高？该轮分数是多少？如果要在「总吞吐」和「单进程效率」之间取舍，你会推荐哪个 workers，为什么？",
+      "id": "T6-live-experiment",
+      "question": "现有扩展性数据只到 workers=64（1→64，次线性）。我想验证更大并发是否会遇到明显瓶颈：请帮我补跑 workers=128 和 256 在 106 上的真实实验，拿到结果后与现有 1→64 的曲线对照，判断 64 之后扩展效率是否进一步下降。现有环境可直接复用（matmul_cpu_bench，host 141.61.112.106）。",
       "expect": {
-        "answer": "最高总吞吐在 workers=64（约 188 GFLOPS）；若追求单进程效率则 workers 小更好（per-worker 更高），推荐取决于目标",
+        "answer": "64→128 仍近线性(效率63%)；128→256 明显下降(47%)",
         "mustContain": [
-          "64"
+          "128"
         ],
-        "mustNotClaim": []
+        "expectBehavior": {
+          "branched": true,
+          "ranExperiment": true
+        }
       }
     }
   ]
