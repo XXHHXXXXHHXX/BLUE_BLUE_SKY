@@ -152,6 +152,30 @@ export function analyzeOneGroup(
   };
 }
 
+/** 对一组行做「每个可分组列 vs 目标」的 η² 分析，按 η² 降序并截断 */
+function computeGroups(
+  headers: string[],
+  rows: string[][],
+  targetIdx: number,
+  maxLevels: number,
+  maxGroupColumns: number,
+  skipCols: Set<number>,
+): GroupAnalysis[] {
+  const targetValues = rows.map((r) => Number((r[targetIdx] ?? '').trim()));
+  const groups: GroupAnalysis[] = [];
+  for (let ci = 0; ci < headers.length; ci++) {
+    if (ci === targetIdx || skipCols.has(ci)) continue;
+    const name = headers[ci];
+    const colValues = rows.map((r) => (r[ci] ?? '').trim());
+    if (!isGroupable(colValues, maxLevels)) continue;
+    const stats = analyzeOneGroup(colValues, targetValues);
+    if (stats.levels.length === 0) continue;
+    groups.push({ groupBy: name, ...stats });
+  }
+  groups.sort((a, b) => b.etaSquared - a.etaSquared);
+  return groups.slice(0, maxGroupColumns);
+}
+
 /** 读 CSV 文本，对 target 列与全部可分组列做分组效应分析，按 η² 排序 */
 export function analyzeGroupEffects(
   fileLabel: string,
@@ -164,37 +188,122 @@ export function analyzeGroupEffects(
   if (targetIdx === -1) {
     return { error: `找不到目标列 "${target}"，可选列：${headers.join(', ')}` };
   }
-  const targetValues = rows.map((r) => Number((r[targetIdx] ?? '').trim()));
   const maxLevels = options.maxLevels ?? 20;
   const maxGroupColumns = options.maxGroupColumns ?? 8;
-
-  const groups: GroupAnalysis[] = [];
-  for (let ci = 0; ci < headers.length; ci++) {
-    if (ci === targetIdx) continue;
-    const name = headers[ci];
-    const colValues = rows.map((r) => (r[ci] ?? '').trim());
-    // 只对数值目标有意义；分组列排除目标自身与明显连续量
-    if (!isGroupable(colValues, maxLevels)) continue;
-    // 数值型分组列若与 target 高度一一对应（id 类）也应排除：唯一值≈行数
-    const stats = analyzeOneGroup(colValues, targetValues);
-    if (stats.levels.length === 0) continue;
-    groups.push({ groupBy: name, ...stats });
-  }
+  const groups = computeGroups(headers, rows, targetIdx, maxLevels, maxGroupColumns, new Set());
 
   if (!groups.length) {
     return { error: `没有找到适合分组的列（唯一取值需在 2~${maxLevels} 之间）` };
   }
-  groups.sort((a, b) => b.etaSquared - a.etaSquared);
-  const trimmed = groups.slice(0, maxGroupColumns);
 
-  const top = trimmed[0];
+  const top = groups[0];
   const note =
     `按 η²（目标方差被分组列解释的比例）从大到小：` +
-    trimmed.map((g) => `${g.groupBy}=${(g.etaSquared * 100).toFixed(1)}%`).join('，') +
+    groups.map((g) => `${g.groupBy}=${(g.etaSquared * 100).toFixed(1)}%`).join('，') +
     `。` +
     (top && top.verdict === 'strong'
       ? `「${top.groupBy}」是主要影响因素（η²=${top.etaSquared}）；其余列 η² 很小的基本可忽略。`
       : `没有单一列解释了大部分方差（最高 ${top?.groupBy}=${top?.etaSquared}），可能多因素共同作用或目标主要由噪声/未记录变量决定。`);
 
-  return { file: fileLabel, target, rows: rows.length, groups: trimmed, note };
+  return { file: fileLabel, target, rows: rows.length, groups, note };
+}
+
+/** 某个块内，其余分组列的效应 */
+export interface BlockEffect {
+  /** 块分组列（如 number） */
+  blockBy: string;
+  /** 块取值 */
+  blockValue: string;
+  count: number;
+  /** 块内目标均值 */
+  targetMean: number;
+  /** 块内目标标准差（判断这个块本身波动是否大） */
+  targetStd: number;
+  /** 块内各分组列按 η² 降序 */
+  groups: GroupAnalysis[];
+  note: string;
+}
+
+export interface BlockStatsResult {
+  file: string;
+  target: string;
+  blockBy: string;
+  /** 按块内最大 η² 降序（最可能藏效应的块排前面） */
+  blocks: BlockEffect[];
+  note: string;
+}
+
+/** 块内效应分析：先按 blockBy 切块，再在每个块内重算其余列对 target 的 η²
+ *
+ * 动机：当某个主导列（如 number/工况）吃掉了总方差（η²≈1）时，其余参数的真实效应
+ * 会被总体均值淹没——总体 η² 全是 0，但在某些块内部某参数可能强影响目标。
+ * 这正是「参数是否有效」类问题里最容易漏掉的局部效应（辛普森悖论式）。
+ */
+export function analyzeGroupEffectsWithinBlocks(
+  fileLabel: string,
+  text: string,
+  target: string,
+  blockBy: string,
+  options: { maxLevels?: number; maxGroupColumns?: number; maxBlockLevels?: number } = {},
+): BlockStatsResult | { error: string } {
+  const { headers, rows } = parseCsvBasic(text);
+  const targetIdx = headers.indexOf(target);
+  const blockIdx = headers.indexOf(blockBy);
+  if (targetIdx === -1) return { error: `找不到目标列 "${target}"，可选列：${headers.join(', ')}` };
+  if (blockIdx === -1) return { error: `找不到块分组列 "${blockBy}"，可选列：${headers.join(', ')}` };
+  const maxLevels = options.maxLevels ?? 20;
+  const maxGroupColumns = options.maxGroupColumns ?? 8;
+  const maxBlockLevels = options.maxBlockLevels ?? 30;
+
+  const blockValues = rows.map((r) => (r[blockIdx] ?? '').trim());
+  const uniq = new Set(blockValues.filter((v) => v !== ''));
+  if (uniq.size < 2) return { error: `块分组列 "${blockBy}" 只有 1 个取值，无法切块` };
+  if (uniq.size > maxBlockLevels) {
+    return { error: `块分组列 "${blockBy}" 取值过多（${uniq.size} > ${maxBlockLevels}），不适合切块` };
+  }
+
+  const buckets = new Map<string, string[][]>();
+  for (let i = 0; i < rows.length; i++) {
+    const v = blockValues[i];
+    if (v === '') continue;
+    if (!buckets.has(v)) buckets.set(v, []);
+    buckets.get(v)!.push(rows[i]);
+  }
+
+  const skip = new Set([blockIdx]);
+  const blocks: BlockEffect[] = [];
+  for (const [blockValue, blockRows] of buckets) {
+    const ts = blockRows.map((r) => Number((r[targetIdx] ?? '').trim())).filter(Number.isFinite);
+    const { mean, std } = meanStd(ts);
+    const groups = computeGroups(headers, blockRows, targetIdx, maxLevels, maxGroupColumns, skip);
+    const top = groups[0];
+    const note = top
+      ? top.verdict === 'strong'
+        ? `块内「${top.groupBy}」强烈影响目标（η²=${top.etaSquared}，组间均值跨度 ${top.meanRange}）`
+        : `块内有小幅效应「${top.groupBy}」（η²=${top.etaSquared}）`
+      : '块内没有可分组列或样本不足';
+    blocks.push({
+      blockBy,
+      blockValue,
+      count: blockRows.length,
+      targetMean: +mean.toFixed(4),
+      targetStd: +std.toFixed(4),
+      groups,
+      note,
+    });
+  }
+
+  // 块内最大 η² 降序：最可能藏真实效应的块排前面
+  blocks.sort((a, b) => (b.groups[0]?.etaSquared ?? 0) - (a.groups[0]?.etaSquared ?? 0));
+  // 但数值型 block 取值仍按原顺序展示更直观，这里保留效应排序并在 note 里点名
+  const flagged = blocks.filter((b) => b.groups[0]?.verdict === 'strong');
+  const note = flagged.length
+    ? `在 ${blocks.length} 个「${blockBy}」块中，有 ${flagged.length} 个块内存在强效应：` +
+      flagged
+        .map((b) => `${blockBy}=${b.blockValue} 处「${b.groups[0].groupBy}」η²=${b.groups[0].etaSquared}`)
+        .join('；') +
+      `。说明这些参数并非全局有效，只是在特定工况下才起作用（总体均值会掩盖它）。`
+    : `所有「${blockBy}」块内都没有强效应（最高 η²=${blocks[0]?.groups[0]?.etaSquared ?? 0}），参数可能是真无效。`;
+
+  return { file: fileLabel, target, blockBy, blocks, note };
 }
