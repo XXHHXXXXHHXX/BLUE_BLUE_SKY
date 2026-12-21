@@ -2,7 +2,7 @@
 import { NodeSSH } from 'node-ssh';
 import fs from 'fs';
 import path from 'path';
-import JSZip from 'jszip';
+import { LogMonitor, type LogMonitorConfig } from './logMonitor';
 import {
   getJob,
   updateJob,
@@ -26,6 +26,7 @@ import { loadUserSerialTemplates } from '../../../../../src/server/storage/seria
 import { compileTemplateSnapshot } from '../../../../../src/server/serialTemplateCompiler';
 import type { CompiledSerialTemplate } from '../../../../../src/utils/serialTemplateContract';
 import { runHuoyanJob, runHuoyanStage, cancelActiveHuoyan } from './huoyanRunner';
+import { applyIterationValues, generateIterations } from '../../../../../src/utils/iterationPlan';
 
 /** 任务结束后通知主机队列派发下一个任务（通过 globalThis 钩子避免循环依赖） */
 function notifyHostQueue(jobId: string): void {
@@ -49,47 +50,6 @@ interface MonitorState {
   serialCommandName?: string;
   /** 串口采集使用的解析模板（用于指标显示名） */
   serialCompiled?: CompiledSerialTemplate;
-}
-
-/** 生成笛卡尔积迭代组合（支持从高到低和自定义列表） */
-function generateIterations(
-  params: JobConfig['iterationParams']
-): Array<Record<string, string>> {
-  if (params.length === 0) return [];
-
-  const valuesList = params.map((p) => {
-    if (p.mode === 'custom') {
-      return p.values.filter((v) => v.trim() !== '');
-    }
-    const values: string[] = [];
-    if (p.step <= 0 || p.start === p.end) return values;
-    if (p.start < p.end) {
-      const count = Math.floor((p.end - p.start) / p.step) + 1;
-      for (let i = 0; i < count; i++) {
-        values.push(String(p.start + i * p.step));
-      }
-    } else {
-      const count = Math.floor((p.start - p.end) / p.step) + 1;
-      for (let i = 0; i < count; i++) {
-        values.push(String(p.start - i * p.step));
-      }
-    }
-    return values;
-  });
-
-  const result: Array<Record<string, string>> = [];
-  function cartesian(index: number, current: Record<string, string>) {
-    if (index === params.length) {
-      result.push({ ...current });
-      return;
-    }
-    for (const val of valuesList[index]) {
-      current[params[index].name] = val;
-      cartesian(index + 1, current);
-    }
-  }
-  cartesian(0, {});
-  return result;
 }
 
 /** 对字符串做单引号包裹，防止 shell 解析空格/特殊字符 */
@@ -378,50 +338,18 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
   };
 
   // ========== 日志监控（数据全部存在服务器本地） ==========
-  let logMonitorSsh: NodeSSH | null = null;
-  let logMonitorIntervalId: ReturnType<typeof setInterval> | null = null;
-  let logMonitorLocalDir = '';
-  // 持续模式：后台启动命令的远程 PID（用于迭代结束后终止）
-  let logMonitorStartPid: string | null = null;
+  const logMonitor = new LogMonitor({
+    jobId,
+    host,
+    port,
+    username,
+    password,
+    baseDir: path.join(process.cwd(), '.data', 'logs', jobId, 'tmp'),
+    onLog: (type, message) => addJobLog(jobId, type, message),
+  });
 
   const cleanupLogMonitor = () => {
-    if (logMonitorIntervalId) {
-      clearInterval(logMonitorIntervalId);
-      logMonitorIntervalId = null;
-    }
-    if (logMonitorSsh) {
-      try { logMonitorSsh.dispose(); } catch { /* ignore */ }
-      logMonitorSsh = null;
-    }
-    logMonitorStartPid = null;
-  };
-
-  /** 终止持续模式远程后台进程（优先 SIGINT 优雅终止让 perf record 正常落盘，超时再兜底 SIGKILL） */
-  const stopContinuousRemote = async (logConfig: NonNullable<PipelineStage['logMonitorConfig']>) => {
-    if (!logMonitorSsh) return;
-    const buildPidTarget = () => {
-      if (logMonitorStartPid) return logMonitorStartPid;
-      const pattern = (logConfig.startCommand || '').split(/\s+/)[0];
-      return pattern ? `$(pgrep -f "${pattern}" | head -1)` : '';
-    };
-    const pidTarget = buildPidTarget();
-    if (!pidTarget) return;
-    try {
-      // 先发 SIGINT 让 perf record 等进程正常收尾落盘（perf record 对 SIGINT 响应更友好）
-      const termCmd = `kill -INT ${pidTarget} 2>/dev/null; pkill -INT -P ${pidTarget} 2>/dev/null; echo done`;
-      await withTimeout(logMonitorSsh.execCommand(termCmd), 20000, '日志监控终止进程');
-      // 等待进程退出并落盘，最多 5 秒；仍未退出则强杀兜底
-      for (let i = 0; i < 5; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        const alive = await withTimeout(logMonitorSsh.execCommand(`kill -0 ${pidTarget} 2>/dev/null && echo alive || echo dead`), 15000, '日志监控进程存活检查');
-        if (alive.stdout.trim() !== 'alive') return;
-      }
-      await withTimeout(logMonitorSsh.execCommand(`kill -9 ${pidTarget} 2>/dev/null; pkill -9 -P ${pidTarget} 2>/dev/null; echo done`), 20000, '日志监控终止进程');
-      addJobLog(jobId, 'warning', '日志监控（持续模式）进程未在超时内退出，已强制终止');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      addJobLog(jobId, 'warning', `日志监控（持续模式）终止进程失败: ${msg}`);
-    }
+    logMonitor.cleanup();
   };
 
   const getLogBaseDir = (stage: PipelineStage) =>
@@ -430,191 +358,16 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
       : path.join(process.cwd(), '.data', 'logs', jobId);
 
   const startLogMonitor = async (iteration: number, stage: PipelineStage) => {
-    const logConfig = stage.logMonitorConfig;
-    const isContinuous = (logConfig?.mode || 'interval') === 'continuous';
-    if (!logConfig || !logConfig.enabled) return;
-    // 间隔模式需要采样命令，持续模式需要启动命令
-    const requiredCmd = isContinuous ? logConfig.startCommand : logConfig.command;
-    if (!requiredCmd || !requiredCmd.trim()) return;
-
-    // 重置状态
-    logMonitorLocalDir = '';
-    logMonitorStartPid = null;
-    logMonitorSsh = new NodeSSH();
-    try {
-      if (logConfig.target === 'host') {
-        await withTimeout(logMonitorSsh.connect({
-          host,
-          port: port || 22,
-          username,
-          password,
-          readyTimeout: 30000,
-        }), 45000, '日志监控 SSH 连接');
-      } else if (logConfig.target === 'bmc' && logConfig.bmcConfig) {
-        await withTimeout(logMonitorSsh.connect({
-          host: logConfig.bmcConfig.host,
-          port: logConfig.bmcConfig.port || 22,
-          username: logConfig.bmcConfig.username,
-          password: logConfig.bmcConfig.password,
-          readyTimeout: 30000,
-        }), 45000, '日志监控 SSH 连接');
-      } else {
-        logMonitorSsh.dispose();
-        logMonitorSsh = null;
-        return;
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      addJobLog(jobId, 'warning', `日志监控 SSH 连接失败: ${msg}`);
-      try { logMonitorSsh!.dispose(); } catch { /* ignore */ }
-      logMonitorSsh = null;
-      return;
-    }
-
-    // 在服务器本地创建日志目录
-    logMonitorLocalDir = path.join(getLogBaseDir(stage), `iteration-${iteration}`);
-    try {
-      fs.mkdirSync(logMonitorLocalDir, { recursive: true });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      addJobLog(jobId, 'warning', `日志监控创建本地目录失败: ${msg}`);
-      cleanupLogMonitor();
-      return;
-    }
-
-    const startCommand = isContinuous ? logConfig.startCommand : undefined;
-    if (isContinuous && startCommand && startCommand.trim()) {
-      // ===== 持续模式：后台启动开始命令（nohup 使其脱离会话持续运行） =====
-      try {
-        // PID 文件写到远程固定位置（/tmp），因为 logMonitorLocalDir 是服务器本地路径
-        const remotePidFile = `/tmp/blue_sky_logmon_${jobId}_${iteration}.pid`;
-        // 远程记录 PID，便于迭代结束后终止进程（启动命令可能含引号/分号/管道，需整体转义）
-        const startCmd = buildContinuousStartCommand(remotePidFile, startCommand);
-        const startResult = await withTimeout(logMonitorSsh!.execCommand(startCmd), 30000, '日志监控启动命令');
-        if (startResult.stderr && startResult.code !== 0) {
-          throw new Error(startResult.stderr);
-        }
-        // 读取远程记录的 PID（稍等片刻让 bash 写入）
-        const pidRead = await withTimeout(logMonitorSsh!.execCommand(`cat ${remotePidFile} 2>/dev/null`), 15000, '日志监控 PID 读取');
-        logMonitorStartPid = pidRead.stdout.trim() || null;
-        addJobLog(jobId, 'info', `日志监控（持续模式）启动命令已后台运行${logMonitorStartPid ? `（PID ${logMonitorStartPid}）` : ''}，本地目录: ${logMonitorLocalDir}`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        addJobLog(jobId, 'warning', `日志监控（持续模式）启动命令执行失败: ${msg}`);
-        cleanupLogMonitor();
-      }
-      return;
-    }
-
-    // ===== 间隔模式：按设定间隔执行采样命令 =====
-    const runLogCommand = async () => {
-      try {
-        const result = await withTimeout(logMonitorSsh!.execCommand(logConfig.command), 30000, '日志监控采样');
-        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const filename = `${timestamp}.log`;
-        const content = (result.stdout || '') + (result.stderr ? `\n[stderr]\n${result.stderr}` : '');
-        const filePath = path.join(logMonitorLocalDir, filename);
-        fs.writeFileSync(filePath, content, 'utf-8');
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        addJobLog(jobId, 'warning', `日志监控采样异常: ${msg}`);
-      }
-    };
-
-    await runLogCommand();
-    logMonitorIntervalId = setInterval(runLogCommand, logConfig.interval * 1000);
-    addJobLog(jobId, 'info', `日志监控已启动，间隔 ${logConfig.interval} 秒，本地目录: ${logMonitorLocalDir}`);
+    // baseDir 取决于阶段，每轮开始按当前阶段重新指向
+    logMonitor.configureBaseDir(getLogBaseDir(stage));
+    await logMonitor.start(iteration, stage.logMonitorConfig as LogMonitorConfig | undefined);
   };
 
   const stopAndArchiveLogs = async (iteration: number, stage: PipelineStage): Promise<string | undefined> => {
-    // 停止定时器
-    if (logMonitorIntervalId) {
-      clearInterval(logMonitorIntervalId);
-      logMonitorIntervalId = null;
-    }
-
-    const logConfig = stage.logMonitorConfig;
-    const isContinuous = (logConfig?.mode || 'interval') === 'continuous';
-    // 串口监控的解析结果也要打包，因此即使未启用日志监控也继续
-    const archiveDir = logConfig?.enabled && logMonitorLocalDir
-      ? logMonitorLocalDir
-      : path.join(getLogBaseDir(stage), `iteration-${iteration}`);
-
-    try {
-      if (logConfig?.enabled && logMonitorLocalDir && isContinuous && logMonitorSsh) {
-        // ===== 持续模式：先终止后台启动的进程（确保 perf 等落盘），再执行获取命令 =====
-        await stopContinuousRemote(logConfig);
-        // 稍等片刻让 perf record 等完成落盘
-        await new Promise((r) => setTimeout(r, 1000));
-
-        // 执行获取命令，把结果保存到迭代目录
-        if (logConfig.fetchCommand?.trim()) {
-          try {
-            const fetchResult = await withTimeout(logMonitorSsh.execCommand(logConfig.fetchCommand), 60000, '日志监控获取命令');
-            const content = (fetchResult.stdout || '') + (fetchResult.stderr ? `\n[stderr]\n${fetchResult.stderr}` : '');
-            fs.writeFileSync(path.join(archiveDir, 'continuous-result.log'), content, 'utf-8');
-            addJobLog(jobId, 'info', `日志监控（持续模式）获取结果已保存（${content.length} 字节）`);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            addJobLog(jobId, 'warning', `日志监控（持续模式）获取命令失败: ${msg}`);
-          }
-        }
-      }
-
-      // 释放 SSH 连接（不再需要）
-      if (logMonitorSsh) {
-        try { logMonitorSsh.dispose(); } catch { /* ignore */ }
-        logMonitorSsh = null;
-      }
-
-      // 检查本地是否有日志文件
-      if (!fs.existsSync(archiveDir)) {
-        if (logConfig?.enabled) {
-          addJobLog(jobId, 'warning', `日志本地目录不存在，跳过打包: ${archiveDir}`);
-        }
-        return undefined;
-      }
-      const files = fs.readdirSync(archiveDir);
-      if (files.length === 0) {
-        addJobLog(jobId, 'warning', `日志本地目录为空，跳过打包: ${archiveDir}`);
-        fs.rmSync(archiveDir, { recursive: true, force: true });
-        return undefined;
-      }
-
-      // 在服务器本地打包（使用 JSZip，纯 JS 实现，规避 archiver 在 Node 24 下的兼容问题）
-      const localDir = getLogBaseDir(stage);
-      fs.mkdirSync(localDir, { recursive: true });
-      const localPath = path.join(localDir, `iteration-${iteration}.zip`);
-
-      // 异步读取日志文件，避免打包时阻塞事件循环导致其他页面卡住
-      const zip = new JSZip();
-      for (const file of files) {
-        const filePath = path.join(archiveDir, file);
-        try {
-          const stat = await fs.promises.stat(filePath);
-          if (stat.isFile()) {
-            zip.file(file, await fs.promises.readFile(filePath));
-          }
-        } catch {
-          // 跳过无法读取的文件
-        }
-      }
-      const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-      await fs.promises.writeFile(localPath, zipBuffer);
-
-      // 打包完成后清理本地临时目录
-      fs.rmSync(archiveDir, { recursive: true, force: true });
-
-      addJobLog(jobId, 'info', `第 ${iteration} 轮日志已打包: iteration-${iteration}.zip（含 ${files.length} 个文件）`);
-      return localPath;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      addJobLog(jobId, 'warning', `日志打包失败: ${msg}`);
-      return undefined;
-    } finally {
-      cleanupLogMonitor();
-    }
+    logMonitor.configureBaseDir(getLogBaseDir(stage));
+    return logMonitor.stopAndArchive(iteration, stage.logMonitorConfig as LogMonitorConfig | undefined);
   };
+
 
   // ========== 心跳检测 ==========
   let heartbeatSsh: NodeSSH | null = null;
@@ -723,7 +476,7 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
       ?? (currentStage?.stages?.find((st) => st.logMonitorConfig?.enabled)?.logMonitorConfig)
       ?? null;
     if (currentLogConfig && (currentLogConfig.mode || 'interval') === 'continuous') {
-      stopContinuousRemote(currentLogConfig as NonNullable<PipelineStage['logMonitorConfig']>).catch(() => {});
+      logMonitor.stopContinuousRemote(currentLogConfig as LogMonitorConfig).catch(() => {});
     }
     cleanupLogMonitor();
     try { ssh.dispose(); } catch { /* ignore */ }
@@ -996,11 +749,7 @@ export async function runJob(jobId: string, options?: RunJobOptions): Promise<vo
             continue;
           }
 
-          let replacedCommand = adjCmd.command;
-          for (const paramName of paramNames) {
-            const placeholder = `{{${paramName}}}`;
-            replacedCommand = replacedCommand.replaceAll(placeholder, String(currentValues[paramName]));
-          }
+          const replacedCommand = applyIterationValues(adjCmd.command, paramNames, currentValues);
 
           addJobLog(jobId, 'info', `[${adjCmd.name}] 命令: ${replacedCommand.substring(0, 100)}...`);
 
