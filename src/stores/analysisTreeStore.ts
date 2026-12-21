@@ -43,6 +43,7 @@ interface AnalysisTreeState {
     nodeId: string,
     turns: AnalysisTreeNode['turns'],
     steps?: AnalysisTreeNode['steps'],
+    canvas?: AnalysisTreeNode['canvas'],
   ) => void;
 }
 
@@ -213,15 +214,27 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     void get().saveTree(nextTree);
   },
 
-  appendTurnsToNode: (treeId, nodeId, turns, steps) => {
+  appendTurnsToNode: (treeId, nodeId, turns, steps, canvas) => {
     const tree = get().trees.find((t) => t.id === treeId);
     if (!tree) return;
     const node = tree.nodes.find((n) => n.id === nodeId);
     if (!node) return;
+    // 合并本轮画布块（同一 id 覆盖，其余追加）：AI 分叉/合并时结论落到已有节点，
+    // 这里若丢弃 canvas，用户就会「看到文字、看不到图和指标卡」。
+    let nextCanvas = node.canvas || [];
+    if (canvas && canvas.length > 0) {
+      nextCanvas = [...nextCanvas];
+      for (const block of canvas) {
+        const idx = nextCanvas.findIndex((b) => b.id === block.id);
+        if (idx >= 0) nextCanvas[idx] = block;
+        else nextCanvas.push(block);
+      }
+    }
     const updated: AnalysisTreeNode = {
       ...node,
       turns: [...node.turns, ...turns],
       steps: steps && steps.length > 0 ? [...(node.steps || []), ...steps] : node.steps,
+      canvas: nextCanvas.length > 0 ? nextCanvas : node.canvas,
     };
     const nextTree: AnalysisTree = {
       ...tree,

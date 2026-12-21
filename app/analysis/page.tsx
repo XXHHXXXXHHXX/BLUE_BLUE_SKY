@@ -159,6 +159,10 @@ interface ResumeCtx {
   results: Map<string, { toolName: string; output: unknown }>;
   /** 待用户确认的写操作 */
   approvals: ApprovalLite[];
+  /** 本轮（跨多次续跑轮）是否改过树；分叉可能发生在中间轮，需累积而非只看最后一轮 */
+  treeChanged?: boolean;
+  /** 删掉的节点 id（跨轮累积），收尾时用于把视图落回幸存节点 */
+  removedNodeIds?: string[];
 }
 
 export default function AnalysisPage() {
@@ -441,12 +445,12 @@ export default function AnalysisPage() {
       const attachTo = aiCreatedNode || ctx.tipId;
       const attachNode = tree.nodes.find((n) => n.id === attachTo);
       if (!attachNode) {
-        treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps);
+        treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps, ctx.accCanvas);
         setRefreshKey((k) => k + 1);
         return;
       }
       if (!producedAnalysis || aiCreatedNode) {
-        treeStore.appendTurnsToNode(ctx.treeId, attachTo, turns, ctx.steps);
+        treeStore.appendTurnsToNode(ctx.treeId, attachTo, turns, ctx.steps, ctx.accCanvas);
         setRefreshKey((k) => k + 1);
         return;
       }
@@ -660,8 +664,12 @@ export default function AnalysisPage() {
               if (out?.currentNodeId && out.currentNodeId !== ctx.currentNodeId) {
                 ctx.currentNodeId = out.currentNodeId;
               }
-              if (out?.removed?.length) roundRemovedNodeIds.push(...out.removed);
+              if (out?.removed?.length) {
+                roundRemovedNodeIds.push(...out.removed);
+                ctx.removedNodeIds = [...(ctx.removedNodeIds || []), ...out.removed];
+              }
               treeChangedInRound = true;
+              ctx.treeChanged = true;
             }
             ctx.steps.push({
               type: 'result',
@@ -748,16 +756,19 @@ export default function AnalysisPage() {
         return;
       }
 
-      // AI 改过树：先刷新快照，再落节点（否则 commitTurn 看不到新分支）
-      if (treeChangedInRound) {
+      // AI 改过树：先刷新快照，再落节点（否则 commitTurn 看不到新分支）。
+      // 用 ctx 上跨轮累积的状态，避免「分叉在中间轮、最后一轮只渲染」时漏刷新。
+      const aiChangedTree = treeChangedInRound || ctx.treeChanged;
+      const aiNewNode = roundNewNodeId || (ctx.currentNodeId !== ctx.tipId ? ctx.currentNodeId : undefined);
+      if (aiChangedTree) {
         const latest = await refreshTreeAfterAiOp(ctx.treeId);
         if (latest) {
           // 分支末端被删除/替换时，把视图落到仍然存在的节点上，避免停在已删节点
-          const removed = new Set(roundRemovedNodeIds);
+          const removed = new Set([...roundRemovedNodeIds, ...(ctx.removedNodeIds || [])]);
           const active = useAnalysisTreeStore.getState().activeNodeId;
           if (active && (removed.has(active) || !latest.nodes.some((n) => n.id === active))) {
             useAnalysisTreeStore.getState().setActiveNode(
-              roundNewNodeId || latest.nodes[latest.nodes.length - 1]?.id || null,
+              aiNewNode || latest.nodes[latest.nodes.length - 1]?.id || null,
             );
           }
         }
@@ -766,10 +777,10 @@ export default function AnalysisPage() {
       // 本轮完成
       commitTurn(ctx);
       // AI 新开的分支：把用户接到新分支上（与手动 fork 的行为一致）
-      if (treeChangedInRound && roundNewNodeId) {
+      if (aiChangedTree && aiNewNode) {
         const exists = useAnalysisTreeStore.getState().trees
-          .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === roundNewNodeId);
-        if (exists) useAnalysisTreeStore.getState().setActiveNode(roundNewNodeId);
+          .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === aiNewNode);
+        if (exists) useAnalysisTreeStore.getState().setActiveNode(aiNewNode);
       }
       finishLive(key);
       analysisRuntime.abort.delete(key);
