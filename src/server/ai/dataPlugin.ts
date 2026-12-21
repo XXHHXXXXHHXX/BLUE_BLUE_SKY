@@ -4,8 +4,11 @@
  * 再结合论证目标选图；并主动拦截常见画图错误。
  */
 import { z } from 'zod';
+import fs from 'fs';
 import type { AiPlugin } from './pluginTypes';
 import { profileWorkspaceFile, listWorkspaceCsv } from './dataProfile';
+import { analyzeGroupEffects } from './dataGroupStats';
+import { resolveSafePath } from './fsTools';
 
 export const dataPlugin: AiPlugin = {
   id: 'core.data-analysis',
@@ -25,7 +28,10 @@ export const dataPlugin: AiPlugin = {
     '`.csv` 是每轮一行的汇总（监控列只有平均值），`.samples.csv` 是原始采样点长表（每点一行，' +
     '列含 iteration/commandId/commandName/index/timestamp/value/averageValue）。' +
     '用户要看某个监控列的详细采样、逐点波动或画采样曲线时，必须读 `.samples.csv`，不要拿均值当逐点数据。' +
-    '可直接 readFile 读取，用 profileData 传 csv 的相对路径做剖析。画图用画布工具 renderChart 等。',
+    '可直接 readFile 读取，用 profileData 传 csv 的相对路径做剖析。画图用画布工具 renderChart 等。' +
+    '当问题涉及「哪个参数/因素真正影响目标（score/吞吐）」「参数是否有效」时，优先用 analyzeGroups ' +
+    '（传 file 与 target 列）：它按 η² 直接给出各分组列对目标方差的解释比例并排序，' +
+    '不必每次手写脚本按列分组算均值和方差。',
   tools: [
     {
       name: 'profileData',
@@ -45,6 +51,31 @@ export const dataPlugin: AiPlugin = {
       description: '列出当前工作目录里所有可作为分析输入的数据文件（CSV）',
       inputSchema: z.object({}),
       execute: async () => ({ files: listWorkspaceCsv() }),
+    },
+    {
+      name: 'analyzeGroups',
+      description:
+        '分组效应分析：给定数值目标列（如 score / 吞吐），自动对每个「分组列」（参数/类别/低基数数值，如 number、l2_ceiling）' +
+        '计算每组统计与 η²（该列解释了目标方差的多少比例），按 η² 从大到小排序，直接回答「哪个参数真正决定目标、哪个无效」。' +
+        '比手写脚本按列分组更可靠；回答「参数是否影响」「哪个因素最重要」类问题时优先用它。',
+      inputSchema: z.object({
+        file: z.string().describe('CSV 文件相对工作区根的路径'),
+        target: z.string().describe('数值目标列名，例如 score 或 total_gflops'),
+        maxLevels: z.number().int().min(2).max(50).optional().describe('分组列最多几个取值，默认 20'),
+      }),
+      execute: async (args) => {
+        const file = String(args.file || '').trim();
+        const target = String(args.target || '').trim();
+        if (!file) return { error: '缺少 file' };
+        if (!target) return { error: '缺少 target（目标数值列名）' };
+        const abs = resolveSafePath(file);
+        if (!abs) return { error: '路径越界' };
+        if (!fs.existsSync(abs)) return { error: `文件不存在: ${file}` };
+        if (fs.statSync(abs).size > 8 * 1024 * 1024) return { error: '文件过大（>8MB）' };
+        return analyzeGroupEffects(file, fs.readFileSync(abs, 'utf-8'), target, {
+          maxLevels: typeof args.maxLevels === 'number' ? args.maxLevels : undefined,
+        });
+      },
     },
   ],
 };
