@@ -2465,11 +2465,24 @@ export class BayesianOptimizer {
       if (spread) return spread;
     }
 
+    // 素数按列索引直接取会致病：低差异序列用第 k 个素数为基数时，基数越大前若干点越
+    // 集中在 [0, 0.5)（如 vdc(idx, 23) 前 22 点全 < 0.5）。混合/连续空间里类别维常排在
+    // 高列（如 lsu 7 维之后的 seq 在第 9 列=素数 23、dpl 在第 13 列=素数 41），冷启动阶段
+    // 这些二值维恒被量化为 0、完全没翻过档，模型无法分辨它们（实机 60 轮 seq/dpl 全共线）。
+    // 修复：类别维优先占用最小的素数（基 2/3/5…），保证逐点翻档、冷启动即覆盖 0/1；
+    // 其余维度按原顺序取后续素数。
+    const catDims: number[] = [];
+    this.params.forEach((p, i) => { if ((p.kind ?? 'continuous') === 'categorical') catDims.push(i); });
+    const catSet = new Set(catDims);
+    const primeOrder: number[] = [...catDims, ...this.params.map((_, i) => i).filter((i) => !catSet.has(i))];
+    const primeOf = new Array<number>(d);
+    primeOrder.forEach((dim, rank) => { primeOf[dim] = PRIMES[rank % PRIMES.length]; });
+
     let unit: number[];
     if (kind === 'halton') {
-      unit = this.params.map((_, i) => vdc(idx, PRIMES[i % PRIMES.length]));
+      unit = this.params.map((_, i) => vdc(idx, primeOf[i]));
     } else if (kind === 'sobol') {
-      unit = this.params.map((_, i) => sobolPoint(idx, i));
+      unit = this.params.map((_, i) => (i >= SOBOL_DIRECTIONS.length ? vdc(idx, primeOf[i]) : sobolPoint(idx, i)));
     } else {
       // lhs / stratified：预生成整张采样矩阵后按行取
       if (!this.initPlan) this.initPlan = this.buildInitPlan(kind, d);
