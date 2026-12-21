@@ -33,6 +33,9 @@ const outDir = getArg('out', new URL('./runs', import.meta.url).pathname);
 const onlyTask = getArg('task', '');
 const bypass = getArg('bypass', '1') === '1';
 const maxRounds = Number(getArg('max-rounds', '8'));
+// 基准默认跑完删除自建的分析树，避免在页面上堆积一堆只有根节点的「基准测试」垃圾树；
+// 想看分叉留在页面上时加 --keep-tree 1。
+const keepTree = getArg('keep-tree', '0') === '1';
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -270,4 +273,20 @@ for (const task of spec.tasks) {
 fs.writeFileSync(path.join(outDir, `summary-${Date.now()}.json`), JSON.stringify(summary.map((s) => ({
   taskId: s.taskId, elapsedMs: s.elapsedMs, behavior: s.behavior, score: s.score, text: s.text,
 })), null, 2));
+
+// 清理自建分析树（默认；--keep-tree 1 保留，便于在页面查看分叉结构）
+if (!keepTree) {
+  try {
+    const del = await fetch(`${baseUrl}/api/ai/analysis-trees?treeId=${encodeURIComponent(tree.id)}`, {
+      method: 'DELETE',
+      headers: { 'x-client-id': clientId },
+    });
+    const dj = await del.json();
+    console.log(dj.success ? `[bench] 已清理基准树 ${tree.id}` : `[bench] 清理基准树失败: ${dj.message || ''}`);
+  } catch (e) {
+    console.log(`[bench] 清理基准树异常: ${e instanceof Error ? e.message : e}`);
+  }
+} else {
+  console.log(`[bench] 保留基准树 ${tree.id}（--keep-tree 1），可在页面查看其分叉结构`);
+}
 console.log('\n[bench] 完成');
