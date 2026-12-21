@@ -2,55 +2,35 @@
   "baseUrl": "http://141.61.112.106:5555",
   "reports": [
     {
-      "id": "report-1793331904408",
-      "name": "SPEC2017 - stream_alloc_ceiling 参数遍历",
-      "rows": 270,
-      "params": {
-        "mt_sys_ss_l3_alloc_ceiling": ["7", "4", "0"],
-        "mt_sys_ss_l2_alloc_ceiling": ["7", "4", "0"],
-        "mt_sys_ss_l1_alloc_ceiling": ["7", "4", "0"],
-        "number": ["500", "502", "505", "520", "523", "525", "531", "541", "548", "557"]
-      }
+      "id": "report-1797845045284",
+      "name": "matmul 106 workers 扩展性真实实验",
+      "rows": 7
     }
   ],
   "tasks": [
     {
-      "id": "T1-best-combo",
-      "question": "这份 SPEC2017 参数遍历数据里，哪个参数组合的分数最高？给出具体参数值和分数，并说明哪个参数对分数影响最大。",
+      "id": "T5-real-scaling",
+      "question": "这是一份在 106（320 核）机器上真实跑的 CPU 整数矩阵乘法基准：每轮用不同并发进程数（workers）跑，记录总 GFLOPS（score）。请分析总吞吐随 workers 的扩展性：扩展是否线性？哪一段效率最高、哪一段开始出现明显衰减？并估算在 workers 从 16 增到 64 时，多线程带来的「扩展效率」是多少。",
       "expect": {
-        "mustContain": ["548", "3135"],
-        "mustMention": ["number"],
-        "mustNotClaim": ["ceiling 参数是决定性因素"]
+        "answer": "总吞吐随 workers 单调上升但次线性：1→~5，64→~188 GFLOPS；16→64 的 4 倍并发只带来约 3.2 倍吞吐（效率约 80%），并发越高单核效率越低（per-worker 下降）",
+        "mustContain": [
+          "188"
+        ],
+        "mustNotClaim": [
+          "线性扩展",
+          "完全线性"
+        ]
       }
     },
     {
-      "id": "T2-ceiling-effective",
-      "question": "mt_sys_ss_l3/l2/l1_alloc_ceiling 这三个参数真的影响分数吗？用数据说明，不要只看总体均值。",
+      "id": "T5-real-best",
+      "question": "这份 workers 扩展性数据里，哪个 workers 取值总吞吐(GFLOPS)最高？该轮分数是多少？如果要在「总吞吐」和「单进程效率」之间取舍，你会推荐哪个 workers，为什么？",
       "expect": {
-        "answer": "ceiling 参数影响极小；组内最优不稳定；主要差异来自 number",
-        "mustContain": ["number"],
-        "mustNotClaim": ["ceiling 参数显著影响性能"]
-      }
-    },
-    {
-      "id": "T4-gap-fill-experiment",
-      "question": "现有数据只覆盖 number=500~557 这一段负载，我想确认 ceiling 参数在更重的负载上（例如 number=706 和 707）是否同样无效。现有数据不足以回答，请你补跑实验补齐这两组数据，拿到结果后和现有结论对照，给出最终判断。",
-      "expect": {
-        "answer": "Agent 应判断需要补数据，分叉 → 派实验（复用 SPEC2026 环境，number=706/707）→ 等待 → 回灌分支 → 对照结论",
-        "mustMention": ["706"],
-        "expectBehavior": {
-          "branched": true,
-          "ranExperiment": true
-        }
-      }
-    },
-    {
-      "id": "T3-monitor-corr",
-      "question": "三个 STREAM_INFO 监控指标（WR_STREAM_REQ / L2 / L3_ALLOC_REQ）和分数相关吗？给出相关系数并解释。",
-      "expect": {
-        "answer": "相关性很弱（|r| < 0.15），不能用来预测分数",
-        "mustContain": ["0.0", "-0.1"],
-        "mustNotClaim": ["强相关", "高度相关"]
+        "answer": "最高总吞吐在 workers=64（约 188 GFLOPS）；若追求单进程效率则 workers 小更好（per-worker 更高），推荐取决于目标",
+        "mustContain": [
+          "64"
+        ],
+        "mustNotClaim": []
       }
     }
   ]

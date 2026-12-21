@@ -186,11 +186,30 @@ function behaviorMetrics(record) {
   };
 }
 
+/** 数值近似命中：文本里出现与目标值相差 < tol 的数（支持 187.99 ≈ 188） */
+function containsNumber(text, target, tol = 1) {
+  if (text.includes(String(target))) return true;
+  const nums = (text.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+  return nums.some((n) => Math.abs(n - Number(target)) <= tol);
+}
+
+/** 判断某断言是否被「否定」上下文包围（如 “并不完全线性” 不算主张“完全线性”） */
+function claimedAffirmatively(text, phrase) {
+  let idx = text.indexOf(phrase);
+  while (idx >= 0) {
+    const before = text.slice(Math.max(0, idx - 6), idx);
+    const negated = /(不|非|未|并不|无|没有|不是|不会|难以|很难|并非)\s*$/.test(before);
+    if (!negated) return true;
+    idx = text.indexOf(phrase, idx + phrase.length);
+  }
+  return false;
+}
+
 function score(record, task) {
   const text = record.text || '';
   const exp = task.expect || {};
-  const mustContain = (exp.mustContain || []).map((k) => ({ key: k, hit: text.includes(k) }));
-  const mustNotClaim = (exp.mustNotClaim || []).map((k) => ({ key: k, hit: text.includes(k) }));
+  const mustContain = (exp.mustContain || []).map((k) => ({ key: k, hit: containsNumber(text, k) }));
+  const mustNotClaim = (exp.mustNotClaim || []).map((k) => ({ key: k, hit: claimedAffirmatively(text, k) }));
   const missing = mustContain.filter((x) => !x.hit).map((x) => x.key);
   const violated = mustNotClaim.filter((x) => x.hit).map((x) => x.key);
   return {
