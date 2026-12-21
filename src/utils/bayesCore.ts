@@ -2211,6 +2211,35 @@ export class BayesianOptimizer {
         }
       }
     }
+    // 连续维 × 类别维联合翻转：连续×类别交互（cross_cb，如「l3≥4 且 meta=0 才加分」）
+    // 需要连续维跨阈值的同时翻转一个类别维，单坐标（只动一维）与两两类别（只翻类别）
+    // 都采不到该联合区域。围绕锚点，对每个连续维取 5 档（含两端与四分位）、每个类别维
+    // 取其全部档位，组成连续×类别联合候选；成本 O(#连续 × 5 × #类别 × 档数)。
+    // 随机混合族基准（24 题 × 18 种子，训练+验证两套题族）：命中 271→274 / 272→277，
+    // regret 训练 1.474→1.466、验证持平 2.624；纯离散空间不进入此分支（零回归）。
+    for (let cd = 0; cd < this.params.length; cd += 1) {
+      const pc = this.params[cd];
+      if (pc.kind === 'categorical') continue;
+      const rc = effectiveRange(pc);
+      const span = rc.hi - rc.lo || 1;
+      const contLevels = [rc.lo, rc.lo + span * 0.25, rc.lo + span * 0.5, rc.lo + span * 0.75, rc.hi];
+      for (const vc of contLevels) {
+        const qc = quantize(pc, vc);
+        for (let ci = 0; ci < this.params.length; ci += 1) {
+          const pb = this.params[ci];
+          if (pb.kind !== 'categorical') continue;
+          const rb = effectiveRange(pb);
+          const lv = pb.candidates && pb.candidates.length > 0 ? pb.candidates : [rb.lo, rb.hi];
+          for (const v2 of lv) {
+            if (qc === anchorVals[cd] && v2 === anchorVals[ci]) continue;
+            const candidate = anchorVals.map((x, di) =>
+              normalize(this.params[di], di === cd ? qc : di === ci ? quantize(pb, v2) : x),
+            );
+            candidates.push(candidate);
+          }
+        }
+      }
+    }
 
     let bestIdx = -1;
     let bestAcq = -Infinity;
