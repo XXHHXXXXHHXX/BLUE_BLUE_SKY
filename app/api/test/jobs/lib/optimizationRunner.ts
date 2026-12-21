@@ -838,9 +838,10 @@ export async function runOptimizationJob(jobId: string): Promise<void> {
       addJobLog(jobId, 'complete', `多目标寻优完成，帕累托前沿 ${front.length} 个非支配解`);
     } else {
       const rawBest = singleOpt!.best();
-      // 最终答案用 GP 后验均值选（比观测均值更抗噪，零额外评估）：离线基准上
-      // 命中率 44→51/60、平均 regret 4.13→2.67。同时取 robustBest 的重复次数作参考。
-      const robust = singleOpt!.posteriorBest();
+      // 最终答案按空间类型自适应：全离散用 GP 后验均值（类别核预测准，抗噪），
+      // 混合/连续用观测均值（混合核小样本下后验平滑反而误导）。零额外评估。
+      // 随机问题族基准：纯离散 posterior 优于 robust；混合空间 robust 优于 posterior。
+      const robust = singleOpt!.selectionBest();
       const robustRaw = singleOpt!.robustBest();
       // 报告去噪最优（后验均值最优），并附原始单次最高分作对照：
       // 两者接近说明最优可信；差距大说明参数效应被噪声淹没，需更多重复测量。

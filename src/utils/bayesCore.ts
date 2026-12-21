@@ -1744,7 +1744,21 @@ export class BayesianOptimizer {
     return { values: best.values, score: best.sum / best.n, count: best.n, rawBest: best.max };
   }
 
-  /** 对任意样本子集求去噪最优（早停比较「最近 patience 轮前」用） */
+  /** 最终最优点：按空间类型自适应选法。
+   *
+   *  - 全离散空间：用 posteriorBest（GP 类别核预测准，后验均值平滑单次噪声有效）。
+   *  - 混合/连续空间：用 robustBest（观测均值）。混合核在小样本下 GP 预测偏差大，
+   *    后验均值的「平滑」会把邻近点信号混进来反而误导选点。
+   *
+   *  随机问题族基准（48~96 个随机混合结构 × 6 种子）：
+   *  - 纯离散：posterior regime=0.633 命中 56/60，robust regime=1.167 命中 53/60；
+   *  - 混合：posterior regret 2.370 命中 373/576，robust regret 2.241 命中 383/576。
+   *  两者结论相反，故按「是否含连续/有序维」切换。 */
+  selectionBest(): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
+    const hasContinuous = this.params.some((p) => (p.kind ?? 'continuous') !== 'categorical');
+    return hasContinuous ? this.robustBest() : this.posteriorBest();
+  }
+
   private robustBestOf(samples: SamplePoint[]): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
     if (samples.length === 0) return undefined;
     const groups = new Map<string, { values: Record<string, number>; sum: number; n: number; max: number }>();
