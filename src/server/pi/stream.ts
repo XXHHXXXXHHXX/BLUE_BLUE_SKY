@@ -136,10 +136,6 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     },
   });
 
-  // 把父运行的中止信号接到工具上下文：工具内部拉起的长任务（子 Agent）据此转接中止，
-  // 避免用户关页/取消后父已停、子 Agent 仍游离继续烧 token。
-  toolCtx.getAbortSignal = () => agent.signal;
-
   return {
     agent,
     system,

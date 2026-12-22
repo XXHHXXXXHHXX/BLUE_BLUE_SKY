@@ -23,9 +23,6 @@ export interface AiToolContext {
   /** 数据分析页的分析树 / 当前节点：树操作与实验工具据此定位分支 */
   treeId?: string;
   nodeId?: string;
-  /** 父运行的中止信号：工具内部若拉起更长任务（如子 Agent）需转接它，
-   * 否则用户关页/取消后父已停，子任务仍游离继续烧 token */
-  getAbortSignal?: () => AbortSignal | undefined;
 }
 
 /** 构造工具上下文：审批续跑的历史转换与 pi 工具循环共用同一份取值 */
