@@ -13,6 +13,7 @@ import { Agent, type AgentEvent, type AgentMessage, type StreamFn } from '@earen
 import type { Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { buildToolRegistry } from '../ai/pluginRegistry';
 import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
+import { getEnabledSkills, formatSkillsForSystemPrompt } from '../ai/skillRegistry';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
 import { createToolContext, type AiToolSpec, type ToolCapability } from '../ai/pluginTypes';
@@ -77,8 +78,14 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     1000,
     model.contextWindow - model.maxTokens - Math.min(16_384, Math.max(2_048, Math.floor(model.contextWindow * 0.08))),
   );
+  // 已启用 skill 的清单（只放 name+description），模型按需 readSkill 加载全文。
+  // 只保留当前工具表里确实有 readSkill 的场景，避免提示提到不存在的工具。
+  const hasReadSkill = specs.some((s) => s.name === 'readSkill');
+  const skillBlock = hasReadSkill
+    ? formatSkillsForSystemPrompt(getEnabledSkills())
+    : '';
   const system = clipSystemPrompt(
-    buildSystemPrompt(promptHints, input.bypass, input.extraSystem),
+    buildSystemPrompt(promptHints, input.bypass, input.extraSystem) + skillBlock,
     systemCharLimit(inputBudget),
   );
 

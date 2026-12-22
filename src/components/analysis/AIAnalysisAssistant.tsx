@@ -2,9 +2,10 @@
 
 import React, { useMemo, useRef, useEffect, useState, useCallback } from 'react';
 import { Drawer, Input, Button, Space, List, Card, Typography, Tag, Collapse, Alert, Tooltip, Spin } from 'antd';
-import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined } from '@ant-design/icons';
+import { RobotOutlined, SendOutlined, EyeOutlined, EyeInvisibleOutlined, FileExcelOutlined, FilePptOutlined, PlusOutlined, DeleteOutlined, ApiOutlined, ReadOutlined } from '@ant-design/icons';
 import Markdown from '../common/Markdown';
 import AIPluginPanel from './AIPluginPanel';
+import AISkillPanel from './AISkillPanel';
 import { getClientId } from '../../utils/clientId';
 import { useAiContextStore } from '../../stores/aiContextStore';
 import { useRouter } from 'next/navigation';
@@ -285,6 +286,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
   }, [isLoading]);
   const [showTrace, setShowTrace] = useState(false);
   const [pluginPanelOpen, setPluginPanelOpen] = useState(false);
+  const [skillPanelOpen, setSkillPanelOpen] = useState(false);
   /** bypass 模式：跳过写操作确认，权限完全交给 AI（保存在本浏览器） */
   const [bypass, setBypass] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -1283,6 +1285,13 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
                 >
                   插件
                 </Button>
+                <Button
+                  size="small"
+                  icon={<ReadOutlined />}
+                  onClick={() => setSkillPanelOpen(true)}
+                >
+                  技能
+                </Button>
                 <Tooltip
                   title={
                     bypass
@@ -1330,6 +1339,7 @@ const AIAnalysisAssistant: React.FC<AIAnalysisAssistantProps> = ({ pageContext }
       </Drawer>
 
       <AIPluginPanel open={pluginPanelOpen} onClose={() => setPluginPanelOpen(false)} />
+      <AISkillPanel open={skillPanelOpen} onClose={() => setSkillPanelOpen(false)} />
     </>
   );
 };
