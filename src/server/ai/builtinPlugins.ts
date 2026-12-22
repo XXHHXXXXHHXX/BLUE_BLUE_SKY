@@ -32,6 +32,7 @@ import { fsPlugin } from './fsPlugin';
 import { dataPlugin } from './dataPlugin';
 import { analysisTreePlugin } from './analysisTreePlugin';
 import { experimentPlugin } from './experimentPlugin';
+import { subAgentPlugin } from './subAgentPlugin';
 
 /** 报告查询插件 */
 const reportQueryPlugin: AiPlugin = {
@@ -268,4 +269,5 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   dataPlugin,
   analysisTreePlugin,
   experimentPlugin,
+  subAgentPlugin,
 ];
