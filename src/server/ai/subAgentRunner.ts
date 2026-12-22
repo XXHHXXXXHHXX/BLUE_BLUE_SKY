@@ -120,6 +120,18 @@ export async function runSubAgent(opts: {
     }
   });
 
+  // 父运行的中止信号 → 转接给子 Agent；再加一个硬超时兜底，避免子 Agent 卡死长期占用。
+  const parentSignal = opts.parentCtx.getAbortSignal?.();
+  const onParentAbort = () => { try { agent.abort(); } catch { /* 已结束 */ } };
+  if (parentSignal) {
+    if (parentSignal.aborted) onParentAbort();
+    else parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timeoutMs = Number(process.env.SUBAGENT_TIMEOUT_MS || 180_000);
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => { timedOut = true; try { agent.abort(); } catch { /* 已结束 */ } }, timeoutMs);
+  if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+
   try {
     await agent.prompt(task);
     await agent.waitForIdle();
@@ -146,6 +158,7 @@ export async function runSubAgent(opts: {
       artifactPaths: [...artifactPaths].slice(0, 20),
       turns,
       ...(capped ? { error: `子 Agent 达到 ${MAX_SUB_TURNS} 轮上限，结果可能不完整` } : {}),
+      ...(timedOut ? { error: `子 Agent 超过 ${Math.round(timeoutMs / 1000)}s 被中止，结果可能不完整` } : {}),
     };
   } catch (err) {
     return {
@@ -155,9 +168,13 @@ export async function runSubAgent(opts: {
       usedTools: [...usedTools],
       artifactPaths: [...artifactPaths].slice(0, 20),
       turns,
-      error: err instanceof Error ? err.message : '子 Agent 执行失败',
+      error: timedOut
+        ? `子 Agent 超过 ${Math.round(timeoutMs / 1000)}s 被中止`
+        : err instanceof Error ? err.message : '子 Agent 执行失败',
     };
   } finally {
+    clearTimeout(timeoutTimer);
+    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort);
     unsubscribe();
   }
 }
