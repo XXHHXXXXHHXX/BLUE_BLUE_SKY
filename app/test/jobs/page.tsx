@@ -34,12 +34,15 @@ import {
   ArrowLeftOutlined,
   PlayCircleOutlined,
   FileTextOutlined,
+  DownloadOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { useTestJobStore, type Job, type FetchJobsOptions } from '../../../src/stores/testJobStore';
 import { useTestReportStore, type TestReport } from '../../../src/stores/testReportStore';
 import useMaximizableModal from '../../../src/hooks/useMaximizableModal';
 import { collectScoreNames } from '../../../src/utils/scoreParsing';
+import { downloadTextFile } from '../../../src/utils/clipboard';
+import { buildOptimizeExportCsv, buildOptimizeExportFilename } from '../../../src/utils/optimizeExport';
 import dayjs, { type Dayjs } from 'dayjs';
 
 const { Title, Text } = Typography;
@@ -305,6 +308,32 @@ export default function JobListPage() {
   const handleDelete = async (id: string) => {
     await deleteJob(id);
     message.success('已删除任务');
+  };
+
+  /** 导出寻优任务已测参数组合与真实分数（列表为摘要模式，需按需拉取完整结果） */
+  const handleExport = async (job: Job) => {
+    try {
+      const res = await fetch(
+        `/api/test/jobs/${job.id}?includeLogs=false&includeDataPoints=false&includeConfig=true&includeResults=true`,
+      );
+      const data = await res.json();
+      if (!data.success || !data.job) {
+        throw new Error(data.message || '获取任务结果失败');
+      }
+      const fullJob = data.job as Job;
+      const csv = buildOptimizeExportCsv(fullJob);
+      if (!csv) {
+        message.warning('该任务没有可导出的参数定义');
+        return;
+      }
+      if (fullJob.results.filter((r) => r.status === 'success').length === 0) {
+        message.warning('没有已实测的有效结果可导出');
+        return;
+      }
+      downloadTextFile(csv, buildOptimizeExportFilename(fullJob), 'text/csv;charset=utf-8');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导出失败');
+    }
   };
 
   /** 清空选择（含「全选当前范围」标志），切换分类/归档/筛选时调用 */
@@ -650,6 +679,18 @@ export default function JobListPage() {
                 onClick={() => handleSaveReport(record)}
               >
                 保存报告
+              </Button>
+            </Tooltip>
+          )}
+          {(record.status === 'completed' || record.status === 'aborted') &&
+            (record.config.kind === 'optimization' || record.config.kind === 'factor-mining') && (
+            <Tooltip title="导出已测参数值与真实分数（CSV）">
+              <Button
+                size="small"
+                icon={<DownloadOutlined />}
+                onClick={() => handleExport(record)}
+              >
+                导出
               </Button>
             </Tooltip>
           )}

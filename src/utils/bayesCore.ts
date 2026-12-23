@@ -2350,11 +2350,44 @@ export class BayesianOptimizer {
       const acq = this.acquisitionValue(pred.mu, pred.sigma, incumbent);
       if (acq > bestScore) { bestScore = acq; bestVals = vals; }
     };
-    const walk = (d: number) => {
-      if (d === perDimLevels.length) { evaluate(); return; }
-      for (const lv of perDimLevels[d]) { corner[d] = lv; walk(d + 1); }
-    };
-    walk(0);
+    // 角点总数 = ∏每维档位数（连续维每维最多 2）。低维（≤12 维时 ≤4096）直接笛卡尔积精确枚举；
+    // 高维下 2^d 会爆炸（50 维 ≈ 1e15，直接卡死），改为「逐维贪心」：从 u* 量化点出发，
+    // 每维在它的 2 个候选档位里取采集函数最优者，O(档位和) 而非 O(乘积)。
+    const levelCounts = perDimLevels.map((lv) => Math.max(1, lv.length));
+    const totalCorners = levelCounts.reduce((a, b) => a * b, 1);
+    const CORNER_CAP = 4096;
+    if (totalCorners <= CORNER_CAP) {
+      const walk = (d: number) => {
+        if (d === perDimLevels.length) { evaluate(); return; }
+        for (const lv of perDimLevels[d]) { corner[d] = lv; walk(d + 1); }
+      };
+      walk(0);
+    } else {
+      // 逐维贪心：从 u* 量化点（每维第一个候选）出发，每维在自身候选档位里挑采集函数最优者，
+      // 贪心固定下来再进入下一维。每维只做「档位数」次预测，总体 O(档位和)。
+      const scoreOf = (vals: Record<string, number>): number => {
+        const norm = this.toModel(this.params.map((p) => normalize(p, vals[p.key])));
+        const pred = gp.predict(norm);
+        return this.acquisitionValue(pred.mu, pred.sigma, incumbent);
+      };
+      const cur: Record<string, number> = {};
+      this.params.forEach((p, i) => { cur[p.key] = perDimLevels[i][0]; });
+      for (let d = 0; d < this.params.length; d += 1) {
+        const key = this.params[d].key;
+        const saved = cur[key];
+        let bestLv = saved;
+        let bestLvScore = -Infinity;
+        for (const lv of perDimLevels[d]) {
+          cur[key] = lv;
+          const sc = scoreOf(cur);
+          if (sc > bestLvScore) { bestLvScore = sc; bestLv = lv; }
+        }
+        cur[key] = bestLv;
+        if (bestLvScore > bestScore) { bestScore = bestLvScore; bestVals = { ...cur }; }
+      }
+      // 贪心最终组合若已被评估过，返回 null 交给调用方候选集策略继续探索
+      if (bestVals && seen.has(keyOf(bestVals))) bestVals = null;
+    }
 
     // 梯度最优点所在网格单元的所有角点都已测过：说明该离散点已被充分探索，
     // 直接量化 u* 只会重复评估同一个点（每轮评估很贵，纯属浪费）。
