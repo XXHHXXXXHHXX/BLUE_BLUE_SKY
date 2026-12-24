@@ -11,9 +11,19 @@ description: "Kunpeng920(CPU-X) 芯片级缓存一致性缺陷——内核 rq->l
 
 ## 一、先读什么（按需加载）
 
-- 完整分析报告（强烈建议先读）：`readSkill file=references/problem-analysis-report.txt`
-  —— 这是一份 2026-12 的 56 案家族分析，含结论摘要、F1–F5 判据、四类致命形态、S01 个案深剖、
-  24 CPU 锁字表、MCS 链验证法、复现用例集评估、结论与下一步验证动作。**先读它再动手。**
+- 完整分析报告：`readSkill file=references/problem-analysis-report.txt`（**约 878 行/85KB，别一次性全读**，
+  会撑爆上下文）。正确做法：先按下面的章节速览定位，再用 `readFile startLine/endLine` 或 `searchFiles` 只读需要的段落。
+  - 0 结论摘要（1-37 行）：一句话结论 + 分层判定 + 关键数字
+  - §1 家族全景与 F1–F5 判据（38-204）：写语义×粒度矩阵、放大链
+  - §2 四类致命形态 × 双标签（205-280）：39 案分类
+  - §3 两个正交维度、S01 定位（281-349）
+  - §4 hard lockup 六维细分（350-413）
+  - §5 S01 个案深剖（414-540）：**24 CPU 锁字表、MCS 链验证、调用栈**，最关键
+  - §6 定量反证（541-591）：负载/硬件排除
+  - §7 复现用例集评估与差距（592-715）
+  - §8 结论建议与下一步验证动作（716-878）：P0/P1 动作
+  工作目录里通常也有一份 `problem-analysis-report.txt`（同内容），可用 readFile 按行读、searchFiles 搜关键词（如 `xchg_tail`、`3b`、`MCS`、`锁字`）。
+  **先读 §0 + §5 就够动手了；需要细节再按行读其他章节。**
 - SOC 级 perf 事件表（采集指标的中文解释）：
   - `references/ddrc-events.csv`  —— DDRC（内存控制器）PMU 事件 0x00–0xFF
   - `references/l3-events.csv`    —— L3 缓存 CPIPE/SPIPE 事件
