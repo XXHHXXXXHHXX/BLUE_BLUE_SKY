@@ -264,6 +264,12 @@ export interface OptimizationJobConfig {
   /** 评估失败（脚本退出码非 0 或分数 <= 0）时的处理：skip=跳过该点，abort=中止任务 */
   onInvalid?: 'skip' | 'abort';
   /**
+   * 单轮评估超时（分钟）。启用后超时即终止远程评估进程（run.sh/runcpu/...）并按无效点跳过，
+   * 避免病态参数组合（如某些 lsu 寄存器配置令内存密集负载病态变慢）令整条寻优永久挂起。
+   * 0/缺省表示不超时（保持旧行为）。
+   */
+  iterationTimeoutMinutes?: number;
+  /**
    * 优化目标组合：把用例分数与监控均值组合成单一优化目标。
    * - mode='score'（默认）：只用用例包返回的分数
    * - mode='weighted'：各目标项加权求和（监控均值 + 用例分数）

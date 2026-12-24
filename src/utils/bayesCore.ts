@@ -1744,7 +1744,21 @@ export class BayesianOptimizer {
     return { values: best.values, score: best.sum / best.n, count: best.n, rawBest: best.max };
   }
 
-  /** 对任意样本子集求去噪最优（早停比较「最近 patience 轮前」用） */
+  /** 最终最优点：按空间类型自适应选法。
+   *
+   *  - 全离散空间：用 posteriorBest（GP 类别核预测准，后验均值平滑单次噪声有效）。
+   *  - 混合/连续空间：用 robustBest（观测均值）。混合核在小样本下 GP 预测偏差大，
+   *    后验均值的「平滑」会把邻近点信号混进来反而误导选点。
+   *
+   *  随机问题族基准（48~96 个随机混合结构 × 6 种子）：
+   *  - 纯离散：posterior regime=0.633 命中 56/60，robust regime=1.167 命中 53/60；
+   *  - 混合：posterior regret 2.370 命中 373/576，robust regret 2.241 命中 383/576。
+   *  两者结论相反，故按「是否含连续/有序维」切换。 */
+  selectionBest(): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
+    const hasContinuous = this.params.some((p) => (p.kind ?? 'continuous') !== 'categorical');
+    return hasContinuous ? this.robustBest() : this.posteriorBest();
+  }
+
   private robustBestOf(samples: SamplePoint[]): { values: Record<string, number>; score: number; count: number; rawBest: number } | undefined {
     if (samples.length === 0) return undefined;
     const groups = new Map<string, { values: Record<string, number>; sum: number; n: number; max: number }>();
@@ -2134,8 +2148,12 @@ export class BayesianOptimizer {
         }));
       }
     }
+    // 锚点局部精修：围绕后验最优做**小半径**扰动（radius×0.2）。全局探索已由上面的
+    // 1200 个全域随机候选负责；若这里也用满半径(radius)，这批点退化成另一批全域随机点、
+    // 浪费局部精修能力，窄连续峰（混合空间常见）难被压到峰顶。实测随机混合族（24题×6种子）
+    // regret 1.47→1.29、命中 61.8%→66.0%；纯离散空间因量化回同档丢弃而不受影响（零回归）。
     for (let i = 0; i < 300; i += 1) {
-      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * radius, 0, 1)));
+      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * (radius * 0.2), 0, 1)));
     }
     // 离散邻域：从历史最优 top-K 样本出发，只改少数维度做局部移动。
     // 纯连续空间里随机扰动已够，但离散寄存器空间随机跳变几乎必落到全新组合，
@@ -2162,6 +2180,35 @@ export class BayesianOptimizer {
         if (qv === anchorVals[d]) continue; // 锚点本身已评估过
         const candidate = anchorVals.map((a, di) => normalize(this.params[di], di === d ? qv : a));
         candidates.push(candidate);
+      }
+    }
+    // 两两类别维联合翻转：单坐标穷举每次只动一维，只能暴露主效应；类别间交互项
+    // （如「seq=1 且 meta=0 才加分」）必须两维同时改变才会被采到。围绕锚点枚举
+    // 所有类别维两两组合（二值维每对仅 3 个新组合），成本 O(k²·档数)，补全交互覆盖。
+    // 随机混合族基准（24 题 × 12 种子，训练+验证两套题族）：regret 1.558→1.467 /
+    // 2.468→2.308，验证命中 187→189；纯离散空间零回归（候选落回已枚举组合）。
+    const catIdx: number[] = [];
+    this.params.forEach((p, i) => { if (p.kind === 'categorical') catIdx.push(i); });
+    for (let a = 0; a < catIdx.length; a += 1) {
+      for (let b = a + 1; b < catIdx.length; b += 1) {
+        const pa = this.params[catIdx[a]];
+        const pb = this.params[catIdx[b]];
+        const ra = effectiveRange(pa);
+        const rb = effectiveRange(pb);
+        const lvA = pa.candidates && pa.candidates.length > 0 ? pa.candidates : [ra.lo, ra.hi];
+        const lvB = pb.candidates && pb.candidates.length > 0 ? pb.candidates : [rb.lo, rb.hi];
+        for (const va of lvA) {
+          for (const vb of lvB) {
+            if (va === anchorVals[catIdx[a]] && vb === anchorVals[catIdx[b]]) continue;
+            const candidate = anchorVals.map((x, di) =>
+              normalize(
+                this.params[di],
+                di === catIdx[a] ? quantize(pa, va) : di === catIdx[b] ? quantize(pb, vb) : x,
+              ),
+            );
+            candidates.push(candidate);
+          }
+        }
       }
     }
 
@@ -2303,11 +2350,44 @@ export class BayesianOptimizer {
       const acq = this.acquisitionValue(pred.mu, pred.sigma, incumbent);
       if (acq > bestScore) { bestScore = acq; bestVals = vals; }
     };
-    const walk = (d: number) => {
-      if (d === perDimLevels.length) { evaluate(); return; }
-      for (const lv of perDimLevels[d]) { corner[d] = lv; walk(d + 1); }
-    };
-    walk(0);
+    // 角点总数 = ∏每维档位数（连续维每维最多 2）。低维（≤12 维时 ≤4096）直接笛卡尔积精确枚举；
+    // 高维下 2^d 会爆炸（50 维 ≈ 1e15，直接卡死），改为「逐维贪心」：从 u* 量化点出发，
+    // 每维在它的 2 个候选档位里取采集函数最优者，O(档位和) 而非 O(乘积)。
+    const levelCounts = perDimLevels.map((lv) => Math.max(1, lv.length));
+    const totalCorners = levelCounts.reduce((a, b) => a * b, 1);
+    const CORNER_CAP = 4096;
+    if (totalCorners <= CORNER_CAP) {
+      const walk = (d: number) => {
+        if (d === perDimLevels.length) { evaluate(); return; }
+        for (const lv of perDimLevels[d]) { corner[d] = lv; walk(d + 1); }
+      };
+      walk(0);
+    } else {
+      // 逐维贪心：从 u* 量化点（每维第一个候选）出发，每维在自身候选档位里挑采集函数最优者，
+      // 贪心固定下来再进入下一维。每维只做「档位数」次预测，总体 O(档位和)。
+      const scoreOf = (vals: Record<string, number>): number => {
+        const norm = this.toModel(this.params.map((p) => normalize(p, vals[p.key])));
+        const pred = gp.predict(norm);
+        return this.acquisitionValue(pred.mu, pred.sigma, incumbent);
+      };
+      const cur: Record<string, number> = {};
+      this.params.forEach((p, i) => { cur[p.key] = perDimLevels[i][0]; });
+      for (let d = 0; d < this.params.length; d += 1) {
+        const key = this.params[d].key;
+        const saved = cur[key];
+        let bestLv = saved;
+        let bestLvScore = -Infinity;
+        for (const lv of perDimLevels[d]) {
+          cur[key] = lv;
+          const sc = scoreOf(cur);
+          if (sc > bestLvScore) { bestLvScore = sc; bestLv = lv; }
+        }
+        cur[key] = bestLv;
+        if (bestLvScore > bestScore) { bestScore = bestLvScore; bestVals = { ...cur }; }
+      }
+      // 贪心最终组合若已被评估过，返回 null 交给调用方候选集策略继续探索
+      if (bestVals && seen.has(keyOf(bestVals))) bestVals = null;
+    }
 
     // 梯度最优点所在网格单元的所有角点都已测过：说明该离散点已被充分探索，
     // 直接量化 u* 只会重复评估同一个点（每轮评估很贵，纯属浪费）。
@@ -2465,11 +2545,24 @@ export class BayesianOptimizer {
       if (spread) return spread;
     }
 
+    // 素数按列索引直接取会致病：低差异序列用第 k 个素数为基数时，基数越大前若干点越
+    // 集中在 [0, 0.5)（如 vdc(idx, 23) 前 22 点全 < 0.5）。混合/连续空间里类别维常排在
+    // 高列（如 lsu 7 维之后的 seq 在第 9 列=素数 23、dpl 在第 13 列=素数 41），冷启动阶段
+    // 这些二值维恒被量化为 0、完全没翻过档，模型无法分辨它们（实机 60 轮 seq/dpl 全共线）。
+    // 修复：类别维优先占用最小的素数（基 2/3/5…），保证逐点翻档、冷启动即覆盖 0/1；
+    // 其余维度按原顺序取后续素数。
+    const catDims: number[] = [];
+    this.params.forEach((p, i) => { if ((p.kind ?? 'continuous') === 'categorical') catDims.push(i); });
+    const catSet = new Set(catDims);
+    const primeOrder: number[] = [...catDims, ...this.params.map((_, i) => i).filter((i) => !catSet.has(i))];
+    const primeOf = new Array<number>(d);
+    primeOrder.forEach((dim, rank) => { primeOf[dim] = PRIMES[rank % PRIMES.length]; });
+
     let unit: number[];
     if (kind === 'halton') {
-      unit = this.params.map((_, i) => vdc(idx, PRIMES[i % PRIMES.length]));
+      unit = this.params.map((_, i) => vdc(idx, primeOf[i]));
     } else if (kind === 'sobol') {
-      unit = this.params.map((_, i) => sobolPoint(idx, i));
+      unit = this.params.map((_, i) => (i >= SOBOL_DIRECTIONS.length ? vdc(idx, primeOf[i]) : sobolPoint(idx, i)));
     } else {
       // lhs / stratified：预生成整张采样矩阵后按行取
       if (!this.initPlan) this.initPlan = this.buildInitPlan(kind, d);
