@@ -13,11 +13,11 @@ import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
 import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
 import { ensureSamplesFiles } from '@/src/server/ai/reportToCsv';
 import { getReportById } from '@/src/server/storage/reportStore';
-import type { AnalysisTree } from '@/src/types/analysisTree';
+import type { AnalysisTree, AnalysisCanvasBlock, AnalysisStep } from '@/src/types/analysisTree';
 
 export async function POST(request: NextRequest) {
   try {
-    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext } =
+    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext, priorCanvas, priorAssistantText, priorSteps } =
       (await request.json()) as {
         messages: Array<{ role: string; content: unknown }>;
         clientId?: string;
@@ -29,6 +29,11 @@ export async function POST(request: NextRequest) {
         tree?: AnalysisTree;
         /** 客户端直接给祖先脉络文本（优先于 tree 计算） */
         ancestorContext?: string;
+        /** 续跑时前端带回的本轮已画好的画布块（保证服务端落库画布完整） */
+        priorCanvas?: AnalysisCanvasBlock[];
+        /** 续跑时前端带回的本轮已累积助手正文与步骤（保证落库完整） */
+        priorAssistantText?: string;
+        priorSteps?: AnalysisStep[];
       };
     const modelName = process.env.AI_MODEL_NAME || 'gpt-4o-mini';
 
@@ -134,6 +139,9 @@ export async function POST(request: NextRequest) {
       treeId,
       nodeId,
       baseUrl,
+      priorCanvas,
+      priorAssistantText,
+      priorSteps,
     });
 
     return new Response(stream, { headers: SSE_HEADERS });

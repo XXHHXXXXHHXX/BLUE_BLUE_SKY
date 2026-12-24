@@ -53,7 +53,7 @@ import { copyText } from '../../src/utils/clipboard';
 import TreeGraph from '../../src/components/analysis/TreeGraph';
 import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
-import { applyCanvasTool, mergeBlock } from '../../src/components/analysis/analysisCanvas';
+import { mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
 import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudget';
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
@@ -88,11 +88,13 @@ interface StreamEvent {
   };
   finishReason?: string;
   error?: string;
+  /** 服务端生成的画布块（生成式 UI：前端只展示，不再自己生成） */
+  block?: AnalysisCanvasBlock;
+  toolName?: string;
+  /** 服务端已把本轮落库到节点：前端据此刷新树并定位，不再自己落库 */
+  nodeId?: string;
+  created?: boolean;
 }
-
-const CANVAS_TOOLS = new Set([
-  'renderChart', 'renderMetrics', 'renderTable', 'renderFormula', 'renderTimeline', 'renderMarkdown',
-]);
 
 /** 会改变分析树结构的工具：执行后需要刷新本地树快照 */
 const TREE_MUTATION_TOOLS = new Set([
@@ -171,6 +173,10 @@ interface ResumeCtx {
   treeChanged?: boolean;
   /** 删掉的节点 id（跨轮累积），收尾时用于把视图落回幸存节点 */
   removedNodeIds?: string[];
+  /** 服务端已把本轮落库到该节点（生成式 UI）：收尾时只刷新树，前端不再重复落库 */
+  persistedNodeId?: string;
+  /** 服务端落库时是否新建了节点 */
+  persistedCreated?: boolean;
 }
 
 export default function AnalysisPage() {
@@ -596,6 +602,10 @@ export default function AnalysisPage() {
           nodeId: ctx.currentNodeId || ctx.tipId,
           ancestorContext: ctx.ancestorContext,
           bypass,
+          // 续跑时把本轮已收到的服务端画布块/正文/步骤带回：服务端据此保持完整，落库不丢内容
+          priorCanvas: ctx.accCanvas.length ? ctx.accCanvas : undefined,
+          priorAssistantText: ctx.text || undefined,
+          priorSteps: ctx.steps.length ? ctx.steps : undefined,
         }),
         signal: controller.signal,
       });
@@ -650,14 +660,10 @@ export default function AnalysisPage() {
             };
             ctx.steps.push(toolStep);
             setLiveSteps(key, [...ctx.steps]);
-            if (CANVAS_TOOLS.has(ev.toolCall.toolName) && !ctx.results.has(id)) {
-              const r = applyCanvasTool(ev.toolCall.toolName, (ev.toolCall.input as Record<string, unknown>) || {});
-              ctx.results.set(id, { toolName: ev.toolCall.toolName, output: r.ok ? { ok: true } : { ok: false, message: r.message } });
-              if (r.blocks?.length) {
-                for (const b of r.blocks) ctx.accCanvas = mergeBlock(ctx.accCanvas, b);
-                setLiveCanvas(key, ctx.accCanvas);
-              }
-            }
+          } else if (ev.type === 'canvas-block' && ev.block) {
+            // 生成式 UI：画布块由服务端生成并推来，前端只做展示（同一 id 覆盖）
+            ctx.accCanvas = mergeBlock(ctx.accCanvas, ev.block);
+            setLiveCanvas(key, ctx.accCanvas);
           } else if (ev.type === 'tool-result' && ev.toolResult) {
             if (ev.toolResult.toolCallId) {
               ctx.results.set(ev.toolResult.toolCallId, { toolName: ev.toolResult.toolName, output: ev.toolResult.output });
@@ -722,6 +728,10 @@ export default function AnalysisPage() {
               setLiveSteps(key, [...ctx.steps]);
               ctx.reasoning = '';
             }
+          } else if (ev.type === 'round-persisted' && ev.nodeId) {
+            // 服务端已把本轮正文/画布/步骤落库：记录节点，收尾时只刷新树、不再重复落库
+            ctx.persistedNodeId = ev.nodeId;
+            ctx.persistedCreated = ev.created;
           } else if (ev.type === 'done') {
             done = true;
           } else if (ev.type === 'error' && ev.error) {
@@ -780,31 +790,41 @@ export default function AnalysisPage() {
         return;
       }
 
-      // AI 改过树：先刷新快照，再落节点（否则 commitTurn 看不到新分支）。
-      // 用 ctx 上跨轮累积的状态，避免「分叉在中间轮、最后一轮只渲染」时漏刷新。
       const aiChangedTree = treeChangedInRound || ctx.treeChanged;
       const aiNewNode = roundNewNodeId || (ctx.currentNodeId !== ctx.tipId ? ctx.currentNodeId : undefined);
-      if (aiChangedTree) {
+
+      if (ctx.persistedNodeId) {
+        // 生成式 UI：服务端已把正文/画布/步骤落库。前端只刷新树快照并接到该节点，
+        // 不再自己 appendTurnsToNode / appendNode（否则同一轮会被写两遍）。
         const latest = await refreshTreeAfterAiOp(ctx.treeId);
-        if (latest) {
-          // 分支末端被删除/替换时，把视图落到仍然存在的节点上，避免停在已删节点
-          const removed = new Set([...roundRemovedNodeIds, ...(ctx.removedNodeIds || [])]);
-          const active = useAnalysisTreeStore.getState().activeNodeId;
-          if (active && (removed.has(active) || !latest.nodes.some((n) => n.id === active))) {
-            useAnalysisTreeStore.getState().setActiveNode(
-              aiNewNode || latest.nodes[latest.nodes.length - 1]?.id || null,
-            );
+        const target = latest?.nodes.some((n) => n.id === ctx.persistedNodeId)
+          ? ctx.persistedNodeId
+          : latest?.nodes[latest.nodes.length - 1]?.id;
+        if (target) useAnalysisTreeStore.getState().setActiveNode(target);
+        setRefreshKey((k) => k + 1);
+      } else {
+        // 兜底：用户中途停止 / 断流时服务端可能没走到落库，前端沿用旧逻辑落节点，
+        // 避免「已生成的部分结果」丢失（服务端正常完成时不会进入这里）。
+        if (aiChangedTree) {
+          const latest = await refreshTreeAfterAiOp(ctx.treeId);
+          if (latest) {
+            // 分支末端被删除/替换时，把视图落到仍然存在的节点上，避免停在已删节点
+            const removed = new Set([...roundRemovedNodeIds, ...(ctx.removedNodeIds || [])]);
+            const active = useAnalysisTreeStore.getState().activeNodeId;
+            if (active && (removed.has(active) || !latest.nodes.some((n) => n.id === active))) {
+              useAnalysisTreeStore.getState().setActiveNode(
+                aiNewNode || latest.nodes[latest.nodes.length - 1]?.id || null,
+              );
+            }
           }
         }
-      }
-
-      // 本轮完成
-      commitTurn(ctx);
-      // AI 新开的分支：把用户接到新分支上（与手动 fork 的行为一致）
-      if (aiChangedTree && aiNewNode) {
-        const exists = useAnalysisTreeStore.getState().trees
-          .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === aiNewNode);
-        if (exists) useAnalysisTreeStore.getState().setActiveNode(aiNewNode);
+        commitTurn(ctx);
+        // AI 新开的分支：把用户接到新分支上（与手动 fork 的行为一致）
+        if (aiChangedTree && aiNewNode) {
+          const exists = useAnalysisTreeStore.getState().trees
+            .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === aiNewNode);
+          if (exists) useAnalysisTreeStore.getState().setActiveNode(aiNewNode);
+        }
       }
       finishLive(key);
       analysisRuntime.abort.delete(key);

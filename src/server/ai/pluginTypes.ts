@@ -5,6 +5,7 @@
  * - declarative：`.data/ai-plugins/*.json` 声明式 HTTP 工具，无需改代码即可扩展
  */
 import type { z } from 'zod';
+import type { AnalysisCanvasBlock, AnalysisStep } from '../../types/analysisTree';
 
 export type PluginSource = 'builtin' | 'declarative';
 
@@ -25,6 +26,21 @@ export interface AiToolContext {
   nodeId?: string;
   /** 蓝天系统自身的 base url（从进入的请求推导），供 AI 通过 OpenAPI 调自身后端时拼请求 */
   baseUrl?: string;
+  /** 请求开始时选中的节点（AI 分叉/合并会改 nodeId，落库需要知道「这一轮从哪来」） */
+  initialNodeId?: string;
+  /** 本轮累计的画布块：画布工具在服务端生成并落在这里，流结束时统一落库/写工作目录 */
+  canvas?: AnalysisCanvasBlock[];
+  /** 画布标题（AI 可设置） */
+  canvasTitle?: string;
+  /** 画布工具在服务端产出新块时的回调（stream 用它实时推给前端做纯展示） */
+  onCanvasBlock?: (block: AnalysisCanvasBlock, toolName: string) => void;
+  /** 本轮累积的对话与步骤，流结束时整体落库到节点 */
+  round?: {
+    userText: string;
+    assistantText: string;
+    steps: AnalysisStep[];
+    executedTools: string[];
+  };
 }
 
 /** 构造工具上下文：审批续跑的历史转换与 pi 工具循环共用同一份取值 */

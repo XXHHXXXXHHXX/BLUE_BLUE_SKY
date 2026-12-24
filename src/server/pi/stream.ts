@@ -16,7 +16,9 @@ import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
 import { getEnabledSkills, formatSkillsForSystemPrompt } from '../ai/skillRegistry';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
-import { createToolContext, type AiToolSpec, type ToolCapability } from '../ai/pluginTypes';
+import { createToolContext, type AiToolSpec, type AiToolContext, type ToolCapability } from '../ai/pluginTypes';
+import type { AnalysisStep, AnalysisCanvasBlock } from '../../types/analysisTree';
+import { persistRoundToNode } from '../ai/persistRound';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
@@ -41,6 +43,14 @@ export interface PiRunInput {
   nodeId?: string;
   /** 蓝天系统自身 base url，供 AI 通过 OpenAPI 调自身后端 */
   baseUrl?: string;
+  /**
+   * 续跑（审批/客户端工具暂停后再请求）时，前端把本轮已收到的服务端画布块原样带回，
+   * 让服务端本轮画布累积保持完整——否则续跑段只会把「暂停后新画的块」落库，前面的图丢失。
+   */
+  priorCanvas?: AnalysisCanvasBlock[];
+  /** 续跑时带回本轮已累积的助手正文与步骤（与 priorCanvas 同理，保证落库的是完整一轮） */
+  priorAssistantText?: string;
+  priorSteps?: AnalysisStep[];
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };
@@ -63,6 +73,8 @@ export interface PreparedPiRun {
   streamFn: StreamFn;
   /** 本轮是否因触顶轮数而被强制结束（运行时据此给用户一条说明） */
   hitTurnLimit: () => boolean;
+  /** 运行级工具上下文（画布累积、节点归属都挂在它上面） */
+  toolCtx: AiToolContext;
 }
 
 /** 组装一次 pi 运行（不触发模型，便于测试与日志） */
@@ -73,6 +85,16 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
   const { model, streamFn } = await getPiRuntime();
   // 运行级工具上下文：所有工具共享同一实例，AI 分叉后改 nodeId 即可让后续工具跟上
   const toolCtx = createToolContext(input);
+  // 记录请求起点节点：AI 分叉/合并会就地改 toolCtx.nodeId，收尾落库要区分「从哪来」
+  toolCtx.initialNodeId = input.nodeId;
+  // 续跑请求带回本轮已画好的块，保证落库的是完整画布（暂停前生成的不丢）
+  toolCtx.canvas = Array.isArray(input.priorCanvas) ? [...input.priorCanvas] : [];
+  toolCtx.round = {
+    userText: '',
+    assistantText: typeof input.priorAssistantText === 'string' ? input.priorAssistantText : '',
+    steps: Array.isArray(input.priorSteps) ? [...input.priorSteps] : [],
+    executedTools: [],
+  };
   const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, toolCtx);
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
@@ -159,6 +181,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     tokensBefore: compact.tokensBefore,
     model,
     streamFn,
+    toolCtx,
   };
 }
 
@@ -279,6 +302,65 @@ function createMapper(state: {
   };
 }
 
+/** 从 pi 消息里取出纯文本（user 消息 content 可能是字符串或内容块数组） */
+function messageText(msg: AgentMessage): string {
+  const content = (msg as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((c) => (c && typeof c === 'object' && 'text' in (c as object) ? String((c as { text?: unknown }).text ?? '') : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+/** 步骤摘要：字符串化并限长，避免把整张表写进节点轨迹 */
+function clipJson(value: unknown, max = 400): string {
+  try {
+    const s = typeof value === 'string' ? value : JSON.stringify(value);
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  } catch {
+    return '';
+  }
+}
+
+/** 落本轮结果到分析节点（含工作目录证据）；非分析场景或失败时静默跳过 */
+function persistCurrentRound(
+  ctx: AiToolContext,
+  executedTools: string[],
+): { nodeId: string; created: boolean } | null {
+  const treeId = ctx.treeId;
+  const initialNodeId = ctx.initialNodeId;
+  const finalNodeId = ctx.nodeId;
+  if (!treeId || !initialNodeId || !finalNodeId) return null;
+  const round = ctx.round;
+  if (!round) return null;
+  // 本轮调用过的工具：跨续跑段累积（priorSteps 里也含 tool 步骤），
+  // 否则审批续跑那一小段若没再调工具，会被误判为「纯问答」而不新建节点。
+  const stepTools = round.steps.filter((s) => s.type === 'tool' && s.toolName).map((s) => s.toolName as string);
+  const allTools = [...new Set([...round.executedTools, ...executedTools, ...stepTools])];
+  const hasContent = round.assistantText.trim() || (ctx.canvas || []).length > 0 || allTools.length > 0;
+  if (!hasContent) return null;
+  try {
+    const result = persistRoundToNode({
+      treeId,
+      initialNodeId,
+      finalNodeId,
+      userText: round.userText,
+      assistantText: round.assistantText.trim(),
+      steps: round.steps,
+      canvas: ctx.canvas,
+      executedTools: allTools,
+      canvasTitle: ctx.canvasTitle,
+    });
+    return result;
+  } catch (err) {
+    console.error('[AI Agent] 落库本轮分析失败:', err);
+    return null;
+  }
+}
+
 /** 工具输出在 pi 里是文本；能解析成 JSON 就还原成结构，前端展示更友好 */
 function parseToolText(text: string): unknown {
   if (!text) return text;
@@ -329,6 +411,38 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
         const blocked = new Set<string>();
         const executedTools: string[] = [];
         let emittedText = false;
+        /** 待落步的推理文本（step-finish 时并入 steps，供历史回放） */
+        let reasoningBuf = '';
+
+        // 本轮累积：助手正文、步骤、画布。流结束时整体落库到节点并写工作目录。
+        const round = prepared.toolCtx.round!;
+        {
+          const msgs = prepared.agent.state.messages;
+          // 起点用户文本：用于落库的 user turn（历史里最后一条用户消息）
+          for (let i = msgs.length - 1; i >= 0; i--) {
+            if (msgs[i].role === 'user') {
+              round.userText = messageText(msgs[i]);
+              break;
+            }
+          }
+          // 续跑（审批通过 / 客户端工具回传）时，断点前的助手正文已在历史里；
+          // 先垫进本轮累积，最终落库的 turn 才是「一整轮」而不是只剩续跑那一小段。
+          // 前端已用 priorAssistantText 带回累积正文时不再从历史补（否则会重复）。
+          if (prepared.continuation && !input.priorAssistantText) {
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (msgs[i].role === 'assistant') {
+                const pre = messageText(msgs[i]);
+                if (pre) round.assistantText += pre;
+                break;
+              }
+            }
+          }
+        }
+        // 画布工具在服务端生成块后，把块实时推给前端做纯展示（同一 id 覆盖）
+        prepared.toolCtx.onCanvasBlock = (block, toolName) => {
+          send({ type: 'canvas-block', toolName, block });
+        };
+
         const map = createMapper({
           registeredNames: prepared.registeredNames,
           clientSideToolNames: prepared.clientSideToolNames,
@@ -338,6 +452,48 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           executedTools,
           send: (event: AgentSseEvent) => {
             if (event.type === 'text-delta' && typeof event.text === 'string' && event.text.trim()) emittedText = true;
+            if (event.type === 'text-delta' && typeof event.text === 'string') round.assistantText += event.text;
+            if (event.type === 'reasoning-delta' && typeof event.text === 'string') reasoningBuf += event.text;
+            if (event.type === 'step-finish') {
+              // 推理文本落成一条 step（与前端历史回放口径一致）
+              if (reasoningBuf.trim()) {
+                round.steps.push({ type: 'step', detail: reasoningBuf.trim().slice(0, 1200), createdAt: Date.now() });
+                reasoningBuf = '';
+              }
+            }
+            // 步骤轨迹：工具调用与结果各记一条（供历史回放与工作目录证据）
+            const tc = event.toolCall as { toolName?: string; input?: unknown; toolCallId?: string } | undefined;
+            if (event.type === 'tool-call' && tc) {
+              round.steps.push({
+                type: 'tool',
+                toolName: tc.toolName,
+                toolCallId: tc.toolCallId,
+                detail: clipJson(tc.input),
+                createdAt: Date.now(),
+              });
+            }
+            const tr = event.toolResult as { toolName?: string; output?: unknown; toolCallId?: string } | undefined;
+            if (event.type === 'tool-result' && tr) {
+              round.steps.push({
+                type: 'result',
+                toolName: tr.toolName,
+                toolCallId: tr.toolCallId,
+                detail: clipJson(tr.output),
+                ok: !(tr.output as { error?: unknown } | null)?.error,
+                createdAt: Date.now(),
+              });
+            }
+            const te = event.toolError as { toolName?: string; error?: string; toolCallId?: string } | undefined;
+            if (event.type === 'tool-error' && te) {
+              round.steps.push({
+                type: 'result',
+                toolName: te.toolName,
+                toolCallId: te.toolCallId,
+                detail: te.error,
+                ok: false,
+                createdAt: Date.now(),
+              });
+            }
             send(event);
           },
         });
@@ -401,6 +557,19 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
               type: 'text-delta',
               text: '\n\n（本轮操作已达到单次上限，先停在这里。可以回复「继续」让我接着做，或把任务拆小一些。）',
             });
+          }
+          // 生成式 UI：服务端把本轮正文/步骤/画布落库到节点，并把证据写进工作目录。
+          // 有 treeId/nodeId 才是数据分析场景；全局助手没有树，跳过。
+          if (blocked.size > 0) {
+            // 本轮因客户端工具/审批被拦下而暂停：还没结束，续跑段会统一落库。
+            // 前端会把本轮已收到的画布块/正文/步骤（priorCanvas/priorAssistantText/priorSteps）
+            // 带进续跑请求，服务端累积因此完整，暂停前产出不会丢。这里不落半成品轮次。
+          } else {
+            const persisted = persistCurrentRound(prepared.toolCtx, executedTools);
+            if (persisted) {
+              // 告诉前端本轮落到了哪个节点（前端据此刷新树并切到该节点，不再自己落库）
+              send({ type: 'round-persisted', nodeId: persisted.nodeId, created: persisted.created });
+            }
           }
           send({ type: 'done' });
         } catch (err) {
