@@ -103,7 +103,13 @@ export async function POST(request: NextRequest) {
         '⑥ 多条分支都有可比较结论时，用 mergeBranches 合并继续研究，并在合并节点里说明各自结论。' +
         '派实验前必须用一句话说明「要验证的假设、为什么现有数据不够」；一次只派必要实验；' +
         '用户没有明确要求跑机器、只问现象/解释时，不要擅自派任务，先给分析结论。' +
-        '树与实验都是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。'
+        '树与实验都是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。' +
+        '【远程主机】分析真实机器/内核/芯片类问题时，先用 remoteListHosts 看已注册的远程分析主机：' +
+        '可写主机（如 analysis-252，Kunpeng920）用 remotePut 上传复现代码、remoteExec 编译运行与采集 perf；' +
+        '只读主机（如 vmcore-195）用 remoteExec 跑白名单读命令、remoteGet 读文件（vmcore/dmesg/vmlinux）。' +
+        '任务涉及内核崩溃、vmcore、rq->lock/qspinlock、hard LOCKUP、芯片一致性、store 丢失、perf DDRC/HHA/L3 时，' +
+        '必须先 readSkill name=chip-coherence 读分析报告与判据，再动手；不要用本地 runShell 去分析这些远程数据。' +
+        '长任务（编译、perf 采集、crash 加载大 vmcore）用后台方式（nohup … &）再轮询，避免阻塞。'
       : undefined;
     const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
