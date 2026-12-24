@@ -112,11 +112,11 @@ export async function POST(request: NextRequest) {
     // 每条证据落到当前节点工作目录，再沿分支推进。避免模型只给建议、或把结论写在对话里不落盘。
     const researchHint = treeId && nodeId
       ? '【研究方法·证据驱动】你的任务是把问题**真正研究到底**并留下可复查的证据，而不是给泛泛建议：' +
-        '① 先摸清现有原始证据（分析机/存档机上有什么、当前节点工作目录里有什么），再形成假设；' +
+        '① 每轮先看当前节点工作目录的 evidence/INDEX.md 和上一轮结论，**在已有基础上往前走一步**，不要重复读同一批证据、不要反复列目录；' +
         '② 每一条结论都必须有证据文件支撑：远程命令/文件读取会自动归档进 evidence/，你自己推导的解读用 saveEvidence 显式写入；' +
-        '③ 有多个待验证假设时，用 forkBranch 从当前节点开分支，把「要验证什么、预期看什么」写进 note，各分支分别取证；' +
-        '④ 一个方向的证据够了就用 mergeBranches 合并，在合并节点里对照各分支结论，指出一致/矛盾的证据；' +
-        '⑤ 每轮结束都要把「已确认的事实 / 待验证的假设 / 下一步取什么证」讲清楚，让研究沿节点往前推进，不要原地打转。' +
+        '③ 复现类任务要**自己动手**：在可写分析机上用 remotePut 写/改复现代码，remoteExec 编译并**实际运行**（后台 nohup 再轮询取输出），把运行结果作为证据——不能只读前人留下的代码就当复现；' +
+        '④ 有多个待验证假设时用 forkBranch 开分支（note 写清要验证什么、预期看什么），各分支分别取证；证据够了用 mergeBranches 合并对照，指出一致/矛盾的证据；' +
+        '⑤ 每轮必须给出**本轮结论**（已确认的事实 + 证据文件名 + 待验证假设 + 下一步取什么证），并据此决定是否 fork/merge；不要只列「我读了哪些文件」就结束。' +
         '需要补充真实数据（实验/机器）时：listExperimentPresets 看可复用环境（reachable 选在线主机），runExperiment 派实验' +
         '（优先复用 sourceJobId，不要编造目标机或密码），waitForJob 等结果，saveJobResultToBranch 回灌分支。' +
         '派实验/跑机器前用一句话说明「要验证的假设、为什么现有证据不够」；一次只派必要实验。' +
@@ -125,7 +125,8 @@ export async function POST(request: NextRequest) {
         '可写主机（analysis-252，Kunpeng920 128核）用 remotePut 上传复现代码、remoteExec 编译运行与采 perf；' +
         '只读主机（vmcore-195）用 remoteExec 跑白名单读命令、remoteGet 读 vmcore/dmesg/vmlinux。' +
         '**不要用本地 runShell 去分析这些远程数据**；远程输出会自动进 evidence/。' +
-        '长任务（编译、perf 采集、crash 加载大 vmcore）用后台方式（nohup … &）再轮询，避免阻塞。'
+        '长任务（编译、perf 采集、crash 加载大 vmcore）用后台方式（nohup … &）再轮询，避免阻塞；' +
+        '对 500M+ vmcore 的 crash 加载很慢（4~5 分钟），别在单次调用里反复加载，一次加载内连跑多条命令。'
       : undefined;
     const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
