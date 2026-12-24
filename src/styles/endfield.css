@@ -2420,6 +2420,24 @@ body.ef-skin .ef-live-step-detail {
   color: var(--ef-ink-3);
   font-family: var(--ef-font-mono);
 }
+/* 历史节点里的「运行过程」折叠区 */
+body.ef-skin .ef-history-steps { margin: 4px 0 8px; }
+body.ef-skin .ef-history-steps-toggle {
+  font-size: 11px;
+  color: var(--ef-ink-3);
+  padding: 0 4px;
+  height: auto;
+}
+body.ef-skin .ef-history-steps .ef-live-steps { margin-bottom: 0; }
+body.ef-skin .ef-live-step-reasoning {
+  flex: 1;
+  min-width: 0;
+  color: var(--ef-ink-2);
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+  font-size: 11px;
+}
 body.ef-skin .ef-live-reasoning {
   margin-bottom: 8px;
   border-left: 2px dashed var(--ef-rule);

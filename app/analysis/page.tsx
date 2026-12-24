@@ -111,6 +111,12 @@ function summarizeInput(input: unknown): string {
   }
 }
 
+/** 推理文本落步摘要（限长，避免把整段思维链写进节点） */
+function clipStepDetail(text: string): string {
+  const s = String(text || '').trim();
+  return s.length > 1200 ? `${s.slice(0, 1200)}…` : s;
+}
+
 /** 工具结果摘要（只取关键字段，避免把整张表写进步骤轨迹） */
 function summarizeOutput(output: unknown): string {
   if (output === null || output === undefined) return '';
@@ -153,6 +159,8 @@ interface ResumeCtx {
   accCanvas: AnalysisCanvasBlock[];
   /** 累计的 Agent 过程轨迹（思考 / 工具 / 结果 / 审批） */
   steps: AnalysisStep[];
+  /** 本轮自上次「思考落步」以来累积的推理文本（step-finish 时并入 steps，便于历史回放） */
+  reasoning?: string;
   /** 本轮所有客户端工具调用（含已执行） */
   calls: ToolCallLite[];
   /** toolCallId → 执行结果与工具名 */
@@ -344,6 +352,8 @@ export default function AnalysisPage() {
 
   /** 默认只展开最近几步，超长分支可手动展开全部，避免一屏几千行 */
   const [showFullHistory, setShowFullHistory] = useState(false);
+  /** 历史节点里「运行过程」展开状态（按节点 id） */
+  const [openSteps, setOpenSteps] = useState<Set<string>>(() => new Set());
   const visibleChain = useMemo(() => {
     if (showFullHistory || nodeChain.length <= 4) return nodeChain;
     return nodeChain.slice(-4);
@@ -620,6 +630,8 @@ export default function AnalysisPage() {
           touchLive(key);
           if (ev.type === 'reasoning-delta' && ev.text) {
             appendLiveReasoning(key, ev.text);
+            // 累积推理，等本轮结束（step-finish/done）落成一条 step，供历史回放展示
+            ctx.reasoning = (ctx.reasoning || '') + ev.text;
           } else if (ev.type === 'text-delta' && ev.text) {
             roundText += ev.text;
             ctx.text += ev.text;
@@ -704,12 +716,24 @@ export default function AnalysisPage() {
             setLiveSteps(key, [...ctx.steps]);
           } else if (ev.type === 'step-finish') {
             finishReason = ev.finishReason || '';
+            // 本轮结束：把累积的推理文本落成一条 step，历史回放才能看到 AI 的想法
+            if (ctx.reasoning && ctx.reasoning.trim()) {
+              ctx.steps.push({ type: 'step', detail: clipStepDetail(ctx.reasoning), createdAt: Date.now() });
+              setLiveSteps(key, [...ctx.steps]);
+              ctx.reasoning = '';
+            }
           } else if (ev.type === 'done') {
             done = true;
           } else if (ev.type === 'error' && ev.error) {
             throw new Error(ev.error);
           }
         }
+      }
+      // 兜底：没有 step-finish 却已有推理（如流被截断），也落成一条 step
+      if (ctx.reasoning && ctx.reasoning.trim()) {
+        ctx.steps.push({ type: 'step', detail: clipStepDetail(ctx.reasoning), createdAt: Date.now() });
+        setLiveSteps(key, [...ctx.steps]);
+        ctx.reasoning = '';
       }
 
       // 需要用户确认：暂停，把续跑上下文留存到模块级运行对象（切页面也不丢）
@@ -1494,6 +1518,48 @@ export default function AnalysisPage() {
                         </div>
                       </div>
                     ))}
+                    {node.steps && node.steps.length > 0 && (
+                      <div className="ef-history-steps">
+                        <Button
+                          size="small"
+                          type="text"
+                          className="ef-history-steps-toggle"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenSteps((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(node.id)) next.delete(node.id);
+                              else next.add(node.id);
+                              return next;
+                            });
+                          }}
+                        >
+                          {openSteps.has(node.id) ? '▾' : '▸'} 运行过程（{node.steps.length} 步：思考/工具/结果）
+                        </Button>
+                        {openSteps.has(node.id) && (
+                          <div className="ef-live-steps">
+                            {node.steps.map((s, i) => (
+                              <div key={i} className={`ef-live-step is-${s.type}${s.ok === false ? ' is-error' : ''}`}>
+                                <span className="ef-live-step-icon">
+                                  {s.type === 'tool' ? '⚙' : s.type === 'result' ? (s.ok === false ? '✕' : '✓') : s.type === 'step' ? '💭' : '!'}
+                                </span>
+                                <span className="ef-live-step-name">
+                                  {s.type === 'step' ? '思考' : s.toolName || (s.type === 'approval' ? '待确认' : '步骤')}
+                                </span>
+                                {s.detail && (
+                                  <span
+                                    className={s.type === 'step' ? 'ef-live-step-reasoning' : 'ef-live-step-detail'}
+                                    title={s.detail}
+                                  >
+                                    {s.detail}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {canvasOfNode(node).map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
                   </div>
                 );
