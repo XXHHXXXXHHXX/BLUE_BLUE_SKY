@@ -84,7 +84,19 @@ export async function POST(request: NextRequest) {
       } catch {
         files = [];
       }
-      workspaceHint = files.length
+      // 已有证据：列出 evidence/ 下的文件，让模型知道之前取证到哪一步、可继续复用
+      let evidenceFiles: string[] = [];
+      try {
+        const evDir = `${workspaceRoot}/evidence`;
+        if (existsSync(evDir)) evidenceFiles = readdirSync(evDir).filter((f) => !f.startsWith('.')).slice(0, 40);
+      } catch {
+        evidenceFiles = [];
+      }
+      const evidenceHint = evidenceFiles.length
+        ? `\n【已有证据】evidence/ 目录下已有 ${evidenceFiles.length} 个文件：${evidenceFiles.join('、')}。` +
+          '先用 readFile 读它们（尤其 evidence/INDEX.md 看清单）再决定还需补什么证据，不要重复取证。'
+        : '';
+      workspaceHint = (files.length
         ? `你的工作目录里有这些文件：${files.join('、')}。` +
           '分析前先用 listDataFiles 看可分析的数据（非 CSV 用 listDirectory 看全部），' +
           '再用 profileData 剖析（列类型/样本/分布/相关），然后结合用户想论证的结论选图（renderChart 等）画出，不要凭空编造数据。' +
@@ -93,27 +105,26 @@ export async function POST(request: NextRequest) {
           '用户问某个监控列的逐点采样、波动或要画采样曲线时，读 `.samples.csv`，或对已选报告用 getReportDataPoints（reportId+iteration+commandId）。'
         : '你的工作目录当前是空的（没有任何数据文件）。' +
           '如果用户提到报告，用 listReports + getReportDetail 取数据；需要某个监控列的逐点采样时用 getReportDataPoints（reportId+iteration+commandId）；' +
-          '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。';
+          '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。') + evidenceHint;
     }
-    // 研究流程：只在数据分析页（有 treeId/nodeId）出现，明确「侦探/助理」分工，
-    // 避免模型在该动手时只给建议、或在该收手时到处分叉跑机器。
+    // 研究流程：只在数据分析页（有 treeId/nodeId）出现。核心是「证据驱动 + 推进节点」：
+    // 不预置任何结论型 skill/报告，蓝天自己从原始证据（dmesg/vmcore/perf/复现）得出结论，
+    // 每条证据落到当前节点工作目录，再沿分支推进。避免模型只给建议、或把结论写在对话里不落盘。
     const researchHint = treeId && nodeId
-      ? '【研究流程】你是侦探，负责思考与结论；系统里的用例测试/实验工具是助理，负责替你跑机器。' +
-        '分析时如果发现结论缺少数据支撑（样本太少、缺某个参数的对照组、缺某个监控指标），不要只给建议：' +
-        '① 先想清楚要验证什么假设、需要哪些数据；' +
-        '② 用 forkBranch 从当前节点开一条分支，把假设写进 note；' +
-        '③ 在该分支上 listExperimentPresets 找可复用环境（看 reachable 选在线主机），再 runExperiment 派实验（优先复用 sourceJobId，不要编造目标机或密码；reachable=false 的先说明阻塞或换在线环境，别盲目派）；' +
-        '④ 实验没结束就用 waitForJob 继续等，或先切到别的分支做别的方向；' +
-        '⑤ 结束后 saveJobResultToBranch 把结果写进该分支，再读文件分析；' +
-        '⑥ 多条分支都有可比较结论时，用 mergeBranches 合并继续研究，并在合并节点里说明各自结论。' +
-        '派实验前必须用一句话说明「要验证的假设、为什么现有数据不够」；一次只派必要实验；' +
-        '用户没有明确要求跑机器、只问现象/解释时，不要擅自派任务，先给分析结论。' +
-        '树与实验都是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。' +
-        '【远程主机】分析真实机器/内核/芯片类问题时，先用 remoteListHosts 看已注册的远程分析主机：' +
-        '可写主机（如 analysis-252，Kunpeng920）用 remotePut 上传复现代码、remoteExec 编译运行与采集 perf；' +
-        '只读主机（如 vmcore-195）用 remoteExec 跑白名单读命令、remoteGet 读文件（vmcore/dmesg/vmlinux）。' +
-        '任务涉及内核崩溃、vmcore、rq->lock/qspinlock、hard LOCKUP、芯片一致性、store 丢失、perf DDRC/HHA/L3 时，' +
-        '必须先 readSkill name=chip-coherence 读分析报告与判据，再动手；不要用本地 runShell 去分析这些远程数据。' +
+      ? '【研究方法·证据驱动】你的任务是把问题**真正研究到底**并留下可复查的证据，而不是给泛泛建议：' +
+        '① 先摸清现有原始证据（分析机/存档机上有什么、当前节点工作目录里有什么），再形成假设；' +
+        '② 每一条结论都必须有证据文件支撑：远程命令/文件读取会自动归档进 evidence/，你自己推导的解读用 saveEvidence 显式写入；' +
+        '③ 有多个待验证假设时，用 forkBranch 从当前节点开分支，把「要验证什么、预期看什么」写进 note，各分支分别取证；' +
+        '④ 一个方向的证据够了就用 mergeBranches 合并，在合并节点里对照各分支结论，指出一致/矛盾的证据；' +
+        '⑤ 每轮结束都要把「已确认的事实 / 待验证的假设 / 下一步取什么证」讲清楚，让研究沿节点往前推进，不要原地打转。' +
+        '需要补充真实数据（实验/机器）时：listExperimentPresets 看可复用环境（reachable 选在线主机），runExperiment 派实验' +
+        '（优先复用 sourceJobId，不要编造目标机或密码），waitForJob 等结果，saveJobResultToBranch 回灌分支。' +
+        '派实验/跑机器前用一句话说明「要验证的假设、为什么现有证据不够」；一次只派必要实验。' +
+        '树与实验是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。' +
+        '【远程主机】分析真实机器/内核/芯片类问题时，先用 remoteListHosts 看已注册主机：' +
+        '可写主机（analysis-252，Kunpeng920 128核）用 remotePut 上传复现代码、remoteExec 编译运行与采 perf；' +
+        '只读主机（vmcore-195）用 remoteExec 跑白名单读命令、remoteGet 读 vmcore/dmesg/vmlinux。' +
+        '**不要用本地 runShell 去分析这些远程数据**；远程输出会自动进 evidence/。' +
         '长任务（编译、perf 采集、crash 加载大 vmcore）用后台方式（nohup … &）再轮询，避免阻塞。'
       : undefined;
     const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
