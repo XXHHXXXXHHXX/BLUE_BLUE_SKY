@@ -94,6 +94,8 @@ export interface AgentRunInput {
   /** 数据分析页当前树/节点：树操作与实验工具据此定位分支 */
   treeId?: string;
   nodeId?: string;
+  /** 蓝天系统自身 base url，供 AI 通过 OpenAPI 调自身后端 */
+  baseUrl?: string;
 }
 
 /**
@@ -112,6 +114,7 @@ export async function runAgentStream(input: AgentRunInput): Promise<ReadableStre
     capability: input.capability,
     treeId: input.treeId,
     nodeId: input.nodeId,
+    baseUrl: input.baseUrl,
   });
 }
 

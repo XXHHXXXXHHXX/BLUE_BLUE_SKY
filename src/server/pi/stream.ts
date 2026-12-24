@@ -39,6 +39,8 @@ export interface PiRunInput {
   /** 数据分析页的树/节点：树操作与实验工具据此知道自己在哪条分支上 */
   treeId?: string;
   nodeId?: string;
+  /** 蓝天系统自身 base url，供 AI 通过 OpenAPI 调自身后端 */
+  baseUrl?: string;
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };

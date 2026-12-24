@@ -111,6 +111,12 @@ export async function POST(request: NextRequest) {
     // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰
     const capability = treeId && nodeId ? 'analysis' : undefined;
 
+    // 推导本服务 base url：AI 通过 OpenAPI 调自身后端时据此拼请求。
+    // 优先用请求头里的 host（用户实际访问的地址），回退到 nextUrl 的 origin。
+    const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+    const proto = request.headers.get('x-forwarded-proto') || request.nextUrl.protocol.replace(':', '') || 'http';
+    const baseUrl = host ? `${proto}://${host}` : request.nextUrl.origin;
+
     const stream = await runAgentStream({
       messages,
       clientId,
@@ -121,6 +127,7 @@ export async function POST(request: NextRequest) {
       capability,
       treeId,
       nodeId,
+      baseUrl,
     });
 
     return new Response(stream, { headers: SSE_HEADERS });

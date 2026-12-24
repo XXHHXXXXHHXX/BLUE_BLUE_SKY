@@ -1,0 +1,333 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "蓝天系统 REST API",
+    "version": "1.0.0",
+    "description": "蓝天系统（BlueSky）后端接口。所有路径相对本服务地址；请求可带 x-client-id 头做归属隔离。业务成功与否看响应体 success 字段。"
+  },
+  "servers": [{ "url": "/" }],
+  "components": {
+    "schemas": {
+      "IterationParam": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "mode": { "type": "string", "enum": ["range", "custom"] },
+          "start": { "type": "number" },
+          "end": { "type": "number" },
+          "step": { "type": "number" },
+          "values": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "MonitorCommand": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "command": { "type": "string" },
+          "target": { "type": "string", "enum": ["host", "bmc"] },
+          "bmcConfig": { "type": "object" },
+          "interval": { "type": "number" },
+          "enabled": { "type": "boolean" },
+          "mode": { "type": "string", "enum": ["single", "list"] },
+          "columns": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "AdjustmentCommand": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "target": { "type": "string", "enum": ["host", "bmc"] },
+          "sessionId": { "type": "string" },
+          "bmcConfig": { "type": "object" },
+          "command": { "type": "string" },
+          "parameterName": { "type": "string" }
+        }
+      },
+      "EnvVar": { "type": "object", "properties": { "key": { "type": "string" }, "value": { "type": "string" } } },
+      "JobConfig": {
+        "type": "object",
+        "properties": {
+          "kind": { "type": "string", "enum": ["test", "optimization", "factor-mining"] },
+          "host": { "type": "string" },
+          "username": { "type": "string" },
+          "iterationParams": { "type": "array", "items": { "$ref": "#/components/schemas/IterationParam" } },
+          "adjustmentCommands": { "type": "array", "items": { "$ref": "#/components/schemas/AdjustmentCommand" } },
+          "monitorCommands": { "type": "array", "items": { "$ref": "#/components/schemas/MonitorCommand" } },
+          "envVars": { "type": "array", "items": { "$ref": "#/components/schemas/EnvVar" } },
+          "packageLibraryId": { "type": "string" },
+          "packageArchivePath": { "type": "string" },
+          "stages": { "type": "array", "items": { "type": "object" } },
+          "optimization": { "type": "object" },
+          "bayes": { "type": "object" },
+          "fm": { "type": "object" },
+          "huoyan": { "type": "object" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/test/configs": {
+      "get": {
+        "summary": "读取配置模板与分组",
+        "parameters": [{ "name": "configType", "in": "query", "schema": { "type": "string", "enum": ["iteration", "monitor"] } }],
+        "responses": { "200": { "description": "{success, configs[], groups[]}" } }
+      },
+      "post": {
+        "summary": "新建配置模板 / 配置分组",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  { "type": "object", "required": ["action"], "properties": { "action": { "const": "createGroup" }, "name": { "type": "string" }, "configType": { "type": "string", "enum": ["iteration", "monitor"] } } },
+                  { "type": "object", "required": ["name", "iterationParams"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "configType": { "type": "string", "enum": ["iteration", "monitor"] }, "iterationParams": { "type": "array", "items": { "$ref": "#/components/schemas/IterationParam" } }, "adjustmentCommands": { "type": "array", "items": { "$ref": "#/components/schemas/AdjustmentCommand" } }, "monitorCommands": { "type": "array", "items": { "$ref": "#/components/schemas/MonitorCommand" } }, "envVars": { "type": "array", "items": { "$ref": "#/components/schemas/EnvVar" } }, "groupId": { "type": ["string", "null"] } } }
+                ]
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{success, config} 或 {success, group}" } }
+      },
+      "patch": {
+        "summary": "重命名配置/分组 或 批量调整分组",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  { "type": "object", "required": ["groupId", "groupName"], "properties": { "groupId": { "type": "string" }, "groupName": { "type": "string" } } },
+                  { "type": "object", "required": ["ids"], "properties": { "ids": { "type": "array", "items": { "type": "string" } }, "groupId": { "type": ["string", "null"] } } },
+                  { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } }
+                ]
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{success, ...}" } }
+      },
+      "delete": {
+        "summary": "删除配置模板(id) 或 分组(groupId)",
+        "parameters": [
+          { "name": "id", "in": "query", "schema": { "type": "string" } },
+          { "name": "groupId", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "{success, message, unbound?}" } }
+      }
+    },
+    "/api/test/jobs": {
+      "get": {
+        "summary": "分页查询任务列表",
+        "parameters": [
+          { "name": "summary", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer" } },
+          { "name": "category", "in": "query", "schema": { "type": "string", "enum": ["test", "optimize"] } },
+          { "name": "keyword", "in": "query", "schema": { "type": "string" } },
+          { "name": "host", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "{success, jobs[], total, offset, limit}" } }
+      },
+      "post": {
+        "summary": "创建并启动（或定时）测试任务",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name", "config"],
+                "properties": {
+                  "name": { "type": "string" },
+                  "clientId": { "type": "string" },
+                  "scheduledStartAt": { "type": "string" },
+                  "config": { "$ref": "#/components/schemas/JobConfig" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "{success, job}" } }
+      }
+    },
+    "/api/test/jobs/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": {
+        "summary": "任务详情",
+        "parameters": [
+          { "name": "includeLogs", "in": "query", "schema": { "type": "string" } },
+          { "name": "includeDataPoints", "in": "query", "schema": { "type": "string" } },
+          { "name": "includeResults", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "{success, job}" } }
+      },
+      "patch": {
+        "summary": "更新自定义均值范围",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["customAvgRanges"], "properties": { "customAvgRanges": { "type": "object" } } } } } },
+        "responses": { "200": { "description": "{success, message, customAvgRanges}" } }
+      }
+    },
+    "/api/test/jobs/{id}/abort": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "中止任务/取消定时", "responses": { "200": { "description": "{success, message}" } } }
+    },
+    "/api/test/jobs/{id}/resume": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "续跑已中止任务", "responses": { "200": { "description": "{success, message, job}；运行器未退出 409" } } }
+    },
+    "/api/test/jobs/{id}/stages": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": { "summary": "流水线阶段可编辑性", "responses": { "200": { "description": "{success, isPipeline, editable[]}" } } },
+      "post": { "summary": "追加阶段", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, stage, job}" } } },
+      "patch": { "summary": "修改未开始阶段", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["stageId", "patch"], "properties": { "stageId": { "type": "string" }, "patch": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, stage, job}" } } }
+    },
+    "/api/test/jobs/{id}/monitor-data": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "iteration", "in": "query", "required": true, "schema": { "type": "integer" } },
+        { "name": "commandId", "in": "query", "required": true, "schema": { "type": "string" } },
+        { "name": "offset", "in": "query", "schema": { "type": "integer" } },
+        { "name": "limit", "in": "query", "schema": { "type": "integer" } }
+      ],
+      "get": { "summary": "读取监控采样点(分页)", "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/test/reports": {
+      "get": {
+        "summary": "报告列表或单条",
+        "parameters": [
+          { "name": "id", "in": "query", "schema": { "type": "string" } },
+          { "name": "folderId", "in": "query", "schema": { "type": "string" } },
+          { "name": "keyword", "in": "query", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer" } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer" } },
+          { "name": "summary", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "{success, report} 或 {success, reports[], total}" } }
+      },
+      "post": {
+        "summary": "保存测试报告",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["name", "results"], "properties": { "name": { "type": "string" }, "results": { "type": "array" }, "description": { "type": "string" }, "folderId": { "type": "string" }, "config": { "type": "object" }, "environment": { "type": "object" }, "jobId": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "{success, report}" } }
+      },
+      "patch": {
+        "summary": "更新报告元数据/移动/均值",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "description": { "type": "string" }, "folderId": { "type": "string" }, "customAvgRanges": { "type": "object" } } } } } },
+        "responses": { "200": { "description": "{success, report}" } }
+      },
+      "delete": {
+        "summary": "删除报告",
+        "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "{success, message}" } }
+      }
+    },
+    "/api/test/reports/merge": {
+      "post": { "summary": "合并两份报告", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["report1Id", "report2Id"], "properties": { "report1Id": { "type": "string" }, "report2Id": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, report}" } } }
+    },
+    "/api/test/reports/import": {
+      "post": { "summary": "扫描/导入 dataPoints 目录", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["action", "sourcePath"], "properties": { "action": { "type": "string", "enum": ["scan", "import"] }, "sourcePath": { "type": "string" }, "reportData": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, ...}" } } }
+    },
+    "/api/test/reports/{id}/monitor-data": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "iteration", "in": "query", "schema": { "type": "integer" } },
+        { "name": "commandId", "in": "query", "required": true, "schema": { "type": "string" } },
+        { "name": "offset", "in": "query", "schema": { "type": "integer" } },
+        { "name": "limit", "in": "query", "schema": { "type": "integer" } }
+      ],
+      "get": { "summary": "报告采样点(分页)", "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/test/report-folders": {
+      "get": { "summary": "报告目录树", "responses": { "200": { "description": "{success, folders[]}" } } },
+      "post": { "summary": "建目录", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["name"], "properties": { "parentId": { "type": ["string", "null"] }, "name": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, folder}" } } },
+      "patch": { "summary": "重命名目录", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, folder}" } } },
+      "delete": { "summary": "删目录(报告移入未分类)", "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, movedReports}" } } }
+    },
+    "/api/test/packages": {
+      "get": { "summary": "用例包列表", "responses": { "200": { "description": "{success, packages[], groups}" } } },
+      "patch": { "summary": "改环境变量/改名/分组", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "action": { "type": "string", "const": "createGroup" }, "name": { "type": "string" }, "groupId": { "type": "string" }, "groupName": { "type": "string" }, "ids": { "type": "array", "items": { "type": "string" } }, "id": { "type": "string" }, "envConfig": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, ...}" } } },
+      "delete": { "summary": "删包/删分组", "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }, { "name": "groupId", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, ...}" } } }
+    },
+    "/api/test/packages/files": {
+      "get": { "summary": "浏览包内文件", "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }, { "name": "file", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, files[]} 或 {success, file}" } } },
+      "post": { "summary": "写包内文件", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["id", "path", "content"], "properties": { "id": { "type": "string" }, "path": { "type": "string" }, "content": { "type": "string" }, "encoding": { "type": "string", "enum": ["utf8", "base64"] } } } } } }, "responses": { "200": { "description": "{success, ...}" } } },
+      "patch": { "summary": "移动/重命名包内文件", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["id", "from", "to"], "properties": { "id": { "type": "string" }, "from": { "type": "string" }, "to": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, ...}" } } },
+      "delete": { "summary": "删包内文件", "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }, { "name": "file", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, ...}" } } }
+    },
+    "/api/test/pipeline-templates": {
+      "get": { "summary": "流水线模板列表", "responses": { "200": { "description": "{success, templates[], groups}" } } },
+      "post": { "summary": "保存流水线模板", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["name", "stages"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "stages": { "type": "array" } } } } } }, "responses": { "200": { "description": "{success, template}" } } },
+      "patch": { "summary": "改名/分组", "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } }, "responses": { "200": { "description": "{success, ...}" } } },
+      "delete": { "summary": "删模板/分组", "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }, { "name": "groupId", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, ...}" } } }
+    },
+    "/api/topologies": {
+      "get": { "summary": "拓扑列表", "responses": { "200": { "description": "{success, data:{topologies[]}}" } } },
+      "post": { "summary": "新建拓扑", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string" }, "description": { "type": "string" }, "copyFromId": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/topologies/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": { "summary": "获取拓扑", "responses": { "200": { "description": "{success, data}" } } },
+      "post": { "summary": "保存拓扑数据", "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } }, "responses": { "200": { "description": "{success}" } } },
+      "patch": { "summary": "改拓扑元数据", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "description": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success}" } } },
+      "delete": { "summary": "删除拓扑", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topologies/{id}/switch": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "切换到该拓扑", "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/topologies/{id}/reset": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "重置为默认", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topologies/{id}/versions": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": { "summary": "版本历史", "parameters": [{ "name": "summary", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data[]}" } } },
+      "post": { "summary": "保存版本", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["data", "label"], "properties": { "data": { "type": "object" }, "label": { "type": "string" }, "notes": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/topologies/{id}/versions/{versionId}/rollback": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "versionId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "post": { "summary": "回滚到版本", "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/test/sessions": {
+      "get": { "summary": "读取会话", "parameters": [{ "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["bmc", "ssh", "all"] } }], "responses": { "200": { "description": "{success, sessions|bmc,ssh}" } } },
+      "post": { "summary": "新增/更新会话", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["kind", "session"], "properties": { "kind": { "type": "string", "enum": ["bmc", "ssh"] }, "session": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success}" } } },
+      "delete": { "summary": "删会话", "parameters": [{ "name": "kind", "in": "query", "required": true, "schema": { "type": "string" } }, { "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/test/ssh-connect": {
+      "post": { "summary": "测试 SSH 连接", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["host", "username", "password"], "properties": { "host": { "type": "string" }, "username": { "type": "string" }, "password": { "type": "string" }, "port": { "type": "integer" } } } } } }, "responses": { "200": { "description": "{success, message}" } } }
+    },
+    "/api/test/huoyan/catalog": { "get": { "summary": "火眼用例目录", "parameters": [{ "name": "baseUrl", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, definitions}" } } } },
+    "/api/test/huoyan/targets": { "get": { "summary": "火眼目标机", "parameters": [{ "name": "baseUrl", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, targets}" } } } },
+    "/api/test/huoyan/queues": { "get": { "summary": "火眼队列", "parameters": [{ "name": "baseUrl", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, queues}" } } } },
+    "/api/test/huoyan/runs/{runId}": {
+      "parameters": [{ "name": "runId", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": { "summary": "火眼运行结果", "parameters": [{ "name": "baseUrl", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, run}" } } }
+    },
+    "/api/monitor/state": {
+      "get": { "summary": "监控状态", "responses": { "200": { "description": "{success, data}" } } },
+      "post": { "summary": "更新监控轮询", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "isPolling": { "type": "boolean" }, "pollInterval": { "type": "number" } } } } } }, "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/bmc/sensors": {
+      "get": { "summary": "读 BMC sensor", "parameters": [{ "name": "topologyId", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data[]}" } } }
+    },
+    "/api/bmc/test": {
+      "post": { "summary": "测 BMC 连接", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["config"], "properties": { "config": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, message}" } } }
+    },
+    "/api/control/execute": {
+      "post": { "summary": "经 SSH 下发控制命令到 BMC", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["config", "shell"], "properties": { "config": { "type": "object" }, "shell": { "type": "string" }, "value": {}, "paramValues": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, stdout, stderr}" } } }
+    },
+    "/api/data/poll": {
+      "post": { "summary": "拉 BMC 数据更新拓扑", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "topologyId": { "type": ["string", "null"] }, "bmcConfig": { "type": ["object", "null"] } } } } } }, "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/test/serial-templates": {
+      "get": { "summary": "串口模板列表", "responses": { "200": { "description": "{success, templates[]}" } } },
+      "post": { "summary": "新建/试解析串口模板", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "kind": { "type": "string", "enum": ["code", "dsl"] }, "code": { "type": "string" }, "dsl": { "type": "string" }, "name": { "type": "string" }, "action": { "type": "string", "const": "test" }, "sample": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, template}" } } },
+      "put": { "summary": "更新串口模板", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, template}" } } },
+      "delete": { "summary": "删串口模板", "parameters": [{ "name": "id", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success}" } } }
+    }
+  }
+}

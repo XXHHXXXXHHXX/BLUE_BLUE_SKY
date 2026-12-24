@@ -23,6 +23,8 @@ export interface AiToolContext {
   /** 数据分析页的分析树 / 当前节点：树操作与实验工具据此定位分支 */
   treeId?: string;
   nodeId?: string;
+  /** 蓝天系统自身的 base url（从进入的请求推导），供 AI 通过 OpenAPI 调自身后端时拼请求 */
+  baseUrl?: string;
 }
 
 /** 构造工具上下文：审批续跑的历史转换与 pi 工具循环共用同一份取值 */
@@ -30,8 +32,9 @@ export function createToolContext(src: {
   clientId?: string;
   treeId?: string;
   nodeId?: string;
+  baseUrl?: string;
 }): AiToolContext {
-  return { clientId: src.clientId, treeId: src.treeId, nodeId: src.nodeId };
+  return { clientId: src.clientId, treeId: src.treeId, nodeId: src.nodeId, baseUrl: src.baseUrl };
 }
 
 /** 单个工具定义（与 ai 包的 tool() 解耦，便于单测） */

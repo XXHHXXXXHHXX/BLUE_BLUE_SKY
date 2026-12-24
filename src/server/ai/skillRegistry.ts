@@ -151,8 +151,10 @@ function listSkillFiles(baseDir: string): string[] {
     for (const e of entries) {
       if (out.length >= 100) return;
       const full = path.join(dir, e.name);
+      const lower = e.name.toLowerCase();
       if (e.isDirectory()) walk(full, depth + 1);
-      else if (e.name.toLowerCase().endsWith('.md')) out.push(path.relative(baseDir, full).replace(/\\/g, '/'));
+      else if (lower.endsWith('.md') || lower.endsWith('.json') || lower.endsWith('.yaml') || lower.endsWith('.yml') || lower.endsWith('.txt'))
+        out.push(path.relative(baseDir, full).replace(/\\/g, '/'));
     }
   };
   walk(baseDir, 0);
