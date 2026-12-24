@@ -93,7 +93,11 @@ export async function POST(request: NextRequest) {
       const files = writeReportsToDir(reports, rootDir);
       const fileList = files
         .map((f) => {
-          const samples = f.samplesFile ? `；原始采样点见 ${f.samplesFile}（${f.samplesRows} 行）` : '';
+          const samples = f.samplesFile
+            ? `；原始采样点见 ${f.samplesFile}（${f.samplesRows} 行` +
+              (f.samplesDownsampledFrom ? `，已从 ${f.samplesDownsampledFrom} 点等间距抽样` : '') +
+              '）'
+            : '';
           return `- ${f.reportName}: ${f.csvFile}（${f.rows} 行，列：${f.columns.join(', ')}）${samples}`;
         })
         .join('\n');

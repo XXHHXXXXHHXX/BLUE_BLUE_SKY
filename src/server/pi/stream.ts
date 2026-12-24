@@ -13,18 +13,20 @@ import { Agent, type AgentEvent, type AgentMessage, type StreamFn } from '@earen
 import type { Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { buildToolRegistry } from '../ai/pluginRegistry';
 import { buildSystemPrompt, sanitizeToolOutput } from '../ai/agentRuntime';
+import { getEnabledSkills, formatSkillsForSystemPrompt } from '../ai/skillRegistry';
 import { clipSystemPrompt, systemCharLimit } from '../ai/messageTrim';
 import { runWithWorkspaceRoot } from '../ai/workspaceContext';
-import type { AiToolSpec, ToolCapability } from '../ai/pluginTypes';
+import { createToolContext, type AiToolSpec, type ToolCapability } from '../ai/pluginTypes';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
 import { getPiRuntime } from './model';
 
 /** 单轮最多几次「模型 → 工具 → 模型」循环。
- * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示，
- * 这里放宽到 12，并在触顶时补一条可见说明（见 runPiStream）。 */
-const MAX_TURNS = 12;
+ * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示。
+ * 自主研究更长：查树 → 分叉 → 找环境 → 派实验 → 等结果 → 落报告 → 读数据 → 合并，
+ * 12 轮会在「等完实验还没来得及分析」时被截断。放宽到 20，触顶时补一条可见说明（见 runPiStream）。 */
+const MAX_TURNS = 20;
 
 export interface PiRunInput {
   messages: RawMessage[];
@@ -34,6 +36,9 @@ export interface PiRunInput {
   extraSystem?: string;
   workspaceRoot?: string;
   capability?: ToolCapability;
+  /** 数据分析页的树/节点：树操作与实验工具据此知道自己在哪条分支上 */
+  treeId?: string;
+  nodeId?: string;
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };
@@ -64,15 +69,23 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
   if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
 
   const { model, streamFn } = await getPiRuntime();
-  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, input.clientId);
+  // 运行级工具上下文：所有工具共享同一实例，AI 分叉后改 nodeId 即可让后续工具跟上
+  const toolCtx = createToolContext(input);
+  const { tools, registeredNames, clientSideToolNames, approvalToolNames } = buildPiTools(specs, toolCtx);
 
   // system prompt 按「输入预算」限长（窗口扣掉输出与预留），窗口越大允许越长的脉络
   const inputBudget = Math.max(
     1000,
     model.contextWindow - model.maxTokens - Math.min(16_384, Math.max(2_048, Math.floor(model.contextWindow * 0.08))),
   );
+  // 已启用 skill 的清单（只放 name+description），模型按需 readSkill 加载全文。
+  // 只保留当前工具表里确实有 readSkill 的场景，避免提示提到不存在的工具。
+  const hasReadSkill = specs.some((s) => s.name === 'readSkill');
+  const skillBlock = hasReadSkill
+    ? formatSkillsForSystemPrompt(getEnabledSkills())
+    : '';
   const system = clipSystemPrompt(
-    buildSystemPrompt(promptHints, input.bypass, input.extraSystem),
+    buildSystemPrompt(promptHints, input.bypass, input.extraSystem) + skillBlock,
     systemCharLimit(inputBudget),
   );
 
@@ -85,6 +98,7 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
 
   const { messages, preExecuted } = await convertHistory(input.messages, {
     clientId: input.clientId,
+    toolCtx,
     specs,
   });
 
@@ -270,7 +284,12 @@ function parseToolText(text: string): unknown {
 
 /** 运行一次 pi Agent，返回 SSE 流 */
 export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uint8Array>> {
-  const prepared = await preparePiRun(input);
+  // 审批续跑时服务端会在 preparePiRun → convertHistory 里**真正执行**工具
+  // （写文件、跑命令）。这一步早于下面的 pump，必须同样在节点工作区作用域内，
+  // 否则会写进全局沙箱 .data/ai-workspace，而不是用户正在看的分析分支目录。
+  const prepared = input.workspaceRoot
+    ? await runWithWorkspaceRoot(input.workspaceRoot, () => preparePiRun(input))
+    : await preparePiRun(input);
   const afterTokens = prepared.agent.state.messages.reduce((acc, m) => acc + estimateTokens(m), 0);
   console.info(
     `[AI Agent] pi 运行：窗口 ${prepared.model.contextWindow} · 历史 ${prepared.tokensBefore} tokens` +
@@ -285,6 +304,8 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
   const pump = (): ReadableStream<Uint8Array> => {
     let unsubscribe: (() => void) | null = null;
     let finished = false;
+    /** SSE 心跳定时器（长工具执行期间保活）；cancel 时也要能清掉 */
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
     return new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -321,6 +342,19 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
               : { toolResult: { toolName: r.toolName, output: sanitizeToolOutput(r.output), toolCallId: r.toolCallId } }),
           });
         }
+
+        // 长工具（runExperiment 等最多等 300s）期间没有任何事件：给代理/浏览器发注释心跳，
+        // 避免空闲连接被中间层掐断。注释行以 ":" 开头，前端只解析 "data: "，天然忽略。
+        const heartbeat = setInterval(() => {
+          if (finished) return;
+          try {
+            controller.enqueue(encoder.encode(': keepalive\n\n'));
+          } catch {
+            /* 流已关闭 */
+          }
+        }, 15000);
+        if (typeof heartbeat.unref === 'function') heartbeat.unref();
+        heartbeatTimer = heartbeat;
 
         unsubscribe = prepared.agent.subscribe(async (event: AgentEvent) => {
           map(event);
@@ -364,6 +398,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
         } finally {
           finished = true;
+          clearInterval(heartbeat);
           unsubscribe?.();
           try {
             controller.close();
@@ -375,6 +410,7 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
       cancel() {
         // 客户端断开（关抽屉/刷新/点取消）：中止 pi 运行，别让工具继续跑
         finished = true;
+        if (heartbeatTimer) clearInterval(heartbeatTimer);
         try {
           prepared.agent.abort();
         } catch {

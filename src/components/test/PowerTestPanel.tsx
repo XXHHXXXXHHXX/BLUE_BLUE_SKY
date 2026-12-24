@@ -1184,11 +1184,73 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         // 火眼阶段：不部署用例包，直接提交阶段配置
         if (stage.packageMode === 'huoyan') {
           const huoyan = stage.huoyan!;
+          // 解析阶段迭代配置模板（可拼接）：每轮先下发调整命令，再提交火眼用例
+          const stageTemplateIds = (stage.configTemplateIds || []).filter(Boolean);
+          const stageTemplates = stageTemplateIds
+            .map((id) => savedConfigs.find((c) => c.id === id && c.configType === 'iteration'))
+            .filter((c): c is SavedTestConfig => !!c);
+          const mergedStageTemplate = stageTemplates.length > 0 ? mergeIterationConfigs(stageTemplates).value : null;
+          const singleTemplate = stage.configTemplateId
+            ? savedConfigs.find((c) => c.id === stage.configTemplateId)
+            : null;
+          const template = mergedStageTemplate ?? singleTemplate;
+          const iterationParams = template?.iterationParams ?? tab.powerTestConfig.iterationParams;
+          const adjustmentCommands = template?.adjustmentCommands ?? tab.powerTestConfig.adjustmentCommands;
+          const logMonitorConfig = template?.logMonitorConfig ?? tab.powerTestConfig.logMonitorConfig;
+          const globalBmcSessionId = template?.globalBmcSessionId ?? tab.powerTestConfig.globalBmcSessionId;
+          const envVars = (template?.envVars ?? tab.powerTestConfig.envVars).filter((e) => e.key.trim());
+
+          const globalBmcSession = globalBmcSessionId
+            ? bmcSessions.find((s) => s.id === globalBmcSessionId)
+            : null;
+
+          const resolvedAdjustmentCommands = adjustmentCommands.map((cmd) => {
+            if (cmd.target === 'bmc' && globalBmcSession) {
+              return {
+                ...cmd,
+                bmcConfig: {
+                  host: globalBmcSession.ip,
+                  port: globalBmcSession.port || 22,
+                  username: globalBmcSession.username,
+                  password: globalBmcSession.password,
+                },
+              };
+            }
+            const c = { ...cmd };
+            if (c.sessionId === null) (c as any).sessionId = undefined;
+            return c;
+          });
+
+          const stageMonitorCommands = (stage.monitorCommands ?? tab.powerTestConfig.monitorCommands).map((cmd) => {
+            if (cmd.target === 'bmc' && globalBmcSession) {
+              return {
+                ...cmd,
+                bmcConfig: {
+                  host: globalBmcSession.ip,
+                  port: globalBmcSession.port || 22,
+                  username: globalBmcSession.username,
+                  password: globalBmcSession.password,
+                },
+              };
+            }
+            return { ...cmd };
+          });
+
+          const resolvedLogMonitor = { ...logMonitorConfig };
+          if (resolvedLogMonitor.enabled && resolvedLogMonitor.target === 'bmc' && globalBmcSession) {
+            (resolvedLogMonitor as any).bmcConfig = {
+              host: globalBmcSession.ip,
+              port: globalBmcSession.port || 22,
+              username: globalBmcSession.username,
+              password: globalBmcSession.password,
+            };
+          }
+
+          const stageTotal = calculateTotalIterations(iterationParams);
           addShellOutput(
             tab.id,
-            `[${new Date().toLocaleTimeString()}] 阶段 ${i + 1}/${stages.length}: ${stage.name} - 火眼模式（用例: ${huoyan.definitionName || huoyan.definitionId}，超时: ${huoyan.timeoutHours ?? 12} 小时）`,
+            `[${new Date().toLocaleTimeString()}] 阶段 ${i + 1}/${stages.length}: ${stage.name} - 火眼模式（用例: ${huoyan.definitionName || huoyan.definitionId}，超时: ${huoyan.timeoutHours ?? 12} 小时${stageTotal > 1 ? `，${stageTotal} 轮迭代` : ''}）`,
           );
-          const stageMonitorCommands = stage.monitorCommands ?? tab.powerTestConfig.monitorCommands;
           serverStages.push({
             id: stage.id,
             name: stage.name,
@@ -1196,15 +1258,16 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
             remotePath: '',
             packageMode: 'huoyan',
             huoyan,
-            iterationParams: [],
-            adjustmentCommands: [],
-            monitorCommands: stageMonitorCommands,
-            envVars: [],
+            iterationParams,
+            adjustmentCommands: resolvedAdjustmentCommands as any,
+            monitorCommands: stageMonitorCommands as any,
+            envVars,
             heartbeatEnabled: tab.powerTestConfig.heartbeatEnabled,
             heartbeatInterval: tab.powerTestConfig.heartbeatInterval,
             heartbeatMaxFailures: tab.powerTestConfig.heartbeatMaxFailures,
             alertWebhook: tab.powerTestConfig.alertWebhook,
-            globalBmcSessionId: tab.powerTestConfig.globalBmcSessionId,
+            logMonitorConfig: resolvedLogMonitor as any,
+            globalBmcSessionId,
             suppressMonitorLogs: tab.muteMonitorOutput,
           } as any);
           updatePipelineStage(tab.id, stage.id, { status: 'pending' });
@@ -1469,6 +1532,41 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
         return { ...cmd };
       });
 
+      // 火眼模式也复用迭代配置模板：每轮先下发调整命令，再提交火眼用例
+      const resolvedAdjustmentCommands = tab.powerTestConfig.adjustmentCommands.map((cmd) => {
+        if (cmd.target === 'bmc' && globalBmcSession) {
+          return {
+            ...cmd,
+            bmcConfig: {
+              host: globalBmcSession.ip,
+              port: globalBmcSession.port || 22,
+              username: globalBmcSession.username,
+              password: globalBmcSession.password,
+            },
+          };
+        }
+        const c = { ...cmd };
+        if (c.sessionId === null) {
+          (c as any).sessionId = undefined;
+        }
+        return c;
+      });
+
+      const resolvedLogMonitor = { ...tab.powerTestConfig.logMonitorConfig };
+      if (resolvedLogMonitor.enabled && resolvedLogMonitor.target === 'bmc' && globalBmcSession) {
+        (resolvedLogMonitor as any).bmcConfig = {
+          host: globalBmcSession.ip,
+          port: globalBmcSession.port || 22,
+          username: globalBmcSession.username,
+          password: globalBmcSession.password,
+        };
+      }
+
+      const totalIterations = calculateTotalIterations(tab.powerTestConfig.iterationParams);
+      if (totalIterations > 1) {
+        addShellOutput(tab.id, `[${new Date().toLocaleTimeString()}] 迭代配置: 共 ${totalIterations} 轮，每轮先下发调整命令再提交火眼用例`);
+      }
+
       const job = await startJob({
         name: tab.powerTestConfig.jobName || `${huoyanConfig.definitionName || '火眼用例'} - ${new Date().toLocaleDateString()}`,
         tabId: tab.id,
@@ -1480,13 +1578,15 @@ const PowerTestPanel: React.FC<PowerTestPanelProps> = ({ tab }) => {
           port: tab.sshConfig.port,
           username: tab.sshConfig.username,
           password: tab.sshConfig.password,
-          iterationParams: [],
-          adjustmentCommands: [],
+          iterationParams: tab.powerTestConfig.iterationParams,
+          adjustmentCommands: resolvedAdjustmentCommands as any,
+          envVars: tab.powerTestConfig.envVars.filter((e) => e.key.trim()),
           monitorCommands: resolvedMonitorCommands,
           heartbeatEnabled: tab.powerTestConfig.heartbeatEnabled,
           heartbeatInterval: tab.powerTestConfig.heartbeatInterval,
           heartbeatMaxFailures: tab.powerTestConfig.heartbeatMaxFailures,
           alertWebhook: tab.powerTestConfig.alertWebhook,
+          logMonitorConfig: resolvedLogMonitor,
           globalBmcSessionId: tab.powerTestConfig.globalBmcSessionId,
           huoyan: huoyanConfig,
         },
@@ -2283,9 +2383,7 @@ echo "{\"score\": \${SCORE}}"
 
       <Row gutter={24}>
         <Col span={8}>
-          {/* 单阶段火眼模式由平台执行用例，本地迭代参数/调整命令不参与；
-              流水线模式下每个阶段各自决定执行方式，左栏仍需展示 */}
-          {!(tab.powerTestConfig.packageMode === 'huoyan' && !tab.pipelineMode) && (
+          {/* 火眼模式同样需要迭代配置模板：每轮先下发调整命令，再提交火眼用例 */}
           <>
           {/* 配置模板保存/加载 */}
           <Card title="配置模板" size="small" style={{ marginBottom: 16 }}>
@@ -2618,7 +2716,7 @@ echo "{\"score\": \${SCORE}}"
 
           </Card>
           </>
-          )}
+
 
           <MonitorConfigPanel
             tabId={tab.id}
@@ -3037,11 +3135,45 @@ echo "{\"score\": \${SCORE}}"
                         </Radio.Group>
 
                         {stage.packageMode === 'huoyan' ? (
+                          <>
                           <HuoyanConfigPanel
                             value={stage.huoyan}
                             onChange={(huoyan) => updatePipelineStage(tab.id, stage.id, { huoyan })}
                             disabled={tab.isRunningTest}
                           />
+                          {/* 火眼阶段同样支持迭代配置模板：每轮先下发调整命令，再提交火眼用例 */}
+                          <div style={{ marginTop: 8 }}>
+                            <ConfigTemplateSelect
+                              configType="iteration"
+                              value={stage.configTemplateId}
+                              onChange={(config) => {
+                                updatePipelineStage(tab.id, stage.id, {
+                                  configTemplateId: config ? config.id : null,
+                                  configTemplateIds: undefined,
+                                });
+                              }}
+                              enableMerge
+                              onMerge={(configs) => {
+                                updatePipelineStage(tab.id, stage.id, {
+                                  configTemplateIds: configs.map((c) => c.id),
+                                  configTemplateId: null,
+                                });
+                                message.success(`已拼接 ${configs.length} 个迭代配置模板`);
+                              }}
+                              placeholder="选择迭代配置模板（可选）"
+                              disabled={tab.isRunningTest}
+                              showManage={false}
+                            />
+                            {stage.configTemplateIds && stage.configTemplateIds.length > 0 && (
+                              <div style={{ fontSize: 12, color: '#1677ff', marginTop: 4 }}>
+                                已拼接：{stage.configTemplateIds
+                                  .map((id) => savedConfigs.find((c) => c.id === id)?.name)
+                                  .filter(Boolean)
+                                  .join(' → ')}
+                              </div>
+                            )}
+                          </div>
+                          </>
                         ) : (
                         <>
                         <div style={{ marginBottom: 8 }}>

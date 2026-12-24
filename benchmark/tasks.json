@@ -1,0 +1,59 @@
+{
+  "baseUrl": "http://141.61.112.106:5555",
+  "reports": [
+    {
+      "id": "report-1797845045284",
+      "name": "matmul 106 workers 扩展性真实实验",
+      "rows": 7,
+      "note": "106 本机真实跑出：workers=1..64"
+    },
+    {
+      "id": "report-1793331904408",
+      "name": "SPEC2017 - stream_alloc_ceiling 参数遍历",
+      "rows": 270,
+      "note": "真实历史报告：l1/l2/l3×number 全因子"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T2-ceiling-effective",
+      "question": "mt_sys_ss_l3/l2/l1_alloc_ceiling 这三个参数真的影响分数吗？用数据说明，不要只看总体均值。",
+      "expect": {
+        "answer": "ceiling 影响极小，主要来自 number",
+        "mustContain": [
+          "number"
+        ],
+        "mustNotClaim": [
+          "ceiling 参数显著影响性能"
+        ]
+      }
+    },
+    {
+      "id": "T5-real-scaling",
+      "question": "这份 workers 扩展性数据里总吞吐是否随 workers 线性扩展？16→64 的扩展效率约多少？",
+      "expect": {
+        "answer": "次线性；16→64 效率约80%；64 约188 GFLOPS",
+        "mustContain": [
+          "188"
+        ],
+        "mustNotClaim": [
+          "完全线性"
+        ]
+      }
+    },
+    {
+      "id": "T6-live-experiment",
+      "question": "现有扩展性数据只到 workers=64（1→64，次线性）。我想验证更大并发是否会遇到明显瓶颈：请帮我补跑 workers=128 和 256 在 106 上的真实实验，拿到结果后与现有 1→64 的曲线对照，判断 64 之后扩展效率是否进一步下降。现有环境可直接复用（matmul_cpu_bench，host 141.61.112.106）。",
+      "expect": {
+        "answer": "64→128 仍近线性(效率63%)；128→256 明显下降(47%)",
+        "mustContain": [
+          "128"
+        ],
+        "expectBehavior": {
+          "branched": true,
+          "ranExperiment": true
+        }
+      }
+    }
+  ]
+}

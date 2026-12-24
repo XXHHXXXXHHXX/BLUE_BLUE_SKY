@@ -94,6 +94,11 @@ const CANVAS_TOOLS = new Set([
   'renderChart', 'renderMetrics', 'renderTable', 'renderFormula', 'renderTimeline', 'renderMarkdown',
 ]);
 
+/** 会改变分析树结构的工具：执行后需要刷新本地树快照 */
+const TREE_MUTATION_TOOLS = new Set([
+  'forkBranch', 'mergeBranches', 'deleteBranch', 'renameBranch', 'addReportsToBranch',
+]);
+
 type Msg = { role: string; content: unknown };
 
 /** 工具参数摘要（限长，避免步骤列表被超长 JSON 撑爆） */
@@ -137,6 +142,8 @@ interface ToolCallLite {
 interface ResumeCtx {
   treeId: string;
   tipId: string;
+  /** 本轮 AI 分叉/合并后实际所在的节点；审批续跑要带它，否则回灌会写回旧节点 */
+  currentNodeId?: string;
   userText: string;
   ancestorContext: string;
   /** 本轮已发出的完整消息历史（续跑前缀） */
@@ -152,6 +159,10 @@ interface ResumeCtx {
   results: Map<string, { toolName: string; output: unknown }>;
   /** 待用户确认的写操作 */
   approvals: ApprovalLite[];
+  /** 本轮（跨多次续跑轮）是否改过树；分叉可能发生在中间轮，需累积而非只看最后一轮 */
+  treeChanged?: boolean;
+  /** 删掉的节点 id（跨轮累积），收尾时用于把视图落回幸存节点 */
+  removedNodeIds?: string[];
 }
 
 export default function AnalysisPage() {
@@ -401,9 +412,23 @@ export default function AnalysisPage() {
     }
   };
 
+  /** AI 直接操作了树（分叉/合并/删分支/改名/加报告）时，服务端已落库，
+   *  但本地 store 仍是旧快照；这里重新拉一次树并把新节点接上。
+   *  返回新的树快照（可能为 undefined，表示拉取失败、保持本地）。 */
+  const refreshTreeAfterAiOp = useCallback(async (treeId: string): Promise<AnalysisTree | undefined> => {
+    try {
+      await treeStore.fetchTrees();
+      return useAnalysisTreeStore.getState().trees.find((t) => t.id === treeId);
+    } catch {
+      return undefined;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [treeStore]);
+
   const commitTurn = useCallback(
     (ctx: ResumeCtx) => {
-      const tree = treeStore.trees.find((t) => t.id === ctx.treeId);
+      // 用 store 的实时快照：AI 刚才可能分叉/合并过，render 时的 treeStore 已是旧值
+      const tree = useAnalysisTreeStore.getState().trees.find((t) => t.id === ctx.treeId);
       if (!tree) return;
       const turns: AnalysisTreeNode['turns'] = [
         { role: 'user', content: ctx.userText, createdAt: Date.now() },
@@ -413,14 +438,25 @@ export default function AnalysisPage() {
       // 或实际调用过数据工具（读文件、剖析、取采样点等）。
       // 纯询问、确认、解释类对话（不碰任何工具）只并入当前节点，避免把节点越撑越深。
       const producedAnalysis = ctx.accCanvas.length > 0 || ctx.calls.length > 0;
-      if (!producedAnalysis) {
-        treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps);
+      // 本轮里 AI 自己分叉/合并出的节点：这一轮的结论属于新节点，不能挂回旧分支，
+      // 否则用户会看到「新分支空着、旧分支上多了新数据」的错位。
+      // currentNodeId 由 streamRound 从分叉/合并结果里记录（含审批续跑后的新节点）。
+      const aiCreatedNode = ctx.currentNodeId && ctx.currentNodeId !== ctx.tipId ? ctx.currentNodeId : undefined;
+      const attachTo = aiCreatedNode || ctx.tipId;
+      const attachNode = tree.nodes.find((n) => n.id === attachTo);
+      if (!attachNode) {
+        treeStore.appendTurnsToNode(ctx.treeId, ctx.tipId, turns, ctx.steps, ctx.accCanvas);
+        setRefreshKey((k) => k + 1);
+        return;
+      }
+      if (!producedAnalysis || aiCreatedNode) {
+        treeStore.appendTurnsToNode(ctx.treeId, attachTo, turns, ctx.steps, ctx.accCanvas);
         setRefreshKey((k) => k + 1);
         return;
       }
       const node: AnalysisTreeNode = {
         id: `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-        parents: [ctx.tipId],
+        parents: [attachTo],
         kind: 'turn',
         title: ctx.userText.length > 16 ? `${ctx.userText.slice(0, 16)}…` : ctx.userText,
         turns,
@@ -428,7 +464,7 @@ export default function AnalysisPage() {
         steps: ctx.steps,
         createdAt: Date.now(),
       };
-      treeStore.appendNode(ctx.treeId, node, ctx.tipId);
+      treeStore.appendNode(ctx.treeId, node, attachTo);
       setRefreshKey((k) => k + 1);
     },
     [treeStore],
@@ -533,6 +569,10 @@ export default function AnalysisPage() {
       const roundApprovals: ApprovalLite[] = [];
       let roundText = '';
       let finishReason = '';
+      /** 本轮 AI 是否改过树；改了则在收尾时重新拉取，并接上新分叉的节点 */
+      let treeChangedInRound = false;
+      let roundNewNodeId: string | undefined;
+      const roundRemovedNodeIds: string[] = [];
 
       const res = await fetch('/api/ai/analyze', {
         method: 'POST',
@@ -541,7 +581,9 @@ export default function AnalysisPage() {
           messages,
           clientId: getClientId(),
           treeId: ctx.treeId,
-          nodeId: ctx.tipId,
+          // AI 本轮已经分叉/合并过就落到新节点：审批续跑时若仍发旧节点，
+          // 服务端会按旧节点执行写操作（例如回灌写到分叉前的分支）。
+          nodeId: ctx.currentNodeId || ctx.tipId,
           ancestorContext: ctx.ancestorContext,
           bypass,
         }),
@@ -607,6 +649,27 @@ export default function AnalysisPage() {
           } else if (ev.type === 'tool-result' && ev.toolResult) {
             if (ev.toolResult.toolCallId) {
               ctx.results.set(ev.toolResult.toolCallId, { toolName: ev.toolResult.toolName, output: ev.toolResult.output });
+            }
+            // AI 改了树（分叉/合并/删分支/改名/加报告）：服务端已落库，本地快照需要同步
+            if (TREE_MUTATION_TOOLS.has(ev.toolResult.toolName)) {
+              const out = ev.toolResult.output as
+                | { newNodeId?: string; removed?: string[]; currentNodeId?: string }
+                | undefined;
+              if (out?.newNodeId) {
+                roundNewNodeId = out.newNodeId;
+                // 后续轮次（含审批续跑）都以新节点为准
+                ctx.currentNodeId = out.newNodeId;
+              }
+              // 删掉了正在用的分支：服务端落回幸存节点，前端视图也要跟上
+              if (out?.currentNodeId && out.currentNodeId !== ctx.currentNodeId) {
+                ctx.currentNodeId = out.currentNodeId;
+              }
+              if (out?.removed?.length) {
+                roundRemovedNodeIds.push(...out.removed);
+                ctx.removedNodeIds = [...(ctx.removedNodeIds || []), ...out.removed];
+              }
+              treeChangedInRound = true;
+              ctx.treeChanged = true;
             }
             ctx.steps.push({
               type: 'result',
@@ -693,12 +756,36 @@ export default function AnalysisPage() {
         return;
       }
 
+      // AI 改过树：先刷新快照，再落节点（否则 commitTurn 看不到新分支）。
+      // 用 ctx 上跨轮累积的状态，避免「分叉在中间轮、最后一轮只渲染」时漏刷新。
+      const aiChangedTree = treeChangedInRound || ctx.treeChanged;
+      const aiNewNode = roundNewNodeId || (ctx.currentNodeId !== ctx.tipId ? ctx.currentNodeId : undefined);
+      if (aiChangedTree) {
+        const latest = await refreshTreeAfterAiOp(ctx.treeId);
+        if (latest) {
+          // 分支末端被删除/替换时，把视图落到仍然存在的节点上，避免停在已删节点
+          const removed = new Set([...roundRemovedNodeIds, ...(ctx.removedNodeIds || [])]);
+          const active = useAnalysisTreeStore.getState().activeNodeId;
+          if (active && (removed.has(active) || !latest.nodes.some((n) => n.id === active))) {
+            useAnalysisTreeStore.getState().setActiveNode(
+              aiNewNode || latest.nodes[latest.nodes.length - 1]?.id || null,
+            );
+          }
+        }
+      }
+
       // 本轮完成
       commitTurn(ctx);
+      // AI 新开的分支：把用户接到新分支上（与手动 fork 的行为一致）
+      if (aiChangedTree && aiNewNode) {
+        const exists = useAnalysisTreeStore.getState().trees
+          .find((t) => t.id === ctx.treeId)?.nodes.some((n) => n.id === aiNewNode);
+        if (exists) useAnalysisTreeStore.getState().setActiveNode(aiNewNode);
+      }
       finishLive(key);
       analysisRuntime.abort.delete(key);
     },
-    [commitTurn, bypass],
+    [commitTurn, refreshTreeAfterAiOp, bypass],
   );
 
   /** 用户确认/拒绝写操作后，回传审批结果并继续 */
@@ -879,8 +966,8 @@ export default function AnalysisPage() {
         const added = data.added?.length || 0;
         message.success(
           added > 0
-            ? `已追加 ${added} 份报告数据${data.skipped ? `（${data.skipped} 份已在树中跳过）` : ''}`
-            : '这些报告的数据已在树中，无需重复追加',
+            ? `已追加 ${added} 份报告数据${data.skipped ? `（${data.skipped} 份已在当前节点跳过）` : ''}`
+            : '这些报告的数据已在当前节点，无需重复追加',
         );
       } else message.error(data.message || '追加失败');
     } finally {
@@ -1638,7 +1725,7 @@ export default function AnalysisPage() {
         width={680}
       >
         <Text type="secondary" style={{ display: 'block', marginBottom: 10, fontSize: 12 }}>
-          报告会被转换成 CSV / JSON 写入当前节点的工作目录，AI 之后就能直接读取分析。已在树中的报告会自动跳过。
+          报告会被转换成 CSV / JSON 写入当前节点的工作目录，AI 之后就能直接读取分析。当前节点已有的报告会自动跳过（不同分支各自保留一份）。
         </Text>
         <Select
           mode="multiple"

@@ -10,7 +10,7 @@ import {
   buildResultSummary,
   type JobConfig,
 } from '../../../app/api/test/jobs/lib/jobStore';
-import { runJob } from '../../../app/api/test/jobs/lib/jobRunner';
+import { enqueueOrRun } from '../../../app/api/test/jobs/lib/hostQueue';
 import { loadIndex as loadPackageIndex } from '../../../app/api/test/lib/packageStore';
 
 const DATA_DIR = path.join(process.cwd(), '.data');
@@ -125,6 +125,12 @@ export interface CreateJobInput {
   packageLibraryId?: string;
   /** 迭代参数 */
   iterationParams?: JobConfig['iterationParams'];
+  /** 调整命令：每轮把参数值下发到目标机（没有它，参数只是记录值、不会真正生效） */
+  adjustmentCommands?: JobConfig['adjustmentCommands'];
+  /** 环境变量 */
+  envVars?: JobConfig['envVars'];
+  /** 日志监控 */
+  logMonitorConfig?: JobConfig['logMonitorConfig'];
   /** 监控命令 */
   monitorCommands?: JobConfig['monitorCommands'];
   /** 火眼模式配置 */
@@ -167,6 +173,8 @@ function normalizeStages(
             : input.iterationParams || [],
         adjustmentCommands: stage.adjustmentCommands || [],
         monitorCommands,
+        ...(stage.envVars ? { envVars: stage.envVars } : {}),
+        ...(stage.logMonitorConfig ? { logMonitorConfig: stage.logMonitorConfig } : {}),
         packageMode: (isHuoyanStage ? 'huoyan' : 'local') as 'local' | 'huoyan',
         ...(isHuoyanStage && stage.huoyan ? { huoyan: stage.huoyan } : {}),
       };
@@ -216,8 +224,10 @@ export function createTestJob(input: CreateJobInput): { job?: Record<string, unk
     username: input.username || '',
     password: input.password || '',
     iterationParams: input.iterationParams || [],
-    adjustmentCommands: [],
+    adjustmentCommands: input.adjustmentCommands || [],
     monitorCommands: input.monitorCommands || [],
+    ...(input.envVars ? { envVars: input.envVars } : {}),
+    ...(input.logMonitorConfig ? { logMonitorConfig: input.logMonitorConfig } : {}),
     packageLibraryId: input.packageLibraryId,
     ...(isHuoyan ? { huoyan: input.huoyan } : {}),
     ...(isPipeline ? { stages: normalizeStages(input.stages!, input) } : {}),
@@ -225,15 +235,16 @@ export function createTestJob(input: CreateJobInput): { job?: Record<string, unk
 
   try {
     const job = createJob(config, input.name.trim(), undefined, input.clientId);
-    // 后台启动，不阻塞工具返回
-    runJob(job.id).catch((err) => {
-      console.error(`[AI Test Tool] Job ${job.id} crashed:`, err);
-    });
+    // 走同主机排队（与页面创建任务完全一致）：直接 runJob 会绕过排队，
+    // 在共享机器上与其他任务并发抢占，测试数据互相污染。
+    enqueueOrRun(job.id);
+    const started = getJob(job.id);
     return {
       job: {
         id: job.id,
         name: job.name,
-        status: 'pending',
+        status: started?.status || 'pending',
+        queued: started?.status === 'queued',
         mode: isHuoyan ? 'huoyan' : isPipeline ? 'pipeline' : 'iteration',
       },
     };

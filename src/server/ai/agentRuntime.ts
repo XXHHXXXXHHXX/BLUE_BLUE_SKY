@@ -91,6 +91,9 @@ export interface AgentRunInput {
   workspaceRoot?: string;
   /** 能力场景：数据分析页传 'analysis'，注册画布/数据剖析等专用工具；不传=通用助手 */
   capability?: ToolCapability;
+  /** 数据分析页当前树/节点：树操作与实验工具据此定位分支 */
+  treeId?: string;
+  nodeId?: string;
 }
 
 /**
@@ -107,6 +110,8 @@ export async function runAgentStream(input: AgentRunInput): Promise<ReadableStre
     extraSystem: input.extraSystem,
     workspaceRoot: input.workspaceRoot,
     capability: input.capability,
+    treeId: input.treeId,
+    nodeId: input.nodeId,
   });
 }
 

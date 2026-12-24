@@ -11,7 +11,7 @@
  */
 import { z } from 'zod';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
-import type { AiToolSpec } from '../ai/pluginTypes';
+import type { AiToolSpec, AiToolContext } from '../ai/pluginTypes';
 import { sanitizeToolOutput } from '../ai/agentRuntime';
 
 /** 把 zod schema 转成 pi 需要的 JSON Schema 对象 */
@@ -50,7 +50,10 @@ export interface PiToolSet {
  * `clientSide` / 需审批的工具也给了 execute 实现（返回一条「未执行」结果），
  * 正常路径走不到：`beforeToolCall` 会先拦截并终止本轮。
  */
-export function buildPiTools(specs: AiToolSpec[], clientId?: string): PiToolSet {
+export function buildPiTools(
+  specs: AiToolSpec[],
+  ctx: AiToolContext,
+): PiToolSet {
   const tools: AgentTool<any>[] = specs.map((spec) => {
     const needsServerExecute = !spec.clientSide && !!spec.execute;
     return {
@@ -70,7 +73,7 @@ export function buildPiTools(specs: AiToolSpec[], clientId?: string): PiToolSet 
         try {
           const args = (params || {}) as Record<string, unknown>;
           console.log(`[AI Agent] 工具调用: ${spec.name}`, args);
-          const output = await spec.execute!(args, { clientId });
+          const output = await spec.execute!(args, ctx);
           const safe = sanitizeToolOutput(output);
           return {
             content: [{ type: 'text', text: toText(safe) }],
