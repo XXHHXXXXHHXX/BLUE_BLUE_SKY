@@ -260,6 +260,13 @@ function createMapper(state: {
         const message = event.message;
         if (message.role === 'assistant') {
           const reason = message.stopReason === 'toolUse' ? 'tool-calls' : message.stopReason;
+          // pi 把供应商报错塞在 message.errorMessage（agent-loop 的 message_end/turn_end），
+          // 这里不显式透出的话前端只看到空回答 + finishReason=error，根本不知道原因
+          // （实测大段代码生成时命中供应商限制，排查全靠这句明文）。
+          if (reason === 'error' && message.errorMessage) {
+            console.warn(`[AI Agent] 供应商返回错误: ${message.errorMessage}`);
+            send({ type: 'error', error: message.errorMessage });
+          }
           send({ type: 'step-finish', finishReason: reason });
         }
         return;
