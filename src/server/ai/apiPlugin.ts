@@ -18,7 +18,7 @@ const METHOD = z.enum(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
 
 /** 拼接 base + path，并合并 query */
 function buildUrl(baseUrl: string, path: string, query?: Record<string, unknown>): string {
-  let p = String(path || '').trim();
+  const p = String(path || '').trim();
   // 绝对 URL 原样使用（极少数场景，如外部服务）；否则拼 base
   const isAbsolute = /^https?:\/\//i.test(p);
   const url = isAbsolute ? new URL(p) : new URL(p.startsWith('/') ? p : `/${p}`, baseUrl);
