@@ -27,7 +27,8 @@ const getArg = (name, def) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : def;
 };
 
-const spec = JSON.parse(fs.readFileSync(new URL('./tasks.json', import.meta.url), 'utf8'));
+const tasksFile = getArg('tasks', '');
+const spec = JSON.parse(fs.readFileSync(tasksFile ? path.resolve(tasksFile) : new URL('./tasks.json', import.meta.url), 'utf8'));
 const baseUrl = getArg('url', spec.baseUrl).replace(/\/+$/, '');
 const outDir = getArg('out', new URL('./runs', import.meta.url).pathname);
 const onlyTask = getArg('task', '');
@@ -174,6 +175,16 @@ function behaviorMetrics(record) {
   const branches = callNames.filter((n) => ['forkBranch', 'mergeBranches', 'deleteBranch'].includes(n));
   const experimentCalls = record.toolCalls.filter((c) => c.tool === 'runExperiment');
   const customMonitor = experimentCalls.some((c) => Array.isArray(c.input?.monitorCommands) && c.input.monitorCommands.length > 0);
+  // AI 自己通过 callApi 新建监控配置模板（POST /api/test/configs 且 configType=monitor）
+  const createdMonitorTemplate = record.toolCalls.some((c) => {
+    if (c.tool !== 'callApi') return false;
+    const inp = c.input || {};
+    const method = String(inp.method || '').toUpperCase();
+    const p = String(inp.path || '');
+    const body = inp.body || {};
+    return method === 'POST' && /\/api\/test\/configs\b/.test(p) && body?.configType === 'monitor';
+  });
+  const renderedChart = callNames.some((n) => ['renderChart', 'renderMetrics', 'renderTable'].includes(n));
   const dataTools = callNames.filter((n) => ['listDataFiles', 'profileData', 'readFile', 'runShell', 'renderChart', 'renderMetrics', 'renderTable', 'renderMarkdown', 'getReportDetail', 'getReportDataPoints'].includes(n));
   return {
     toolCount: record.toolCalls.length,
@@ -182,6 +193,8 @@ function behaviorMetrics(record) {
     experimentCallCount: experimentCalls.length,
     branched: branches,
     wroteCustomMonitor: customMonitor,
+    createdMonitorTemplate,
+    renderedChart,
     dataToolCalls: dataTools.length,
     textChars: record.text.length,
     rounds: record.rounds,
@@ -232,10 +245,19 @@ function score(record, task) {
   const mustNotClaim = (exp.mustNotClaim || []).map((k) => ({ key: k, hit: claimedAffirmatively(text, k) }));
   const missing = mustContain.filter((x) => !x.hit).map((x) => x.key);
   const violated = mustNotClaim.filter((x) => x.hit).map((x) => x.key);
+  // 行为断言：expectBehavior 中要求为 true 的项必须实际发生
+  const behavior = behaviorMetrics(record);
+  const expBeh = exp.expectBehavior || {};
+  const behaviorMiss = [];
+  if (expBeh.branched && !behavior.branched.length) behaviorMiss.push('branched');
+  if (expBeh.ranExperiment && !behavior.ranExperiment.length) behaviorMiss.push('ranExperiment');
+  if (expBeh.wroteCustomMonitor && !behavior.wroteCustomMonitor) behaviorMiss.push('wroteCustomMonitor');
+  if (expBeh.createdMonitorTemplate && !behavior.createdMonitorTemplate) behaviorMiss.push('createdMonitorTemplate');
+  if (expBeh.renderedChart && !behavior.renderedChart) behaviorMiss.push('renderedChart');
   return {
     containsScore: mustContain.length ? (mustContain.length - missing.length) / mustContain.length : 1,
-    missing, violated,
-    pass: missing.length === 0 && violated.length === 0,
+    missing, violated, behaviorMiss,
+    pass: missing.length === 0 && violated.length === 0 && behaviorMiss.length === 0,
   };
 }
 
@@ -264,8 +286,8 @@ for (const task of spec.tasks) {
   const file = path.join(outDir, `${task.id}-${Date.now()}.json`);
   fs.writeFileSync(file, JSON.stringify(entry, null, 2));
   console.log(`用时 ${(entry.elapsedMs / 1000).toFixed(1)}s · ${behavior.rounds} 轮 · 工具 ${behavior.toolCount} 次 ${behavior.tools.join(',')}`);
-  console.log(`行为：派实验=${behavior.ranExperiment.length} 分叉合并=${behavior.branched.length} 自写监控=${behavior.wroteCustomMonitor}`);
-  console.log(`评分：pass=${s.pass} 缺=${s.missing.join('|') || '-'} 违规=${s.violated.join('|') || '-'}`);
+  console.log(`行为：派实验=${behavior.ranExperiment.length} 分叉合并=${behavior.branched.length} 自写监控=${behavior.wroteCustomMonitor} 建模板=${behavior.createdMonitorTemplate} 画图=${behavior.renderedChart}`);
+  console.log(`评分：pass=${s.pass} 缺=${s.missing.join('|') || '-'} 违规=${s.violated.join('|') || '-'} 行为缺=${s.behaviorMiss.join('|') || '-'}`);
   console.log(`回答（前 600 字）：${(record.text || '').slice(0, 600).replace(/\n/g, ' ')}`);
   console.log(`原始记录：${file}`);
 }
