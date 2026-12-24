@@ -74,10 +74,28 @@ RMW 写回。四种写语义、七种粒度、三种指令全部丢过 → 根�
 - 用途：写用户态跨核 store 可见性/MCS 锁/rq_lock 争用复现程序、编译、跑 perf 采 DDRC/HHA/L3。
 
 ### 2) vmcore 存档机 `vmcore-195`（只读，用 remoteExec 读命令 / remoteGet 读文件）
-- `/data` 下 2.1T 归档：`00_vmcore_crash_playbook.md`（60 案速查）、各案 vmcore + 匹配 vmlinux +
+- `/data` 下 2.1T 归档：`00_vmcore_crash_playbook.md`（60 案台账/速查）、各案 vmcore + 匹配 vmlinux +
   vmcore-dmesg.txt。`/data/vmlinux/file/` 存放各内核版本 vmlinux。
-- 用 `crash vmlinux vmcore -c "bt -a"` / `p &((struct rq *)cpu_rq(N))->lock` 等读命令分析。
-- **只读**：remoteExec 只允许读类白名单命令；remoteGet 读文件；远程写一律拒绝。
+- **只读**：remoteExec 只允许读类白名单命令；remoteGet 读文件；远程写一律拒绝（`> file` / rm / gcc 等一律拦）。
+
+#### ★ 真实崩溃现场（现成、可直接分析，优先用它做根因佐证）
+`/data/hard_lockup/vmcore-20261114-004311-hard_lockup/vmcore`（522M）
+- 匹配 vmlinux：`/data/vmlinux/file/vmlinux-4.19.90-89.17.v2401.ky10`
+- 纯文本 dmesg：`/data/hard_lockup/vmcore-dmesg-20261114-004311-hard_lockup.txt`（**先读它，不用 crash 就能拿到 90% 证据**）
+- 现场：kernel 4.19.90-89.17，uptime 8871s，**7 个 CPU（4,8,9,10,13,15,17）同一毫秒 hard LOCKUP**，
+  全部 `pc: queued_spin_lock_slowpath+0x204/0x3c8`，最后 `Kernel panic - not syncing: Hard LOCKUP`。
+  这是与 S01 同族（F1 × 锁位点）的真实案例。
+- 分析入口（按性价比）：
+  1) **先 remoteGet 读 dmesg 文本**，grep `hard LOCKUP`/`queued_spin_lock_slowpath`/`x20`/`Call trace`，
+     直接拿 7 个 CPU 的寄存器与调用栈 —— 快、无 crash 启动开销。
+  2) 需要看锁字/MCS 链再用 crash。**crash 加载这个 522M dump 约需 4~5 分钟**（别用短 timeout，
+     用 `timeout 520` + remoteExec timeoutMs 拉满；一次加载里连跑多条命令，不要反复加载）。
+     典型命令（CPU 用 `-c`）：
+     `crash -s <vmlinux> <vmcore> -c "bt -c 4; bt -c 8; p ((struct rq *)cpu_rq(4))->lock"`
+- 判据（报告 §5）：qspinlock 锁字 `x20 & 0xff == 0x01`（locked+pending 都=1，idx=0 属主丢失）；
+  调用链 23/24 走 `load_balance→find_busiest_group→update_nohz_stats→update_blocked_averages→rq_lock`；
+  x6=&rq->lock 逐核 stride=0xa0000。详见报告 §5（414-540 行）。
+- 其他案：`/data/hard_lockup/` 下还有农行/宁波/中央国债/广发/北京银行等多案，目录可能含空格（用引号）。
 
 ## 六、复现思路（写用户态代码，在 252 上跑）
 
