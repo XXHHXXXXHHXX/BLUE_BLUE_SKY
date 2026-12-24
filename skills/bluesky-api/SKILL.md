@@ -71,10 +71,12 @@ callApi({
 
 ### 拓扑与版本——`/api/topologies`、`/api/topology`
 - `GET /api/topologies` 列表；`POST {name,description?,copyFromId?}` 新建；`GET/POST/PATCH/DELETE /api/topologies/{id}`
-- `POST /api/topologies/{id}/switch` 切换；`POST .../reset` 重置；`GET/POST/DELETE .../bmc` BMC 配置
-- 版本：`GET /api/topologies/{id}/versions?summary=true`；`POST {data,label,notes?}` 存版本；
-  `POST /api/topologies/{id}/versions/{versionId}/rollback` 回滚；`POST .../versions/auto {data}` 自动存
-- 当前拓扑便捷接口：`GET/POST /api/topology`、`POST /api/topology/reset`、`/api/topology/versions...`
+- `POST /api/topologies/{id}/switch` 切换；`POST .../reset` 重置；`GET/POST/DELETE .../bmc` 拓扑级 BMC 配置
+- 版本（指定拓扑）：`GET /api/topologies/{id}/versions?summary=true`；`POST {data,label,notes?}` 存版本；
+  `PATCH/DELETE /api/topologies/{id}/versions/{versionId}` 改元数据/删单版本；`DELETE .../versions` 清空；
+  `POST .../versions/{versionId}/rollback` 回滚；`POST .../versions/auto {data}` 自动存（无改动返回 unchanged）
+- 当前拓扑（单数，操作"正在用的那个"）：`GET/POST /api/topology`、`POST /api/topology/reset`、
+  `GET/POST/DELETE /api/topology/versions`、`PATCH/DELETE /api/topology/versions/{id}`、`POST .../rollback`
 
 ### 会话 / 火眼 / 监控 / BMC
 - `GET /api/test/sessions?kind=bmc|ssh|all`；`POST {kind,session}`；`DELETE?kind=&id=`

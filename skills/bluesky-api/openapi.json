@@ -280,10 +280,29 @@
       "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
       "post": { "summary": "重置为默认", "responses": { "200": { "description": "{success}" } } }
     },
+    "/api/topologies/{id}/bmc": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "get": { "summary": "读取拓扑级 BMC 配置", "responses": { "200": { "description": "{success, data: BMCConfig|null}" } } },
+      "post": { "summary": "保存拓扑级 BMC 配置", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["config"], "properties": { "config": { "type": "object", "description": "BMCConfig: {ip/username/password...}" } } } } } }, "responses": { "200": { "description": "{success, data}" } } },
+      "delete": { "summary": "删除拓扑级 BMC 配置", "responses": { "200": { "description": "{success}" } } }
+    },
     "/api/topologies/{id}/versions": {
       "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
       "get": { "summary": "版本历史", "parameters": [{ "name": "summary", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data[]}" } } },
-      "post": { "summary": "保存版本", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["data", "label"], "properties": { "data": { "type": "object" }, "label": { "type": "string" }, "notes": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, data}" } } }
+      "post": { "summary": "保存版本", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["data", "label"], "properties": { "data": { "type": "object" }, "label": { "type": "string" }, "notes": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, data}" } } },
+      "delete": { "summary": "清空版本历史", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topologies/{id}/versions/auto": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "自动保存(覆盖最新自动版本)", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, data} 或 {success, unchanged:true, data}" } } }
+    },
+    "/api/topologies/{id}/versions/{versionId}": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+        { "name": "versionId", "in": "path", "required": true, "schema": { "type": "string" } }
+      ],
+      "patch": { "summary": "改版本元数据(标签/备注)", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "label": { "type": "string" }, "notes": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success, data}" } } },
+      "delete": { "summary": "删除单个版本", "responses": { "200": { "description": "{success}" } } }
     },
     "/api/topologies/{id}/versions/{versionId}/rollback": {
       "parameters": [
@@ -291,6 +310,27 @@
         { "name": "versionId", "in": "path", "required": true, "schema": { "type": "string" } }
       ],
       "post": { "summary": "回滚到版本", "responses": { "200": { "description": "{success, data}" } } }
+    },
+    "/api/topology": {
+      "get": { "summary": "获取当前拓扑", "responses": { "200": { "description": "{success, data, meta:{currentId}}" } } },
+      "post": { "summary": "保存当前拓扑数据", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "description": "完整 TopologyExportData（自动写 exportTime）" } } } }, "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topology/reset": {
+      "post": { "summary": "重置当前拓扑为默认", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topology/versions": {
+      "get": { "summary": "当前拓扑版本历史", "parameters": [{ "name": "summary", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data, meta:{topologyId}}" } } },
+      "post": { "summary": "为当前拓扑保存版本", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "label": { "type": "string" }, "notes": { "type": "string" }, "data": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, data}" } } },
+      "delete": { "summary": "清空当前拓扑版本历史", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topology/versions/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "patch": { "summary": "改当前拓扑某版本元数据", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "label": { "type": "string" }, "notes": { "type": "string" } } } } } }, "responses": { "200": { "description": "{success}" } } },
+      "delete": { "summary": "删除当前拓扑某版本", "responses": { "200": { "description": "{success}" } } }
+    },
+    "/api/topology/versions/{id}/rollback": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "post": { "summary": "回滚当前拓扑到版本", "responses": { "200": { "description": "{success}" } } }
     },
     "/api/test/sessions": {
       "get": { "summary": "读取会话", "parameters": [{ "name": "kind", "in": "query", "required": true, "schema": { "type": "string", "enum": ["bmc", "ssh", "all"] } }], "responses": { "200": { "description": "{success, sessions|bmc,ssh}" } } },
@@ -312,7 +352,8 @@
       "post": { "summary": "更新监控轮询", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "isPolling": { "type": "boolean" }, "pollInterval": { "type": "number" } } } } } }, "responses": { "200": { "description": "{success}" } } }
     },
     "/api/bmc/sensors": {
-      "get": { "summary": "读 BMC sensor", "parameters": [{ "name": "topologyId", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data[]}" } } }
+      "get": { "summary": "读 BMC sensor", "parameters": [{ "name": "topologyId", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "{success, data[]}" } } },
+      "post": { "summary": "按名/按配置取 sensor（优先 bmcConfig）", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "topologyId": { "type": "string" }, "sensorName": { "type": "string" }, "bmcConfig": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, data[]|data}；单 sensor 未找到 404 {availableSensors}" } } }
     },
     "/api/bmc/test": {
       "post": { "summary": "测 BMC 连接", "requestBody": { "content": { "application/json": { "schema": { "type": "object", "required": ["config"], "properties": { "config": { "type": "object" } } } } } }, "responses": { "200": { "description": "{success, message}" } } }
