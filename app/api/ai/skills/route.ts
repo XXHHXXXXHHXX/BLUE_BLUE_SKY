@@ -7,7 +7,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
-import { listSkills, setSkillEnabled, SKILLS_DIR } from '../../../../src/server/ai/skillRegistry';
+import { listSkills, setSkillEnabled, SKILLS_DIR, BUNDLED_SKILLS_DIR } from '../../../../src/server/ai/skillRegistry';
 
 export async function GET() {
   try {
@@ -16,6 +16,7 @@ export async function GET() {
       success: true,
       skills,
       skillsDir: SKILLS_DIR,
+      bundledSkillsDir: BUNDLED_SKILLS_DIR,
       diagnostics,
       enabledCount: skills.filter((s) => s.enabled).length,
     });

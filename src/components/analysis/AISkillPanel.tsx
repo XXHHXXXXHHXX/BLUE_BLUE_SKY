@@ -102,8 +102,9 @@ const AISkillPanel: React.FC<AISkillPanelProps> = ({ open, onClose }) => {
         message="技能如何生效"
         description={
           <div style={{ fontSize: 12 }}>
-            在 <Text code>{skillsDir || '.data/skills/'}</Text> 下新建 <Text code>&lt;名称&gt;/SKILL.md</Text>
-            （frontmatter 写 name 与 description，正文写具体步骤）。启用后技能的名称与描述会进入 system prompt，
+            新增技能：在 <Text code>{skillsDir || '.data/skills/'}</Text> 下新建 <Text code>&lt;名称&gt;/SKILL.md</Text>
+            （frontmatter 写 name 与 description，正文写具体步骤；大块资料放同目录 <Text code>references/</Text> 下，AI 按需读取）。
+            随仓库自带的默认技能在 <Text code>skills/</Text> 下。启用后技能的名称与描述会进入 system prompt，
             <b>AI 自行判断任务是否匹配、匹配时才读取全文并照做</b>；禁用则完全不暴露给模型。
           </div>
         }

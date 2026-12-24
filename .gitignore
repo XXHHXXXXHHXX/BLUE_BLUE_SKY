@@ -57,6 +57,9 @@ tsconfig.tsbuildinfo
 .data/ai-workspace/
 .data/analysis-trees.json
 .data/analysis-workspaces/
+# 用户运行时新增的 skill（默认 skill 随仓库发布在根 skills/）
+.data/skills/
+.data/ai-skill-state.json
 
 # codegraph index cache
 .codegraph/
