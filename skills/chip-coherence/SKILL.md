@@ -1,0 +1,94 @@
+---
+name: chip-coherence
+description: "Kunpeng920(CPU-X) 芯片级缓存一致性缺陷——内核 rq->lock 临界区写静默丢失导致 hard lockup/NULL deref/list BUG 的根因分析与复现指南。当要分析内核崩溃 vmcore、定位多 CPU 同期 hard LOCKUP、排查 rq->lock/qspinlock 僵尸锁、写用户态跨核 store 可见性复现代码、采集 SOC 级 perf（L3/DDRC/HHA-MATA）、判定 F1–F5 家族归属时使用。触发词：芯片一致性、rq->lock、qspinlock、hard LOCKUP、store 丢失、xchg_tail、MCS 链、僵尸锁、vmcore、crash、perf ddrc、HHA、MATA、L3、Kunpeng、CPU-X、48-71。"
+---
+
+# 芯片一致性缺陷（CPU-X 临界区写丢失）分析与复现指南
+
+这是一份「已有一份极其详尽的根因分析报告 + 真实崩溃现场 + 真实复现分析机」的实战指南。
+目标：让蓝天能读懂现场证据、在分析机上写用户态代码尝试复现、采集 SOC 级 perf 佐证，
+最终定位「临界区内一笔内存写为何会静默丢失」。
+
+## 一、先读什么（按需加载）
+
+- 完整分析报告（强烈建议先读）：`readSkill file=references/problem-analysis-report.txt`
+  —— 这是一份 2026-12 的 56 案家族分析，含结论摘要、F1–F5 判据、四类致命形态、S01 个案深剖、
+  24 CPU 锁字表、MCS 链验证法、复现用例集评估、结论与下一步验证动作。**先读它再动手。**
+- SOC 级 perf 事件表（采集指标的中文解释）：
+  - `references/ddrc-events.csv`  —— DDRC（内存控制器）PMU 事件 0x00–0xFF
+  - `references/l3-events.csv`    —— L3 缓存 CPIPE/SPIPE 事件
+  - `references/hha-mata-events.csv` —— HHA（MATA，连接 L3 与 DDRC 的一致性管理模块）事件
+    （含 ReadS/ReadE/CleanUnique/WriteUnique/BackInvalid 等一致性维护操作）
+- 采集脚本：`references/generate_all.sh`（-m data/csv/tma，-c l3/hha/pa/ddrc），
+  `references/tracetag.sh`（按 tracetag 过滤读/写/atomic 请求），
+  `references/perf_{l3,ddrc,hha}_general.sh`（各模块 perf 封装）。
+
+## 二、核心结论（一句话）
+
+CPU-X（Kunpeng920，MIDR=0x481FD010）平台的**临界区内内存写会以极低概率静默丢失**，
+未生效于全局一致性域 → 留下锁字残留（僵尸锁）/链表断链/计数器失配 → 运行时代码消费失配值
+→ 以 hard lockup 锁风暴 / NULL 解引用 / list BUG 三种形态引爆整机。
+
+**关键机制（S01 现场，必记）**：
+- 24 个 CPU（48–71）同一毫秒卡死在 `queued_spin_lock_slowpath`。
+- 23 个走负载均衡路径 `newidle_balance → load_balance → find_busiest_group → update_nohz_stats →
+  update_blocked_averages → rq_lock`（跨核取远端 rq->lock，这是 rq->lock 跨核写最频繁的点）。
+- 第 24 个（CPU 60 idle swapper）走 scheduler_tick 抢本核锁。
+- **决定性证据**：24 把锁全部 `locked=1, pending=1, idx=0`——队列只有自己一个元素，
+  属主既不在崩溃 CPU 中、也不在排队，锁被「不可能再释放的持有者」攥住 = 锁属主已丢失。
+
+## 三、判据（F1–F5，判定是否同族）
+
+- **F1** CPU-X 平台（MIDR=0x481FD010，BOARD-E*/OEM-10 系列）；
+- **F2** 丢失发生在单 CPU 临界区内的写（持锁状态下，中途无其他 CPU 介入改该数据结构）；
+- **F3** 程序序相邻的其他 store 正常落地（排除「整段没执行」「被编译器优化掉」）；
+- **F4** 运行期无 MCE/EDAC/RAS 前驱（排除内存硬件/ECC 报错）；
+- **F5** 运行时代码曾消费丢失前/后的值（证明丢失在运行期真实生效，不是转储伪影）。
+
+一线 30 秒判据：**寄存器 x20 & 0xff == 0x01**（锁字低字节 locked+pending 都=1）。
+x0/x6 逐核不同 → 各抢各的锁；x6 = &rq->lock；相邻 CPU 的 rq 地址 stride = **0xa0000**（640KB）。
+
+## 四、写语义 × 粒度（排除「某条指令缺陷」）
+
+已观测的丢失覆盖：普通 store（8B/相邻双 u32/跨缓存行 32B 扇区/cpumask 位图）、
+释放 store（1B unlock 字节 stlrb）、原子交换写半（16bit xchg_tail，S01 即此类）、
+RMW 写回。四种写语义、七种粒度、三种指令全部丢过 → 根因在**写路径/缓存一致性子系统**，
+不在指令实现或编译器。**这也是为什么所有「查 MCE」的排查都得出否定结论。**
+
+## 五、可用资源
+
+### 1) 分析机 `analysis-252`（可写，用 remotePut/remoteExec）
+- Kunpeng920 128 核 4 NUMA（0-31/32-63/64-95/96-127，32 核/节点，与 S01 布局吻合），941G 内存。
+- 有 gcc 7.3、perf 4.19.90、crash、gdb。
+- 工作目录 `/root/chip_repro`（remotePut 写代码到这里，remoteExec 编译运行）。
+- 用途：写用户态跨核 store 可见性/MCS 锁/rq_lock 争用复现程序、编译、跑 perf 采 DDRC/HHA/L3。
+
+### 2) vmcore 存档机 `vmcore-195`（只读，用 remoteExec 读命令 / remoteGet 读文件）
+- `/data` 下 2.1T 归档：`00_vmcore_crash_playbook.md`（60 案速查）、各案 vmcore + 匹配 vmlinux +
+  vmcore-dmesg.txt。`/data/vmlinux/file/` 存放各内核版本 vmlinux。
+- 用 `crash vmlinux vmcore -c "bt -a"` / `p &((struct rq *)cpu_rq(N))->lock` 等读命令分析。
+- **只读**：remoteExec 只允许读类白名单命令；remoteGet 读文件；远程写一律拒绝。
+
+## 六、复现思路（写用户态代码，在 252 上跑）
+
+报告 §7 给了现成方向和已知差距，按优先级：
+
+1. **跨核 store 可见性**（最贴近根因，store_loss MODE0）：
+   CPU A 持锁写一个值 + release fence，CPU B 持同一把锁读，校验 B 是否看到 A 的写。
+   反复、大量、固定少量 cacheline slot、轮换 writer CPU，统计「丢失」次数。
+2. **MCS 排队锁 + store 丢失**（mcs_lock.h 思路）：用户态复刻内核 qspinlock 的 MCS 排队，
+   在 unlock 时对 tail 做原子写半（xchg_tail 对应），观察是否会 wedge（锁永不释放）。
+3. **同 cacheline / 32B 扇区 / cpumask 位图** 的多核并发写 + 校验（覆盖不同粒度）。
+4. **rq_lock 负载均衡争用**（若可跑内核模块或 ftrace）：制造远端 idle 核 + blocked load 持续变化。
+
+采集佐证：复现程序跑的同时，用 perf 采 DDRC/HHA 事件（尤其 HHA 的 ReadS/ReadE/CleanUnique/
+BackInvalid/WB 等一致性维护操作计数，以及 DDRC 的读写命令数），看异常是否与「本该落地的写没落地」相符。
+注意：**先探单轮耗时和稳态**，不要一上来全 CPU 满压（报告 S01 负载仅 4.83%，高负载反而不出 hard lockup）。
+
+## 七、纪律与边界
+
+- 报告结论置信上限是「平台硬件层 MEDIUM-HIGH」：软件转储看不到一致性域微状态，
+  突破需要硬件侧介入。蓝天应如实标注「这是推定，需硬件侧确认」。
+- 分析机可写、vmcore 机只读，严格遵守。不要在 vmcore 机上写任何东西（会破坏共享归档）。
+- 派长任务用 `nohup … &` 后台 + 轮询，别阻塞 SSH。
+- 每验证一个假设就 forkBranch 记一笔，多条假设对比后 mergeBranches，让用户看清研究路径。

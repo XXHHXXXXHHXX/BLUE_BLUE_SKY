@@ -60,6 +60,8 @@ tsconfig.tsbuildinfo
 # 用户运行时新增的 skill（默认 skill 随仓库发布在根 skills/）
 .data/skills/
 .data/ai-skill-state.json
+# 远程分析主机清单（含明文凭据）
+.data/remote-hosts.json
 
 # codegraph index cache
 .codegraph/

@@ -31,6 +31,7 @@ import { analysisTreePlugin } from './analysisTreePlugin';
 import { experimentPlugin } from './experimentPlugin';
 import { skillPlugin } from './skillPlugin';
 import { apiPlugin } from './apiPlugin';
+import { remotePlugin } from './remotePlugin';
 
 /** 报告查询插件 */
 const reportQueryPlugin: AiPlugin = {
@@ -266,4 +267,5 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   analysisTreePlugin,
   experimentPlugin,
   skillPlugin,
+  remotePlugin,
 ];

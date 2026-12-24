@@ -1,0 +1,256 @@
+0x00,MATA接收的操作数量
+0x01,MATA接收到的来自片外操作数量
+0x02,MATA接收到的来自本片跨Die操作数量
+0x03,MATA接收到的UB/CXL空间操作数量
+0x04,MATA接收到的writebackFull操作数量
+0x05,MATA接收到的writebackPtl操作数量
+0x06,MATA接收到的WriteEvictFull /WriteEvictZero/WriteEvictOrEvict操作数量
+0x07,MATA接收到的evict操作数量
+0x08,MATA接收到的ReadS操作数量
+0x09,MATA接收到的ReadE操作数量
+0x0A,MATA接收到的CleanUnique操作数量
+0x0B,MATA接收到的ReadOnce操作数量
+0x0C,MATA接收到的ReadNoSnp操作数量
+0x0D,MATA接收到的WriteUniqueFull操作数量
+0x0E,MATA接收到的WriteUniquePtl操作数量
+0x0F,MATA接收到的WriteNosnp操作数量
+0x10,MATA接收到的StashOnce操作数量
+0x11,MATA接收到的WriteUniqueStash操作数量
+0x12,MATA接收到的64B操作数量
+0x13,MATA接收到的CMO操作数量
+0x14,MATA接收到的POP操作数量
+0x15,MATA接收到的default slave操作数量
+0x16,MATA处理的prefetch drop操作数量
+0x17,MATA处理的WriteEvictFull /WriteEvictZero/WriteEvictOrEvict drop 操作数量
+0x18,MATA内部index冲突cancel操作数量
+0x19,保留
+0x1A,"MATA 通道0接收到的操作数量，支持按地址段统计，支持按某个或某组mstid（实际为{pmg,partid,ns}）统计，支持按某个mpamid统计，支持按tracetag统计"
+0x1B,"MATA 通道1接收到的操作数量，支持按地址段统计，支持按某个或某组mstid（实际为{pmg,partid,ns}）统计，支持按某个mpamid统计，支持按tracetag统计"
+0x1C,MATA读DDR 64B操作数量(不包含Mirror)，支持按地址段统计该DDR访问，支持按某个或某组mstid统计，支持按某个mpamid统计，支持按tracetag统计
+0x1D,"MATA写DDR 64B操作数量(不包含Mirror)，支持按地址段统计该DDR访问，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x1E,"MATA读DDR 128B操作数量(不包含Mirror)，支持按地址段统计该DDR访问，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x1F,"MATA写DDR 128B操作数量(不包含Mirror)，支持按地址段统计该DDR访问，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x20,"MATA Spill数量，支持按某个或某组mstid统计（支持scrid,不支持lpid）"
+0x21,"MATA Spill成功数量，支持按某个或某组mstid统计（支持scrid,不支持lpid）"
+0x22,MATA stash成功数量，支持按某个或某组mstid统计
+0x23,Backinvalid次数
+0x24,"MATA 通道2接收到的操作数量，支持按地址段统计，支持按某个或某组mstid（实际为{pmg,partid,ns}）统计，支持按某个mpamid统计，支持按tracetag统计"
+0x25,"MATA 通道3接收到的操作数量，支持按地址段统计，支持按某个或某组mstid（实际为{pmg,partid,ns}）统计，支持按某个mpamid统计，支持按tracetag统计"
+0x26,MATA接收到的Maintain请求操作数量
+0x27,MATA中rdata bypass成功数量
+0x28,压缩PFBUF：读到压缩数据Alloc次数
+0x29,压缩PFBUF：投机错误Alloc次数
+0x2A,压缩PFBUF：查询PB tag的次数
+0x2B,压缩PFBUF：命中PB并读的次数
+0x2C,压缩PFBUF：命中PB并Invalidate的次数
+0x2D,压缩PFBUF：替换PB，
+0x2E,MATA发出的retry数量，支持基于某个或某组tgtID进行事件统计
+0x2F,MATA发出的P-Grant数量，支持基于某个或某组tgtID进行事件统计
+0x30,保留
+0x31,MATA发出的Snoop数量
+0x32,MATA发出的片外 Snoop数量
+0x33,MATA发出的Remote Snoop
+0x34,MATA发出的Snoop Stash数量，按某个或某组mstid统计
+0x35,MATA接收到的Snprsp数量
+0x36,保留
+0x37,保留
+0x38,MATA RS升级或RPU回E态的次数
+0x39,MATA接收到的SnprspData flit数量
+0x3A,保留
+0x3B,MATA接收到的片外 Snprsp数量
+0x3C,MATA 执行DCT成功数量
+0x3D,MATA接收到的片外 Snprspdata数量
+0x3E,保留
+0x3F,保留
+0x40,目录查询次数
+0x41,目录清除次数
+0x42,目录命中次数(非CopyBack)
+0x43,保留
+0x44,目录allocate次数
+0x45,snp广播次数
+0x46,remote 目录命中次数
+0x47,remote 目录命中但statemiss次数
+0x48,remote 目录命中但datamiss次数
+0x49,目录命中ZVA的次数
+0x4A,模糊模式counter溢出次数
+0x4B,目录投机建立错误重新Allocate次数
+0x4C,homeselfsnp数量
+0x4D,remoteselfsnp数量
+0x4E,压缩Predictor：预测为压缩且成功次数
+0x4F,压缩Predictor：预测为压缩且失败次数
+0x50,压缩Predictor：预测为非压缩且成功
+0x51,压缩Predictor：预测为非压缩且失败
+0x52,MATA 读请求compdata分离数量
+0x53,MATA READE DMT数量
+0x54,MATA READS DMT数量
+0x55,PMU事件时间计数
+0x56,MATA 处理请求数据和并的数量
+0x57,MATA Cancel请求数据合并的数量
+0x58,IQ满的时间统计
+0x59,保留
+0x5A,PQ满的时间统计
+0x5B,DDR反压MATA的时间
+0x5C,返回txdat的数量包数量（64B）
+0x5D,返回txdat的数量包数量，并指定tgtid、tracetag和datasource数量（64B）
+0x5E,返回txdat Snprespdat的数据包数量，并指定tgtid、tracetag和datasource数量（64B）
+0x5F,保留
+0x60,目录建立为单CA，可配置为只看home，或只看Remote
+0x61,目录建立为两CA，可配置为只看home，或只看Remote
+0x62,目录建立为3 CA及以上（3为可配置值），可配置为只看home，或只看Remote
+0x63,目录建立为片内全CA，可配置为只看home，或只看Remote
+0x64,目录建立为跨片共享CA，可配置为且片内同时共享。
+0x65,写（RU/WU）命中目录为单CA，可配置为只看home，或只看Remote；可配置为只看IO的写，或只看CPU的写
+0x66,写（RU/WU）命中目录为两CA，可配置为只看home，或只看Remote；可配置为只看IO的写，或只看CPU的写
+0x67,写（RU/WU）命中目录为3 CA及以上（3为可配置），可配置为只看home，或只看Remote；可配置为只看IO的写，或只看CPU的写
+0x68,写（RU/WU）命中目录为片内全CA，可配置为只看home，或只看Remote；可配置为只看IO的写，或只看CPU的写
+0x69,写（RU/WU）命中目录为跨片共享CA，可配置为且片内同时共享；可配置为只看IO的写，或只看CPU的写
+0x6A,压缩CFR:更新次数
+0x6B,压缩CFR：查询次数
+0x6C,压缩CFR：查询结果与读数据结果不一致次数
+0x6D,"MATA接收到的来自片外64B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x6E,"MATA接收到的来自本片跨Die的64B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x6F,MATA接收到的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid统计，支持按tracetag统计
+0x70,"MATA接收到的来自片外128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x71,"MATA接收到的来自本片跨Die的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x72,"MATA接收到的BwaySnoop操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x73,"MATA接收到Merge的BwaySnoop操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x74,IQ查询pipeline被pq buffer满cancel的次数
+0x75,IQ查询pipeline被mq buffer满cancel的次数
+0x76,IQ查询pipeline被data buffer满cancel的次数
+0x77,IQ查询pipeline被sbuf满cancel的次数
+0x78,IQ查询pipeline被pq同地址冲突的次数
+0x79,IQ查询pipeline被mq同地址冲突的次数
+0x7A,MATA访问DDR的请求超过水线时的事件统计（0x1064寄存器）
+0x7B,PQ中copyback和reads/reade的冲突统计
+0x7C,PQ中copyback和backinvalid冲突的统计
+0x7D,保留
+0x7E,保留
+0x7F,"MATA接收到的writeclean操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x80,"MATA接收到的writeshare操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x81,"MATA接收到的MakeUnique操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x82,MATA接收到的prefetch操作数量（包含l2和l3）
+0x83,MATA接收到的prefetchtgt操作数量
+0x84,MATA接收到的prefetchtgt转成读ddr的数量
+0x85,"MATA接收到的AtomicCompare操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x86,MATA接收到L3的AtomicCompare且CAS成功的请求数
+0x87,"MATA接收到的ReadS的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x88,"MATA接收到的ReadE的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x89,"MATA接收到的WriteUniqueFull的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8A,"MATA接收到的WriteUniquePtl的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8B,"MATA接收到的writebackFull的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8C,"MATA接收到的writebackPtl的128B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8D,"MATA接收到的writebackzero操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8E,"MATA接收到的writeevictzero操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x8F,"MATA接收到的writeuniquezero/writenosnpzero操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x90,"MATA接收到的ReadPerfUnique操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0x91,MATA接收到来自IO的读请求的数量
+0x92,MATA接收到来自IO的写请求的数量
+0x93,MATA内victim zero目录的个数
+0x94,MATA内victim dirty数据的个数
+0x95,MATA内victim clean数据的个数
+0x96,clean unique没有命中自身目录的个数-》MRU
+0x97,clean unique命中自身目录的个数-》MRU
+0x98,clean unique可能命中自身目录的个数-》MRU
+0x99,clean unique转成read unique的个数-》MRU返回数据的操作个数
+0x9A,copyback超越或命中目录tag的个数
+0x9B,ReadOnce或ReadNoSnp命中目录tag的个数
+0x9C,MATA内read hit zero目录的个数
+0x9D,保留
+0x9E,"MATA接收的读请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0x9F,"MATA接收的128B读请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xA0,"MATA接收的写请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xA1,"MATA接收的128B写请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xA2,BackInvalid queue充满次数
+0xA3,pend buffer充满次数
+0xA4,保留
+0xA5,保留
+0xA6,Writeback与WriteNoSnp冲突次数
+0xA7,保留
+0xA8,Txdat buffer充满次数
+0xA9,Wdata buffer充满次数
+0xAA,data_buffer充满次数
+0xAB,data buffer充满、protocol queue未充满次数
+0xAC,data buffer未充满、protocol queue充满次数
+0xAD,保留
+0xAE,保留
+0xAF,读mirror的请求次数（副空间）
+0xB0,写mirror的请求次数（主副空间同时写）
+0xB1,主请求数据出错次数
+0xB2,主请求和mirror请求数据都出错次数
+0xB3,保留
+0xB4,IQ满的次数
+0xB5,PQ满的次数
+0xB6,"MATA接收到的writenosnpptl操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0xB7,"MATA接收到的256B操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）统计，支持按tracetag统计"
+0xB8,保留
+0xB9,读请求命中mee的次数
+0xBA,写请求命中mee的次数
+0xBB,MATA接收的GQM请求操作数量
+0xBC,MATA接收的GQM_INIT请求操作数量，解析正确时统计
+0xBD,MATA接收的GQM_PUSH_TAIL请求操作数量，解析正确时统计
+0xBE,MATA接收的GQM_PUSH_POP请求操作数量，解析正确时统计
+0xBF,MATA接收的GQM请求操作中解析错误的数量
+0xC0,MATA入口IQ收到所有请求完成时间总和
+0xC1,PQ收到所有请求完成时间总和
+0xC2,MATA等待所有SNOOP请求完成时间总和
+0xC3,MATA等待所有DDR请求完成时间总和
+0xC4,BQ收到所有请求完成时间总和（仅统计BackInv，不纳入延迟分解）
+0xC5,MATA模块收到所有请求完成时间总和
+0xC6,MATA模块收到所有请求完成时间总和(去掉ack)（当前不会去掉ack，与197事件相同）
+0xC7,保留
+0xC8,MATA入口IQ收到所有请求个数
+0xC9,PQ收到所有请求个数
+0xCA,MATA等待SNOOP请求个数
+0xCB,MATA等待DDR所有读请求个数（包含mirror）
+0xCC,BQ收到所有请求个数（仅统计BackInv，不纳入延迟分解）
+0xCD,MATA模块收到所有请求个数
+0xCE,MATA模块收到所有请求个数(去掉ack)
+0xCF,GQM发出的Wakeup Event个数
+0xD0,MATA发出的所有请求个数
+0xD1,"MATA发出的所有64B（或小于）请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD2,"MATA发出的所有128B请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD3,"MATA发出的所有256B请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD4,MATA发出的所有访问CXL/UB请求个数
+0xD5,保留
+0xD6,"MATA发出的ReadShared请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD7,"MATA发出的ReadUnique请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD8,"MATA发出的ReadOnce请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xD9,"MATA发出的ReadNoSnp请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDA,"MATA发出的MakeReadUnique请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDB,"MATA发出的WriteBack请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDC,"MATA发出的WriteClean请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDD,"MATA发出的Evict请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDE,"MATA发出的WriteNoSnp请求个数，支持按地址段统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xDF,压缩：读改写次数
+0xE0,压缩：投机错误重读次数
+0xE1,partial写操作与snprspdata merge次数，仅EMU版本支持
+0xE2,发往DMC的POP操作数量，仅EMU版本支持
+0xE3,压缩率：写数据为CC类型
+0xE4,压缩率：写数据为XY类型
+0xE5,压缩率：写数据为UC类型
+0xE6,压缩率：写数据为UU类型
+0xE7,压缩率：读数据为CC类型
+0xE8,压缩率：读数据为XY类型
+0xE9,压缩率：读数据为UC类型
+0xEA,压缩率：读数据为UU类型
+0xEB,"MATA接收的128B Writeclean请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xEC,"MATA接收的128B Writeunique请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xED,"MATA接收的128B Copyback请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xEE,"MATA接收的128B Readshare请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xEF,"MATA接收的128B ReadUnique请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF0,"MATA接收的64B Writeclean请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF1,"MATA接收的64B Writeunique请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF2,"MATA接收的64B Copyback请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF3,"MATA接收的64B Readshare请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF4,"MATA接收的64B ReadUnique请求操作数量，支持按地址段统计，支持按某个或某组mstid统计，支持按某个mpamid（实际为{pmg,partid,ns}）进行统计，支持按tracetag统计"
+0xF5,MATA接收的viritual_rxsnpflitv数量
+0xF6,MATA接收的rxsnpflitv数量
+0xF7,MATA接收的virtual_txsnpflitv数量
+0xF8,MATA接收的txsnpflitv数量
+0xF9,MATA接收的txreqflitv数量
+0xFA,MATA接收的rxreqflitv数量
+0xFB,MATA接收的rxdatflitv数量
+0xFC,MATA接收的rxrspflitv数量
+0xFD,MATA接收的txdatflitv数量
+0xFE,MATA接收的txrspflitv数量
+0xFF,保留
