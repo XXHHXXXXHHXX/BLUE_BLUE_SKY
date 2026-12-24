@@ -105,9 +105,11 @@ function firstCommandWord(command: string): string {
 export function isReadOnlyViolation(command: string): { violate: boolean; reason?: string } {
   const cmd = String(command || '');
   // 重定向写 / tee / dd / rm / mv / cp / mkdir / touch / truncate / chmod / chown / ln
-  if (/(^|[^0-9])>>?[^>&]/.test(cmd) && !/2>&1|1>&2|&>/.test(cmd.replace(/>>?[^>&]/g, ''))) {
-    // 含输出重定向（> 或 >>）到非 /dev/null、非 fd 复制
-    const redir = cmd.match(/>>?\s*([^\s;|&]+)/g) || [];
+  // 注意：`>=` / `>>=` 是 awk/perl 比较符（如 awk '$3 >= 10'），不是输出重定向，
+  // 必须排除，否则只读机上的 awk 分析会被误杀（实测蓝天分析 dmesg 时踩过）。
+  if (/(^|[^0-9])>>?[^>&=]/.test(cmd) && !/2>&1|1>&2|&>/.test(cmd.replace(/>>?[^>&=]/g, ''))) {
+    // 含输出重定向（> 或 >>，且后面不是 = ）到非 /dev/null、非 fd 复制
+    const redir = cmd.match(/>>?(?!=)\s*([^\s;|&=]+)/g) || [];
     for (const r of redir) {
       const target = r.replace(/^>>?\s*/, '');
       if (/^\/dev\/null$/.test(target)) continue;

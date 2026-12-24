@@ -45,3 +45,10 @@ test('输出重定向写拦截，但 /dev/null 与 fd 复制放行', () => {
   assert.equal(isReadOnlyViolation('ls > /dev/null').violate, false);
   assert.equal(isReadOnlyViolation('cat a 2>&1').violate, false);
 });
+
+test('awk/perl 比较符 >= >>= 不误判为输出重定向', () => {
+  // 实测：蓝天分析 dmesg 时 awk '$3 >= 10' 被误判成重定向写，逼得改写命令。
+  assert.equal(isReadOnlyViolation("awk '$3 >= 10 {print $1}' /data/f.txt").violate, false);
+  assert.equal(isReadOnlyViolation("awk '$4 >>= 2' f").violate, false);
+  assert.equal(isReadOnlyViolation("grep -n x20 f | awk '$1>=100'").violate, false);
+});
