@@ -30,7 +30,7 @@ import { getPiRuntime } from './model';
  * 时被截断（实测落库成「未返回文本」）。这里单次请求放到 40 轮（推理模型每轮慢，单请求再长
  * 容易撑不住连接）；更长的研究靠前端「自主研究」循环把多轮请求串起来——每轮落库后接着推进，
  * 直到蓝天宣告【研究结束】或已复现。触顶时也会把已做的工作如实落库（见 runPiStream 兜底摘要）。 */
-const MAX_TURNS = 40;
+const MAX_TURNS = 50;
 
 export interface PiRunInput {
   messages: RawMessage[];
@@ -172,16 +172,16 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
         return { block: true, reason: '__awaiting_approval__', terminate: true };
       }
       // 收尾保护：快到轮数上限时，拦下「还想继续取证」的工具调用，逼模型先把结构化报告写出来。
-      // 不这样做，推理模型会一直取工具到撞上限，正文来不及写 → 节点落库成空/极短（实测踩过）。
-      // 只对分析场景生效；留 2~3 轮给「写报告 + saveEvidence」。
-      if (input.treeId && input.nodeId && turns >= MAX_TURNS - 3) {
+      // 关键：**不设 terminate**——只拦这一个工具调用、把「去写报告」作为错误结果回给模型，
+      // 它下一轮就会写正文（若 terminate 直接终止，模型根本没机会写正文，落库成空/极短，实测踩过）。
+      // 只对分析场景生效；留 2~4 轮给「写报告 + saveEvidence」。
+      if (input.treeId && input.nodeId && turns >= MAX_TURNS - 4) {
         return {
           block: true,
           reason:
-            '__wrap_up__别再调工具取证了。现在立刻把本轮的结构化报告写进回复正文：' +
+            '__wrap_up__不要再调工具取证了。现在**直接用回复正文**写出本轮结构化报告：' +
             '一句话结论 + 实测数据(数值/次数/分位) + Markdown 对照表 + 机理解释 + 待验证与下一步；' +
-            '关键结论用 saveEvidence 存一条（只允许一次 saveEvidence，存完就停）。',
-          terminate: true,
+            '关键结论用 saveEvidence 存一条后即停。正文不是思考，必须在回复里可见。',
         };
       }
       return undefined;
@@ -191,6 +191,24 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
       if (turns >= MAX_TURNS) {
         cappedByLimit = true;
         return { action: 'end' as const };
+      }
+      // 周期性「中间报告」强制：推理模型爱把一切塞进思考、长时间不落正文（实测 38 步 0 正文、
+      // 12 万字全在 reasoning）。自主研究时每约 12 步若这段几乎没正文，就 steer 一条，
+      // 逼它**立刻用正文**写中间报告 + 判断要不要 fork 新分支——保证研究过程中就有可见产出、有分叉。
+      if (input.autoResearch && input.treeId && input.nodeId && !pausedForApproval && turns > 0 && turns % 12 === 0) {
+        const segText = turn.message ? messageText(turn.message) : '';
+        // 本步几乎没正文（<200 字）才催，避免打断正常写作
+        if (segText.trim().length < 200) {
+          agent.steer({
+            role: 'user',
+            content:
+              '（中途检查）你已经连续取了很多证据但还没在**正文**里落结论。现在先停手，用回复正文写一段中间报告：' +
+              '一句话当前进展 + 2~5 条关键实测数据（数值/次数/分位，附证据文件名）+ 一张 Markdown 对照表 + 目前最强的机理假设；' +
+              '并明确判断：还有哪 1~3 个方向值得深挖？有就**立刻 forkBranch 各开一条**（把「这条分支验证什么」写进 note），' +
+              '然后继续。正文必须可见，不能只放在思考里。',
+            timestamp: Date.now(),
+          });
+        }
       }
       // 服务端自驱：模型本轮「无工具调用」= 它想收尾停下了。若这是自主研究、还没写【研究结束】、
       // 也不是被审批/客户端工具挡住，就主动入队一条 follow-up「继续自主深挖」——pi 在 agent 本该
