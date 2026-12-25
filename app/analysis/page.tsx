@@ -652,9 +652,38 @@ export default function AnalysisPage() {
           if (!ctx) break;
           if (!autoResearchRef.current) break;
           const text = ctx.text || '';
-          // 收敛判定：蓝天自己宣告研究结束（或明确已复现）就停
+          // 收敛判定：蓝天自己宣告研究结束（或明确已复现）。
+          // **但要看它是不是「过早收工」**：若树上还有开了却没深挖、又没被 merge 消耗的空分支叶子
+          // （<320 字且无子节点），说明蜘蛛网还没织完，不认可这次结束——继续去填那条分支。
           const concluded = /【研究结束】/.test(text) || /复现成功|已稳定复现|成功复现/.test(text.slice(-2000));
           if (concluded) {
+            const tEnd = useAnalysisTreeStore.getState().trees.find((t) => t.id === ctx.treeId);
+            const hasChild = new Set<string>();
+            if (tEnd) for (const n of tEnd.nodes) for (const p of n.parents) hasChild.add(p);
+            const unfilledLeaves = tEnd
+              ? tEnd.nodes.filter(
+                  (n) =>
+                    n.parents.length > 0 &&
+                    !hasChild.has(n.id) && // 还没被 merge/fork 消耗（是活叶子）
+                    n.turns.reduce((a, t) => a + (t.content?.length || 0), 0) < 320 &&
+                    !n.turns.some((t) => /【研究结束】/.test(t.content || '')),
+                )
+              : [];
+            if (unfilledLeaves.length > 0) {
+              // 不认可结束：去填最空的活叶子
+              const pick = unfilledLeaves.sort(
+                (a, b) =>
+                  a.turns.reduce((x, t) => x + (t.content?.length || 0), 0) -
+                  b.turns.reduce((x, t) => x + (t.content?.length || 0), 0),
+              )[0];
+              useAnalysisTreeStore.getState().setActiveNode(pick.id);
+              userText =
+                `你刚才写了【研究结束】，但你自己开的「${pick.title}」这条分支还没真正深挖（只有一句立项说明）。` +
+                '这条线索不该被草草丢弃——回到它，围绕它的立论取证/做实验/反汇编，把结论+实测数据+表格+机理写进正文并存证，' +
+                '确认它成立、证伪、或确实无关后再收尾。别提前收工。';
+              noProgress = 0; // 视为还有活干
+              continue; // 跳过收敛，继续下一轮填这条分支
+            }
             message.success('自主研究：蓝天已宣告研究结束/复现，循环停止。');
             break;
           }
