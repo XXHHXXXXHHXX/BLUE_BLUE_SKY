@@ -58,7 +58,9 @@ export const analysisTreePlugin: AiPlugin = {
     {
       name: 'forkBranch',
       description:
-        '从某个节点开一条新分支（复制该节点的工作目录数据），用于并行研究另一个方向。需用户确认',
+        '从某个节点开一条新分支（复制该节点的工作目录数据），用于并行研究另一个方向。' +
+        '**要建真正的并行蜘蛛网：从同一个父节点（通常用 fromNodeId 指回分叉起点）连开多条兄弟分支，' +
+        '不要在上一条新分支上接着再 fork（那样会串成一条链、每层只剩一句说明）。** 需用户确认',
       requiresApproval: true,
       inputSchema: z.object({
         fromNodeId: z.string().optional().describe('从哪个节点分叉，默认当前节点'),
