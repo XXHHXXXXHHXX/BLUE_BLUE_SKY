@@ -157,6 +157,19 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
       if (!input.bypass && toolCall.name && approvalToolNames.has(toolCall.name)) {
         return { block: true, reason: '__awaiting_approval__', terminate: true };
       }
+      // 收尾保护：快到轮数上限时，拦下「还想继续取证」的工具调用，逼模型先把结构化报告写出来。
+      // 不这样做，推理模型会一直取工具到撞上限，正文来不及写 → 节点落库成空/极短（实测踩过）。
+      // 只对分析场景生效；留 2~3 轮给「写报告 + saveEvidence」。
+      if (input.treeId && input.nodeId && turns >= MAX_TURNS - 3) {
+        return {
+          block: true,
+          reason:
+            '__wrap_up__别再调工具取证了。现在立刻把本轮的结构化报告写进回复正文：' +
+            '一句话结论 + 实测数据(数值/次数/分位) + Markdown 对照表 + 机理解释 + 待验证与下一步；' +
+            '关键结论用 saveEvidence 存一条（只允许一次 saveEvidence，存完就停）。',
+          terminate: true,
+        };
+      }
       return undefined;
     },
     finishTurn: async () => {
@@ -590,7 +603,20 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           }
           send({ type: 'done' });
         } catch (err) {
-          send({ type: 'error', error: err instanceof Error ? err.message : '流式处理异常' });
+          // 中断/超时异常：本轮若已积累正文/步骤/画布，先如实落库再报错，
+          // 否则长研究在最后一步超时会把整轮成果丢掉（表现为「没回复」）。
+          const msg = err instanceof Error ? err.message : '流式处理异常';
+          try {
+            if (blocked.size === 0) {
+              const partial = persistCurrentRound(prepared.toolCtx, executedTools);
+              if (partial) {
+                send({ type: 'round-persisted', nodeId: partial.nodeId, created: partial.created });
+              }
+            }
+          } catch (e2) {
+            console.error('[AI Agent] 异常态落库失败:', e2);
+          }
+          send({ type: 'error', error: msg });
         } finally {
           finished = true;
           clearInterval(heartbeat);
