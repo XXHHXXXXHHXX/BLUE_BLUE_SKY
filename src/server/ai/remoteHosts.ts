@@ -179,9 +179,33 @@ export async function remoteExec(
       password: cfg.password,
       readyTimeout: Math.min(timeoutMs, 30_000),
     });
-    const res = await ssh.execCommand(withWorkdir(cmd, workdir), {
+    // 关键：execCommand 本身没有超时——远程命令自己 hang（死循环/等锁/网络半断）时
+    // 会永远不返回，timeoutMs 只对建连生效就形同虚设（实测卡 25 分钟不返回，拖死整轮研究）。
+    // 这里用 Promise.race 兜超时：到点就 dispose 连接、返回超时错误，让研究能继续往下走。
+    let timedOut = false;
+    const execPromise = ssh.execCommand(withWorkdir(cmd, workdir), {
       execOptions: { pty: false },
+    }).then((r) => r);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => {
+        timedOut = true;
+        try { ssh.dispose(); } catch { /* ignore */ }
+        reject(new Error(`远程命令超时（>${Math.round(timeoutMs / 1000)}s），已断开`));
+      }, timeoutMs);
+      if (typeof (t as unknown as { unref?: () => void }).unref === 'function') (t as unknown as { unref: () => void }).unref();
     });
+    let res: { stdout: string; stderr: string; code: number | null };
+    try {
+      res = await Promise.race([execPromise, timeoutPromise]);
+    } catch (raceErr) {
+      if (timedOut) {
+        return {
+          ok: false, host: hostId, stdout: '', stderr: '',
+          error: `远程命令超时（>${Math.round(timeoutMs / 1000)}s），已断开（命令可能 hang 或主机负载过高）`,
+        };
+      }
+      throw raceErr;
+    }
     ssh.dispose();
     let stdout = res.stdout || '';
     let stderr = res.stderr || '';
@@ -277,10 +301,19 @@ export async function remoteGet(
       const sftp = await ssh.requestSFTP();
       content = await new Promise<string>((resolve, reject) => {
         let buf = Buffer.alloc(0);
+        let settled = false;
+        // SFTP 读大文件/网络半断时可能永不 close，加 60s 兜底超时
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          try { sftp.end(); } catch { /* ignore */ }
+          reject(new Error('远程读取超时（>60s）'));
+        }, 60_000);
+        if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') (timer as unknown as { unref: () => void }).unref();
         const rs = sftp.createReadStream(rp);
         rs.on('data', (chunk: Buffer) => { buf = Buffer.concat([buf, chunk]); });
-        rs.on('error', reject);
-        rs.on('close', () => resolve(buf.toString('utf8')));
+        rs.on('error', (e: Error) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); });
+        rs.on('close', () => { if (settled) return; settled = true; clearTimeout(timer); resolve(buf.toString('utf8')); });
       });
     }
     ssh.dispose();
