@@ -253,9 +253,18 @@ export async function remotePut(
     await ssh.execCommand(`mkdir -p ${JSON.stringify(dir)}`, { execOptions: { pty: false } });
     const sftp = await ssh.requestSFTP();
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      // SFTP 写在网络半断时可能永不 close，加 60s 兜底超时
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { sftp.end(); } catch { /* ignore */ }
+        reject(new Error('远程写入超时（>60s）'));
+      }, 60_000);
+      if (typeof (timer as unknown as { unref?: () => void }).unref === 'function') (timer as unknown as { unref: () => void }).unref();
       const stream = sftp.createWriteStream(rp);
-      stream.on('error', reject);
-      stream.on('close', () => resolve());
+      stream.on('error', (e: Error) => { if (settled) return; settled = true; clearTimeout(timer); reject(e); });
+      stream.on('close', () => { if (settled) return; settled = true; clearTimeout(timer); resolve(); });
       stream.end(data, 'utf8');
     });
     ssh.dispose();
