@@ -677,8 +677,9 @@ export default function AnalysisPage() {
                   b.turns.reduce((x, t) => x + (t.content?.length || 0), 0),
               )[0];
               useAnalysisTreeStore.getState().setActiveNode(pick.id);
+              // 开头带分支名：落库时这轮会新建子节点，用 userText 前段做标题，这样标题可辨识。
               userText =
-                `你刚才写了【研究结束】，但你自己开的「${pick.title}」这条分支还没真正深挖（只有一句立项说明）。` +
+                `深挖分支「${pick.title}」：你刚才宣告了研究结束，但这条你自己开的分支还只有一句立项说明、没真正深挖。` +
                 '这条线索不该被草草丢弃——回到它，围绕它的立论取证/做实验/反汇编，把结论+实测数据+表格+机理写进正文并存证，' +
                 '确认它成立、证伪、或确实无关后再收尾。别提前收工。';
               noProgress = 0; // 视为还有活干
