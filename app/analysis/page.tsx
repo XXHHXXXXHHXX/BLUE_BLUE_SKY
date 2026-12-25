@@ -239,6 +239,21 @@ export default function AnalysisPage() {
   useEffect(() => {
     try { window.localStorage.setItem('blue_sky_analysis_bypass', bypass ? '1' : '0'); } catch { /* 忽略 */ }
   }, [bypass]);
+  /** 自主研究：一轮结束但蓝天没宣告【研究结束】时，自动接着下一轮，直到复现/收敛或触顶。
+   * 默认关闭（避免误触发长跑烧资源），用户在分析页手动开启；保存在本浏览器。 */
+  const [autoResearch, setAutoResearch] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('blue_sky_analysis_auto_research') === '1';
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem('blue_sky_analysis_auto_research', autoResearch ? '1' : '0'); } catch { /* 忽略 */ }
+  }, [autoResearch]);
+  /** 自主研究当前进行中的循环（用于「停止研究」按钮） */
+  const [autoLoop, setAutoLoop] = useState<{ active: boolean; round: number }>({ active: false, round: 0 });
+  const autoResearchRef = useRef(false);
+  useEffect(() => { autoResearchRef.current = autoResearch; }, [autoResearch]);
+  /** 自主研究硬上限：单次开启最多自动推进多少轮（防止无限烧资源）；真正停止靠【研究结束】或复现 */
+  const AUTO_RESEARCH_MAX_ROUNDS = 40;
   /** 重命名分析树 */
   const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
@@ -487,16 +502,16 @@ export default function AnalysisPage() {
   );
 
   const runConversation = useCallback(
-    async (userText: string) => {
+    async (userText: string): Promise<ResumeCtx | null> => {
       const tree = treeStore.trees.find((t) => t.id === treeStore.activeTreeId);
       const tipId = treeStore.activeNodeId || tree?.nodes[tree.nodes.length - 1]?.id;
-      if (!tree || !tipId) return;
+      if (!tree || !tipId) return null;
       const tipNode = tree.nodes.find((n) => n.id === tipId);
-      if (!tipNode) return;
+      if (!tipNode) return null;
       // 只有分支末端能继续；已有后续的历史节点必须先 Fork（根节点可直接作为起点对话）
       if (tree.nodes.some((n) => n.parents.includes(tipId))) {
         message.warning('这是历史节点，请先 Fork 一个新分支再提问');
-        return;
+        return null;
       }
 
       const chain = collectAncestors(tree, tipId);
@@ -545,6 +560,7 @@ export default function AnalysisPage() {
 
       try {
         await streamRound(ctx, baseMessages);
+        return ctx;
       } catch (e) {
         if ((e as Error).name === 'AbortError') {
           // 用户中途停止：已产出的文字/图表作为节点保留，别让半截分析白跑
@@ -563,6 +579,7 @@ export default function AnalysisPage() {
           setLiveError(key, msg);
           message.error(msg);
         }
+        return ctx;
       } finally {
         // 失败时 setLiveError 已收尾；这里只兜底清掉仍在跑的状态
         if (useAnalysisLiveStore.getState().runs[key]?.streaming) finishLive(key);
@@ -571,6 +588,63 @@ export default function AnalysisPage() {
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [treeStore, commitTurn],
+  );
+
+  /** 自主研究循环：一轮结束若蓝天没宣告【研究结束】，且有实质进展，就自动接续下一轮，
+   * 直到出现【研究结束】/已复现，或触达轮数上限，或无进展/连续出错（防死循环烧资源）。
+   * 每轮都是「接着当前分支末端继续推进」，相当于用户不断点「继续」，但自动化。 */
+  const runAutoResearch = useCallback(
+    async (firstUserText: string) => {
+      if (autoLoop.active) return;
+      setAutoLoop({ active: true, round: 1 });
+      let prevLen = -1;
+      let noProgress = 0;
+      let errors = 0;
+      try {
+        let userText = firstUserText;
+        for (let round = 1; round <= AUTO_RESEARCH_MAX_ROUNDS; round++) {
+          setAutoLoop({ active: true, round });
+          // 每轮结束后自动切到分支末端（蓝天可能 fork/merge 出新节点，要接着末端继续）
+          const tree = useAnalysisTreeStore.getState().trees.find((t) => t.id === useAnalysisTreeStore.getState().activeTreeId);
+          const activeId = useAnalysisTreeStore.getState().activeNodeId;
+          if (tree && activeId) {
+            const tip = branchTip(tree, activeId);
+            if (tip && tip.id !== activeId) useAnalysisTreeStore.getState().setActiveNode(tip.id);
+          }
+          const ctx = await runConversation(userText);
+          if (!ctx) break;
+          if (!autoResearchRef.current) break; // 用户中途关了自主研究
+          const text = ctx.text || '';
+          // 收敛判定：蓝天自己宣告研究结束（或明确已复现）就停
+          const concluded = /【研究结束】/.test(text) || /复现成功|已稳定复现|成功复现/.test(text.slice(-2000));
+          if (concluded) break;
+          // 进展判定：正文长度 + 步骤数没有增长，连续 2 轮视为原地打转，停
+          const size = text.length + ctx.steps.length * 20 + ctx.accCanvas.length * 100;
+          if (size <= prevLen) {
+            noProgress += 1;
+            if (noProgress >= 2) {
+              message.warning('自主研究：连续两轮没有实质进展，已暂停。可以换个问法或手动继续。');
+              break;
+            }
+          } else {
+            noProgress = 0;
+          }
+          prevLen = size;
+          if (/error|失败|异常/.test(text.slice(-400)) && ctx.steps.length === 0) {
+            errors += 1;
+            if (errors >= 3) break;
+          } else {
+            errors = 0;
+          }
+          // 下一轮：让蓝天接着推进（不重复造上下文，简短引导即可）
+          userText = '继续推进你的研究：在已有证据基础上往前走一步，自己决定深入、分叉或合并，直到复现或你认为证据已充分。';
+        }
+      } finally {
+        setAutoLoop({ active: false, round: 0 });
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runConversation, autoLoop.active],
   );
 
   /** 发起一次流式请求；一轮结束后视情况续跑、暂停待确认或落节点 */
@@ -895,7 +969,9 @@ export default function AnalysisPage() {
     if (!text || streaming) return;
     if (!activeTree) { message.warning('请先选择报告并创建分析树'); return; }
     setInput('');
-    void runConversation(text);
+    // 开自主研究时走自动循环（一轮不宣告研究结束就自动接着推进）；否则单轮
+    if (autoResearch && !autoLoop.active) void runAutoResearch(text);
+    else void runConversation(text);
   };
 
   const doFork = async (fromNodeId: string) => {

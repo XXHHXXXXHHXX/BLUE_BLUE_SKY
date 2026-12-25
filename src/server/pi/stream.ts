@@ -25,10 +25,12 @@ import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from '
 import { getPiRuntime } from './model';
 
 /** 单轮最多几次「模型 → 工具 → 模型」循环。
- * 数据分析常常是「读文件 → 剖析 → 建模 → 画图」多步，8 轮会在中途硬截断且不给用户任何提示。
- * 自主研究更长：查树 → 分叉 → 找环境 → 派实验 → 等结果 → 落报告 → 读数据 → 合并，
- * 12 轮会在「等完实验还没来得及分析」时被截断。放宽到 20，触顶时补一条可见说明（见 runPiStream）。 */
-const MAX_TURNS = 20;
+ * 自主研究（侦探式）很长：摸现场 → 读 dmesg/vmcore → 反汇编 → 重建数据结构 → 写复现 →
+ * 编译/运行/取输出 → 对照 → 分叉另一条线 → 合并。20 轮往往在「刚摸到关键证据、还没下结论」
+ * 时被截断（实测落库成「未返回文本」）。这里单次请求放到 40 轮（推理模型每轮慢，单请求再长
+ * 容易撑不住连接）；更长的研究靠前端「自主研究」循环把多轮请求串起来——每轮落库后接着推进，
+ * 直到蓝天宣告【研究结束】或已复现。触顶时也会把已做的工作如实落库（见 runPiStream 兜底摘要）。 */
+const MAX_TURNS = 40;
 
 export interface PiRunInput {
   messages: RawMessage[];
@@ -325,6 +327,23 @@ function clipJson(value: unknown, max = 400): string {
   }
 }
 
+/** 把本轮实际做过的事拼成一段可见总结（模型没给正文 / 被轮数截断时兜底）
+ *
+ * 只从步骤轨迹里抽取「执行过哪些工具、最后几条结果的要点」，不编造结论：
+ * 目的只是让节点正文反映「这一轮到底做了什么」，避免落库成「（未返回文本）」。
+ */
+function summarizeRoundWork(round: NonNullable<AiToolContext['round']>, tools: string[]): string {
+  const toolLine = tools.length ? `本轮调用了 ${tools.length} 类工具：${tools.join('、')}。` : '';
+  // 取最后几条 tool/result 步骤的要点作「进度快照」，帮助用户/下一轮快速接续
+  const recent = round.steps
+    .filter((s) => (s.type === 'result' || s.type === 'tool') && s.detail)
+    .slice(-6)
+    .map((s) => `- [${s.type}${s.toolName ? ' ' + s.toolName : ''}] ${String(s.detail).replace(/\s+/g, ' ').slice(0, 160)}`);
+  const body = recent.length ? `\n最近动作：\n${recent.join('\n')}` : '';
+  const head = round.assistantText.trim() ? '' : '本轮尚未给出结论，已做的工作如下（可回复「继续」让我接着推进）。\n';
+  return `${head}${toolLine}${body}`.trim();
+}
+
 /** 落本轮结果到分析节点（含工作目录证据）；非分析场景或失败时静默跳过 */
 function persistCurrentRound(
   ctx: AiToolContext,
@@ -540,23 +559,21 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
             prepared.agent.state.messages = history;
             await prepared.agent.prompt(last as AgentMessage);
           }
-          if (!emittedText) {
-            // 模型只调了工具、没给任何结论就结束：用户看到的会是「一片空白」。
-            // 这里补一句可见说明，让用户知道做完了什么、还能继续问什么。
-            const doneTools = [...new Set(executedTools)];
-            send({
-              type: 'text-delta',
-              text: doneTools.length
-                ? `\n\n已完成 ${doneTools.length} 项操作（${doneTools.join('、')}）。结果已展示在界面上，需要我进一步解读或继续处理，直接说。`
-                : '\n\n这一轮没有产生可展示的结果，请补充更具体的要求，我再试一次。',
-            });
+          // 模型只调了工具、没给任何正文就结束（或被轮数截断）：不能落库成「未返回文本」。
+          // 用本轮实际做过的事拼成一段可见总结，既让用户看懂做了什么，也落进节点正文。
+          // 关键：这些文案走 round.assistantText 累积（不是裸 send），否则落库正文仍为空。
+          if (!round.assistantText.trim()) {
+            const doneTools = [...new Set([...round.executedTools, ...executedTools])];
+            const stepSummary = summarizeRoundWork(round, doneTools);
+            round.assistantText += stepSummary;
+            send({ type: 'text-delta', text: stepSummary });
           }
           if (prepared.hitTurnLimit()) {
-            // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束
-            send({
-              type: 'text-delta',
-              text: '\n\n（本轮操作已达到单次上限，先停在这里。可以回复「继续」让我接着做，或把任务拆小一些。）',
-            });
+            // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束。
+            // 同样累积进正文，避免下一次落库丢失这句话。
+            const limitNote = '\n\n（本轮工具轮次已达本次上限，先停在这里；可以回复「继续」让我接着推进。）';
+            round.assistantText += limitNote;
+            send({ type: 'text-delta', text: limitNote });
           }
           // 生成式 UI：服务端把本轮正文/步骤/画布落库到节点，并把证据写进工作目录。
           // 有 treeId/nodeId 才是数据分析场景；全局助手没有树，跳过。

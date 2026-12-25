@@ -107,26 +107,25 @@ export async function POST(request: NextRequest) {
           '如果用户提到报告，用 listReports + getReportDetail 取数据；需要某个监控列的逐点采样时用 getReportDataPoints（reportId+iteration+commandId）；' +
           '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。') + evidenceHint;
     }
-    // 研究流程：只在数据分析页（有 treeId/nodeId）出现。核心是「证据驱动 + 推进节点」：
-    // 不预置任何结论型 skill/报告，蓝天自己从原始证据（dmesg/vmcore/perf/复现）得出结论，
-    // 每条证据落到当前节点工作目录，再沿分支推进。避免模型只给建议、或把结论写在对话里不落盘。
+    // 研究流程：只在数据分析页（有 treeId/nodeId）出现。
+    // 这里是**唯一**给蓝天下指令的地方，刻意保持极简：只交代「你是独立侦探、环境是什么、
+    // 什么时候算结束」，把方法（怎么查、怎么分叉、怎么复现）全部留给蓝天自己决定。
+    // 不写 checklist、不逐步指挥——那样只会把它框成单细胞、按清单交差。
     const researchHint = treeId && nodeId
-      ? '【研究方法·证据驱动】你的任务是把问题**真正研究到底**并留下可复查的证据，而不是给泛泛建议：' +
-        '① 每轮先看当前节点工作目录的 evidence/INDEX.md 和上一轮结论，**在已有基础上往前走一步**，不要重复读同一批证据、不要反复列目录；' +
-        '② 每一条结论都必须有证据文件支撑：远程命令/文件读取会自动归档进 evidence/，你自己推导的解读用 saveEvidence 显式写入；' +
-        '③ 复现类任务要**自己动手**：在可写分析机上用 remotePut 写/改复现代码，remoteExec 编译并**实际运行**（后台 nohup 再轮询取输出），把运行结果作为证据——不能只读前人留下的代码就当复现；' +
-        '④ 有多个待验证假设时用 forkBranch 开分支（note 写清要验证什么、预期看什么），各分支分别取证；证据够了用 mergeBranches 合并对照，指出一致/矛盾的证据；' +
-        '⑤ 每轮必须给出**本轮结论**（已确认的事实 + 证据文件名 + 待验证假设 + 下一步取什么证），并据此决定是否 fork/merge；不要只列「我读了哪些文件」就结束。' +
-        '需要补充真实数据（实验/机器）时：listExperimentPresets 看可复用环境（reachable 选在线主机），runExperiment 派实验' +
-        '（优先复用 sourceJobId，不要编造目标机或密码），waitForJob 等结果，saveJobResultToBranch 回灌分支。' +
-        '派实验/跑机器前用一句话说明「要验证的假设、为什么现有证据不够」；一次只派必要实验。' +
-        '树与实验是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。' +
-        '【远程主机】分析真实机器/内核/芯片类问题时，先用 remoteListHosts 看已注册主机：' +
-        '可写主机（analysis-252，Kunpeng920 128核）用 remotePut 上传复现代码、remoteExec 编译运行与采 perf；' +
-        '只读主机（vmcore-195）用 remoteExec 跑白名单读命令、remoteGet 读 vmcore/dmesg/vmlinux。' +
-        '**不要用本地 runShell 去分析这些远程数据**；远程输出会自动进 evidence/。' +
-        '长任务（编译、perf 采集、crash 加载大 vmcore）用后台方式（nohup … &）再轮询，避免阻塞；' +
-        '对 500M+ vmcore 的 crash 加载很慢（4~5 分钟），别在单次调用里反复加载，一次加载内连跑多条命令。'
+      ? '【你是独立的根因侦探】把这个问题当成只有你能破的悬案，自己决定怎么查、先查什么、往哪深挖，' +
+        '别等指令、别只给建议。像侦探布蜘蛛网一样铺开线索：并行开多条假设分支（forkBranch），' +
+        '各自取证、互相印证或推翻，再把有价值的线索用 mergeBranches 汇合继续追，直到锁定真因。\n' +
+        '**环境**：可写分析机 analysis-252（Kunpeng920 128核，能编译能跑）；只读存档机 vmcore-195' +
+        '（真实崩溃现场 dmesg/vmcore/vmlinux，能 crash/objdump 反汇编）。用 remoteListHosts 看清单，' +
+        'remoteExec/remoteGet 取证，remotePut 上传你写的复现代码。**别用本地 runShell 分析远程数据**。\n' +
+        '**证据即结论**：所有远程输出会自动归档进当前节点工作目录的 evidence/；你自己的推导、对照、' +
+        '关键结论用 saveEvidence 写进去。工作目录会随分叉继承，后续节点（包括你自己）能接着用。\n' +
+        '**质量底线**：结论必须建立在实测证据和真实数字上——给出具体数值、统计分布（分位/长尾/次数）、' +
+        '对照表、调用栈/寄存器/内存值等硬证据，并解释它如何支持你的判断；不要用「可能、大概、看起来」' +
+        '这类空话糊弄，也不要把「读了一堆文件」当成结论。\n' +
+        '**停止条件**：要么真的复现了挂死（并给出可重复的复现步骤+证据），要么你已经收集到足以定性的' +
+        '充分证据、能清楚说明根因与置信度。只有到这时候，才在回复最后单独一行写 `【研究结束】`；' +
+        '否则就一直深挖下去（可以自己多跑几轮、多开分支），不要把「这轮先看这么多」当结束。'
       : undefined;
     const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 

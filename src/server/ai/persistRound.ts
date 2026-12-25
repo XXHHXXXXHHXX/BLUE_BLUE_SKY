@@ -101,6 +101,18 @@ function mergeCanvas(
   return out;
 }
 
+/** 正文为空时的兜底快照：从步骤轨迹拼「本轮做了什么」，避免落库成空白节点 */
+function summarizeStepsFallback(steps?: AnalysisStep[], tools?: string[]): string {
+  const toolLine = tools && tools.length ? `本轮调用工具：${[...new Set(tools)].join('、')}。` : '';
+  const recent = (steps || [])
+    .filter((s) => (s.type === 'result' || s.type === 'tool') && s.detail)
+    .slice(-6)
+    .map((s) => `- [${s.type}${s.toolName ? ' ' + s.toolName : ''}] ${String(s.detail).replace(/\s+/g, ' ').slice(0, 160)}`);
+  const body = recent.length ? `最近动作：\n${recent.join('\n')}` : '';
+  const text = `${toolLine}${body}`.trim();
+  return text || '本轮未产生可展示的结论。';
+}
+
 /**
  * 落本轮结果到节点并写工作目录。找不到树/节点时静默返回（避免打断流收尾）。
  */
@@ -111,9 +123,12 @@ export function persistRoundToNode(input: PersistRoundInput): PersistRoundResult
   const initialNode = tree.nodes.find((n) => n.id === input.initialNodeId) || finalNode;
   if (!initialNode) return null;
 
+  // 兜底：正文为空时不要写死「（未返回文本）」（实测被轮数截断时会这样，导致节点看起来没干活）。
+  // 用步骤轨迹拼一段「本轮做了什么」的快照，至少让用户和下一轮能接续。
+  const assistantText = input.assistantText?.trim() || summarizeStepsFallback(input.steps, input.executedTools);
   const turns = [
     { role: 'user' as const, content: input.userText, createdAt: Date.now() },
-    { role: 'assistant' as const, content: input.assistantText || '（未返回文本）', createdAt: Date.now() },
+    { role: 'assistant' as const, content: assistantText, createdAt: Date.now() },
   ];
   const steps = input.steps && input.steps.length ? input.steps : undefined;
   const canvas = input.canvas || [];
