@@ -113,6 +113,17 @@ function summarizeStepsFallback(steps?: AnalysisStep[], tools?: string[]): strin
   return text || '本轮未产生可展示的结论。';
 }
 
+/** 是否「刚 fork 的空叶子」：非根、没有子节点、正文很少（只有一句 fork note）。
+ * 这种节点上继续研究，结论应并入它本身，而不是再挂子节点。 */
+function isFreshEmptyLeaf(node: AnalysisTreeNode, tree: AnalysisTree): boolean {
+  if (!node || node.kind === 'root') return false;
+  if (node.parents.length === 0) return false;
+  const hasChild = tree.nodes.some((n) => n.parents.includes(node.id));
+  if (hasChild) return false;
+  const len = (node.turns || []).reduce((a, t) => a + (t.content?.length || 0), 0);
+  return len < 320;
+}
+
 /**
  * 落本轮结果到节点并写工作目录。找不到树/节点时静默返回（避免打断流收尾）。
  */
@@ -150,6 +161,25 @@ export function persistRoundToNode(input: PersistRoundInput): PersistRoundResult
       n.id === attachId
         ? {
             ...n,
+            turns: [...n.turns, ...turns],
+            canvas: mergeCanvas(n.canvas, canvas),
+            steps: steps ? [...(n.steps || []), ...steps] : n.steps,
+          }
+        : n,
+    );
+  } else if (
+    producedAnalysis &&
+    // 若当前起点本身是个「刚 fork 的空分支」（几乎没内容、且是叶子）——把本轮结论直接**并入该分支本体**，
+    // 而不是再挂一个子节点。否则守卫续跑填充分支时，内容会落到"你宣告结束了…"这种子节点里，
+    // 分支本体永远空着、标题也难看（实测踩过）。
+    isFreshEmptyLeaf(initialNode, tree)
+  ) {
+    attachId = initialNode.id;
+    nodes = nodes.map((n) =>
+      n.id === attachId
+        ? {
+            ...n,
+            // 空分支原本只有一句 fork note（assistant）；保留它、追加本轮 user+assistant
             turns: [...n.turns, ...turns],
             canvas: mergeCanvas(n.canvas, canvas),
             steps: steps ? [...(n.steps || []), ...steps] : n.steps,
