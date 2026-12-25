@@ -651,7 +651,10 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           if (prepared.hitTurnLimit()) {
             // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束。
             // 同样累积进正文，避免下一次落库丢失这句话。
-            const limitNote = '\n\n（本轮工具轮次已达本次上限，先停在这里；可以回复「继续」让我接着推进。）';
+            // 自主研究时不说"回复继续"——它会自动接下一轮，这句会误导用户手动催。
+            const limitNote = input.autoResearch
+              ? '\n\n（本段工具轮次已达单请求上限，研究将自动接续下一段继续深挖……）'
+              : '\n\n（本轮工具轮次已达本次上限，先停在这里；可以回复「继续」让我接着推进。）';
             round.assistantText += limitNote;
             send({ type: 'text-delta', text: limitNote });
           }
