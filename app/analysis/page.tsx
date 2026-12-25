@@ -637,6 +637,9 @@ export default function AnalysisPage() {
       let prevSize = -1;
       let noProgress = 0;
       let errors = 0;
+      // 已尝试填过却没填满的分支 → 不再反复纠结，避免死循环烧资源到 150 轮
+      const abandoned = new Set<string>();
+      const fillTried = new Map<string, number>();
       try {
         let userText = firstUserText;
         for (let round = 1; round <= AUTO_RESEARCH_MAX_ROUNDS; round++) {
@@ -657,7 +660,7 @@ export default function AnalysisPage() {
             // 「空叶子」= 内容很少（多为 fork note），且不是分析起点
             const EMPTY_LEN = 320;
             const emptyLeaves = leaves
-              .filter((n) => n.parents.length > 0 && leafContentLen(n) < EMPTY_LEN)
+              .filter((n) => n.parents.length > 0 && leafContentLen(n) < EMPTY_LEN && !abandoned.has(n.id))
               .sort((a, b) => leafContentLen(a) - leafContentLen(b)); // 最空的先挖
             if (emptyLeaves.length > 0) {
               const pick = emptyLeaves[0];
@@ -687,7 +690,8 @@ export default function AnalysisPage() {
                     n.parents.length > 0 &&
                     !hasChild.has(n.id) && // 还没被 merge/fork 消耗（是活叶子）
                     n.turns.reduce((a, t) => a + (t.content?.length || 0), 0) < 320 &&
-                    !n.turns.some((t) => /【研究结束】/.test(t.content || '')),
+                    !n.turns.some((t) => /【研究结束】/.test(t.content || '')) &&
+                    !abandoned.has(n.id),
                 )
               : [];
             if (unfilledLeaves.length > 0) {
@@ -697,6 +701,22 @@ export default function AnalysisPage() {
                   a.turns.reduce((x, t) => x + (t.content?.length || 0), 0) -
                   b.turns.reduce((x, t) => x + (t.content?.length || 0), 0),
               )[0];
+              // 同一条分支反复填仍填不满（试了2次）→ 放弃它，别死循环
+              const tried = (fillTried.get(pick.id) || 0) + 1;
+              fillTried.set(pick.id, tried);
+              if (tried > 2) {
+                abandoned.add(pick.id);
+                // 换下一条空分支或走正常终止
+                const stillUnfilled = unfilledLeaves.filter((n) => n.id !== pick.id && !abandoned.has(n.id));
+                if (stillUnfilled.length > 0) {
+                  useAnalysisTreeStore.getState().setActiveNode(stillUnfilled[0].id);
+                  userText = `深挖分支「${stillUnfilled[0].title}」：围绕它的立论取证/实验/反汇编，把结论+数据+表格写进正文并存证。`;
+                  noProgress = 0;
+                  continue;
+                }
+                message.success('自主研究：所有可填分支已尽力挖过，循环停止。');
+                break;
+              }
               useAnalysisTreeStore.getState().setActiveNode(pick.id);
               // 开头带分支名：落库时这轮会新建子节点，用 userText 前段做标题，这样标题可辨识。
               userText =
