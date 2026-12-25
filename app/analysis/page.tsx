@@ -1472,9 +1472,31 @@ export default function AnalysisPage() {
               思维链
             </Button>
           </Tooltip>
-          <Tooltip title="Bypass：跳过所有写操作确认，全部权限交给 AI（仅本浏览器生效）">
+          <Tooltip title="自主研究：开启后蓝天自己不停深挖、自己分叉，直到复现挂死或判定证据充分。期间自动放行写操作审批。">
             <Tag
               style={{ cursor: 'pointer', marginInlineStart: 'auto' }}
+              color={autoResearch ? 'processing' : 'default'}
+              onClick={() => setAutoResearch((v) => !v)}
+            >
+              自主研究 {autoResearch ? '已开启' : '关闭'}
+            </Tag>
+          </Tooltip>
+          {autoLoop.active && (
+            <Tag color="green" style={{ marginInlineStart: 0 }}>
+              研究中·第 {autoLoop.round} 轮
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: '0 0 0 6px', height: 'auto' }}
+                onClick={() => setAutoResearch(false)}
+              >
+                停止
+              </Button>
+            </Tag>
+          )}
+          <Tooltip title="Bypass：跳过所有写操作确认，全部权限交给 AI（仅本浏览器生效）">
+            <Tag
+              style={{ cursor: 'pointer', marginInlineStart: autoLoop.active ? 8 : 0 }}
               color={bypass ? 'red' : 'default'}
               onClick={() => setBypass((v) => !v)}
             >
