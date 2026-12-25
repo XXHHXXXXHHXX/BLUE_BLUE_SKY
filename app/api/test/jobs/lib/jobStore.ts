@@ -258,6 +258,10 @@ export interface OptimizationJobConfig {
     convergencePatience?: number;
     /** 收敛判定阈值：最近 patience 轮的去噪最优相对提升低于该比例即视为收敛（默认 0.002） */
     convergenceTol?: number;
+    /** 冷启动局部采样比例 0~1（0/缺省=全域均匀）；>0 时前一部分冷启动点围绕 default 局部采样 */
+    initLocalFraction?: number;
+    /** 局部冷启动归一化半径（默认 0.25） */
+    initLocalRadius?: number;
   };
   /** 目标分数名（多分数时选一个最大化；为空取主分数） */
   scoreName?: string;

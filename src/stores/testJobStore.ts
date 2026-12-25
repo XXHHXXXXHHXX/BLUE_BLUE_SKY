@@ -233,6 +233,10 @@ export interface OptimizationJobConfig {
     trustRegion?: { initRadius?: number; minRadius?: number; maxRadius?: number };
     /** GP 是否用边际似然自动拟合超参数（默认 true） */
     fitHyper?: boolean;
+    /** 冷启动局部采样比例 0~1（0/缺省=全域均匀）；>0 时前一部分冷启动点围绕 default 局部采样 */
+    initLocalFraction?: number;
+    /** 局部冷启动归一化半径（默认 0.25） */
+    initLocalRadius?: number;
   };
   /** 目标分数名（多分数时选一个最大化；为空取主分数） */
   scoreName?: string;
