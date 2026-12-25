@@ -537,14 +537,18 @@ export default function AnalysisPage() {
 
       // 祖先脉络只保留「各节点标题 + 每轮开头摘要」，作为 system 里的背景，
       // 不再塞完整正文（完整正文已在 baseMessages 的最近轮次里）。
+      // 深链（几十轮各建节点）下 chain 会很长：只保留最近 30 个祖先、总长兜底截断，
+      // 避免 system prompt 无限膨胀（长研究的真实风险）。
       const ancestorContext = chain
+        .slice(-30)
         .map((n) => {
           const lines = n.turns
             .map((t) => `${t.role === 'user' ? '用户' : '助手'}：${String(t.content).slice(0, 180)}`)
             .join('\n');
           return `【${n.kind === 'merge' ? '合并点' : n.kind === 'root' ? '起点' : '分析步骤'} · ${n.title}】\n${lines}`;
         })
-        .join('\n\n');
+        .join('\n\n')
+        .slice(-12000); // 硬上限：超过则从前面截断，保留最近的脉络
 
       // 整树分支总览：自主研究跨多轮时，蓝天会因历史压缩忘掉兄弟分支。
       // 这里把全树每个分支的「标题 + 状态(空/已填) + 一句话结论」附在脉络末尾，
