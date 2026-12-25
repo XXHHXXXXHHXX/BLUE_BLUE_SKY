@@ -546,6 +546,27 @@ export default function AnalysisPage() {
         })
         .join('\n\n');
 
+      // 整树分支总览：自主研究跨多轮时，蓝天会因历史压缩忘掉兄弟分支。
+      // 这里把全树每个分支的「标题 + 状态(空/已填) + 一句话结论」附在脉络末尾，
+      // 让它始终掌握整张蜘蛛网（哪条挖过、哪条还空着没挖），避免重复劳动或漏挖。
+      const treeOverview = (() => {
+        if (tree.nodes.length <= 1) return '';
+        const hasChild = new Set<string>();
+        for (const n of tree.nodes) for (const p of n.parents) hasChild.add(p);
+        const lines = tree.nodes
+          .filter((n) => n.kind !== 'root')
+          .slice(-30) // 树很大时只取最近 30 个，避免撑爆 system
+          .map((n) => {
+            const len = n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
+            const done = n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+            const state = done ? '已了结' : !hasChild.has(n.id) && len < 320 ? '空/待深挖' : '进行中/有内容';
+            const lastAssistant = [...n.turns].reverse().find((t) => t.role === 'assistant');
+            const gist = lastAssistant ? String(lastAssistant.content).replace(/\s+/g, ' ').slice(0, 90) : '';
+            return `- [${state}] ${n.title}｜${gist}`;
+          });
+        return lines.length ? `\n\n【整树分支总览·供你掌握全局蜘蛛网】\n${lines.join('\n')}` : '';
+      })();
+
       // 运行态按分支写进全局 store：切页面/切分支都不丢，也互不干扰
       const key = liveKeyOf(tree.id, tipId);
       startLive(key, tree.id, tipId);
@@ -555,7 +576,7 @@ export default function AnalysisPage() {
         treeId: tree.id,
         tipId,
         userText,
-        ancestorContext,
+        ancestorContext: ancestorContext + treeOverview,
         messages: baseMessages,
         text: '',
         accCanvas: [],
