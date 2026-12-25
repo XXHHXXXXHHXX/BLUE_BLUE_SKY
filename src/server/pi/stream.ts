@@ -53,6 +53,13 @@ export interface PiRunInput {
   /** 续跑时带回本轮已累积的助手正文与步骤（与 priorCanvas 同理，保证落库的是完整一轮） */
   priorAssistantText?: string;
   priorSteps?: AnalysisStep[];
+  /**
+   * 自主研究：开启后服务端用 pi 的 getFollowUpMessages 在**同一请求内**自动续跑——
+   * 每轮模型本想停（无工具调用、也没写【研究结束】）时，自动注入「继续自主深挖」，
+   * 不依赖前端外部循环反复发请求。上下文接近窗口或达到续跑上限时交还（前端循环/用户再继续）。
+   * 仅分析场景生效。
+   */
+  autoResearch?: boolean;
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };
@@ -140,6 +147,11 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
 
   let turns = 0;
   let cappedByLimit = false;
+  /** 服务端自驱续跑计数：单请求内自动「继续深挖」的次数上限（防上下文爆炸/单请求无限长） */
+  const MAX_FOLLOWUPS = 5;
+  let followUps = 0;
+  /** 本轮是否因客户端工具/审批被拦下而暂停（暂停时应交还前端，不能再自动续跑） */
+  let pausedForApproval = false;
   const agent = new Agent({
     initialState: {
       systemPrompt: system,
@@ -152,9 +164,11 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
     beforeToolCall: async ({ toolCall }) => {
       // 客户端工具永远交给浏览器执行（bypass 只放行写操作审批，不改变这一点）
       if (toolCall.name && clientSideToolNames.has(toolCall.name)) {
+        pausedForApproval = true;
         return { block: true, reason: '__deferred_to_client__', terminate: true };
       }
       if (!input.bypass && toolCall.name && approvalToolNames.has(toolCall.name)) {
+        pausedForApproval = true;
         return { block: true, reason: '__awaiting_approval__', terminate: true };
       }
       // 收尾保护：快到轮数上限时，拦下「还想继续取证」的工具调用，逼模型先把结构化报告写出来。
@@ -172,11 +186,46 @@ export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
       }
       return undefined;
     },
-    finishTurn: async () => {
+    finishTurn: async (turn) => {
       turns += 1;
       if (turns >= MAX_TURNS) {
         cappedByLimit = true;
         return { action: 'end' as const };
+      }
+      // 服务端自驱：模型本轮「无工具调用」= 它想收尾停下了。若这是自主研究、还没写【研究结束】、
+      // 也不是被审批/客户端工具挡住，就主动入队一条 follow-up「继续自主深挖」——pi 在 agent 本该
+      // 停止处会取出它再跑一轮，于是它在同一请求里接着往下潜，而不是停下等人。
+      // 到续跑上限 / 上下文接近窗口就交还（前端循环再开新请求，顺带压缩历史）。
+      if (
+        input.autoResearch &&
+        input.treeId &&
+        input.nodeId &&
+        turn.toolResults.length === 0 &&
+        !pausedForApproval &&
+        followUps < MAX_FOLLOWUPS &&
+        turns < MAX_TURNS - 2
+      ) {
+        const lastText = turn.message ? messageText(turn.message) : '';
+        const concluded = /【研究结束】/.test(lastText) || /复现成功|已稳定复现|成功复现/.test(lastText.slice(-2500));
+        let hasRoom = true;
+        try {
+          const used = agent.state.messages.reduce((acc, m) => acc + estimateTokens(m), 0);
+          hasRoom = used <= model.contextWindow * 0.65;
+        } catch {
+          /* 估算失败不阻断 */
+        }
+        if (!concluded && hasRoom) {
+          followUps += 1;
+          agent.followUp({
+            role: 'user',
+            content:
+              `（服务端自驱续跑 ${followUps}/${MAX_FOLLOWUPS}）继续自主推进，不要停：回顾刚写下的结论，` +
+              '找出还没被验证的假设、尚未锁死的机理、能更有力复现/证伪的实验——有多个方向就 forkBranch 各开一条并行深挖，' +
+              '有可比的中间结论就 mergeBranches 汇合再追，然后继续取证。每轮都要把结论+实测数据+表格写进正文并用 saveEvidence 存证。' +
+              '只有真的复现挂死、或证据已充分能定性，才写【研究结束】。',
+            timestamp: Date.now(),
+          });
+        }
       }
       return undefined;
     },

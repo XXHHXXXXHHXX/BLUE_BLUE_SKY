@@ -239,6 +239,10 @@ export default function AnalysisPage() {
   useEffect(() => {
     try { window.localStorage.setItem('blue_sky_analysis_bypass', bypass ? '1' : '0'); } catch { /* 忽略 */ }
   }, [bypass]);
+  /** 自主研究期间强制放行写操作审批：研究要不停跑远程命令/写复现代码/分叉，
+   * 非 bypass 模式下每次 remoteExec/forkBranch 都会弹审批把研究卡住等人，根本没法自驱深挖。
+   * 这是「自主研究」这一动作的固有语义（用户已显式开启让它自主跑），不是给普通对话开后门。 */
+  const forceBypassRef = useRef(false);
   /** 自主研究：一轮结束但蓝天没宣告【研究结束】时，自动接着下一轮，直到复现/收敛或触顶。
    * 默认关闭（避免误触发长跑烧资源），用户在分析页手动开启；保存在本浏览器。 */
   const [autoResearch, setAutoResearch] = useState<boolean>(() => {
@@ -253,7 +257,7 @@ export default function AnalysisPage() {
   const autoResearchRef = useRef(false);
   useEffect(() => { autoResearchRef.current = autoResearch; }, [autoResearch]);
   /** 自主研究硬上限：单次开启最多自动推进多少轮（防止无限烧资源）；真正停止靠【研究结束】或复现 */
-  const AUTO_RESEARCH_MAX_ROUNDS = 40;
+  const AUTO_RESEARCH_MAX_ROUNDS = 150;
   /** 重命名分析树 */
   const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
@@ -593,17 +597,27 @@ export default function AnalysisPage() {
   /** 自主研究循环：一轮结束若蓝天没宣告【研究结束】，且有实质进展，就自动接续下一轮，
    * 直到出现【研究结束】/已复现，或触达轮数上限，或无进展/连续出错（防死循环烧资源）。
    * 每轮都是「接着当前分支末端继续推进」，相当于用户不断点「继续」，但自动化。 */
+  /** 自主研究循环：一轮结束若蓝天没宣告【研究结束】，就继续接续下一轮，让它像侦探一样
+   * 自己判断「还能往哪挖、要不要开新分支」，一直挖到解决或彻底力竭。
+   *
+   * 关键设计（相对旧版）：
+   *   1) 研究期间强制 bypass（forceBypassRef）：否则每次 remoteExec/forkBranch 弹审批把研究卡死；
+   *   2) 不再「正文没变长就停」——树上有新节点（fork/merge）、正文更长、步骤更多、画布更多，
+   *      任一维度增长都算进展；连续多轮全维度都零增长才认为真的力竭；
+   *   3) 轮数上限放宽到 AUTO_RESEARCH_MAX_ROUNDS，真正停止只靠【研究结束】/复现/力竭，或用户手动停。 */
   const runAutoResearch = useCallback(
     async (firstUserText: string) => {
       if (autoLoop.active) return;
+      forceBypassRef.current = true;
       setAutoLoop({ active: true, round: 1 });
-      let prevLen = -1;
+      let prevSize = -1;
       let noProgress = 0;
       let errors = 0;
       try {
         let userText = firstUserText;
         for (let round = 1; round <= AUTO_RESEARCH_MAX_ROUNDS; round++) {
           setAutoLoop({ active: true, round });
+          if (!autoResearchRef.current) break; // 用户中途关了自主研究
           // 每轮结束后自动切到分支末端（蓝天可能 fork/merge 出新节点，要接着末端继续）
           const tree = useAnalysisTreeStore.getState().trees.find((t) => t.id === useAnalysisTreeStore.getState().activeTreeId);
           const activeId = useAnalysisTreeStore.getState().activeNodeId;
@@ -611,35 +625,54 @@ export default function AnalysisPage() {
             const tip = branchTip(tree, activeId);
             if (tip && tip.id !== activeId) useAnalysisTreeStore.getState().setActiveNode(tip.id);
           }
+          const nodesBefore = tree?.nodes.length ?? 0;
           const ctx = await runConversation(userText);
           if (!ctx) break;
-          if (!autoResearchRef.current) break; // 用户中途关了自主研究
+          if (!autoResearchRef.current) break;
           const text = ctx.text || '';
           // 收敛判定：蓝天自己宣告研究结束（或明确已复现）就停
           const concluded = /【研究结束】/.test(text) || /复现成功|已稳定复现|成功复现/.test(text.slice(-2000));
-          if (concluded) break;
-          // 进展判定：正文长度 + 步骤数没有增长，连续 2 轮视为原地打转，停
-          const size = text.length + ctx.steps.length * 20 + ctx.accCanvas.length * 100;
-          if (size <= prevLen) {
+          if (concluded) {
+            message.success('自主研究：蓝天已宣告研究结束/复现，循环停止。');
+            break;
+          }
+          // 进展判定：多维度衡量——树上新增节点（fork/merge）、正文、步骤、画布任一项增长即算推进。
+          // 旧版只看正文长度，一次「深挖但结论简短」就被误判无进展而停，是它老是停下来的主因。
+          const treeAfter = useAnalysisTreeStore.getState().trees.find((t) => t.id === ctx.treeId);
+          const nodesAfter = treeAfter?.nodes.length ?? nodesBefore;
+          const size =
+            text.length +
+            ctx.steps.length * 20 +
+            ctx.accCanvas.length * 100 +
+            Math.max(0, nodesAfter - nodesBefore) * 500; // 新分支=强进展信号
+          if (size <= prevSize) {
             noProgress += 1;
-            if (noProgress >= 2) {
-              message.warning('自主研究：连续两轮没有实质进展，已暂停。可以换个问法或手动继续。');
+            // 连续 4 轮全维度零增长才判力竭（给多轮沉淀/取证留余地）
+            if (noProgress >= 4) {
+              message.warning('自主研究：连续多轮无新进展，判断已尽力，暂停。可手动继续或换个切入点。');
               break;
             }
           } else {
             noProgress = 0;
           }
-          prevLen = size;
+          prevSize = Math.max(prevSize, size);
           if (/error|失败|异常/.test(text.slice(-400)) && ctx.steps.length === 0) {
             errors += 1;
-            if (errors >= 3) break;
+            if (errors >= 4) {
+              message.warning('自主研究：连续出错过多，已暂停。');
+              break;
+            }
           } else {
             errors = 0;
           }
-          // 下一轮：让蓝天接着推进（不重复造上下文，简短引导即可）
-          userText = '继续推进你的研究：在已有证据基础上往前走一步，自己决定深入、分叉或合并，直到复现或你认为证据已充分。';
+          // 下一轮引导：让蓝天自己决定深入/分叉/合并，主动往下潜，别等人催
+          userText =
+            '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
+            '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
+            '把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。一直挖到复现挂死、或你确信证据已充分能定性，才写【研究结束】。';
         }
       } finally {
+        forceBypassRef.current = false;
         setAutoLoop({ active: false, round: 0 });
       }
     },
@@ -675,7 +708,9 @@ export default function AnalysisPage() {
           // 服务端会按旧节点执行写操作（例如回灌写到分叉前的分支）。
           nodeId: ctx.currentNodeId || ctx.tipId,
           ancestorContext: ctx.ancestorContext,
-          bypass,
+          bypass: bypass || forceBypassRef.current,
+          // 自主研究：服务端在同一请求内自动续跑（不停深挖），与前端循环双保险
+          autoResearch: forceBypassRef.current,
           // 续跑时把本轮已收到的服务端画布块/正文/步骤带回：服务端据此保持完整，落库不丢内容
           priorCanvas: ctx.accCanvas.length ? ctx.accCanvas : undefined,
           priorAssistantText: ctx.text || undefined,

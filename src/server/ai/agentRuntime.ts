@@ -102,6 +102,8 @@ export interface AgentRunInput {
   /** 续跑时带回本轮已累积的助手正文与步骤，保证落库的是完整一轮 */
   priorAssistantText?: string;
   priorSteps?: AnalysisStep[];
+  /** 自主研究：服务端在同一请求内自动续跑（见 PiRunInput.autoResearch） */
+  autoResearch?: boolean;
 }
 
 /**
@@ -124,6 +126,7 @@ export async function runAgentStream(input: AgentRunInput): Promise<ReadableStre
     priorCanvas: input.priorCanvas,
     priorAssistantText: input.priorAssistantText,
     priorSteps: input.priorSteps,
+    autoResearch: input.autoResearch,
   });
 }
 

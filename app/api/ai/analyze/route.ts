@@ -17,7 +17,7 @@ import type { AnalysisTree, AnalysisCanvasBlock, AnalysisStep } from '@/src/type
 
 export async function POST(request: NextRequest) {
   try {
-    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext, priorCanvas, priorAssistantText, priorSteps } =
+    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext, priorCanvas, priorAssistantText, priorSteps, autoResearch } =
       (await request.json()) as {
         messages: Array<{ role: string; content: unknown }>;
         clientId?: string;
@@ -34,6 +34,8 @@ export async function POST(request: NextRequest) {
         /** 续跑时前端带回的本轮已累积助手正文与步骤（保证落库完整） */
         priorAssistantText?: string;
         priorSteps?: AnalysisStep[];
+        /** 自主研究：服务端在同一请求内自动续跑（不停深挖） */
+        autoResearch?: boolean;
       };
     const modelName = process.env.AI_MODEL_NAME || 'gpt-4o-mini';
 
@@ -115,6 +117,12 @@ export async function POST(request: NextRequest) {
       ? '【你是独立的根因侦探】把这个问题当成只有你能破的悬案，自己决定怎么查、先查什么、往哪深挖，' +
         '别等指令、别只给建议。像侦探布蜘蛛网一样铺开线索：并行开多条假设分支（forkBranch），' +
         '各自取证、互相印证或推翻，再把有价值的线索用 mergeBranches 汇合继续追，直到锁定真因。\n' +
+        '**研究靶心（锁定，不要跑偏）**：只追这一件事——Kunpeng920/鲲鹏多核 **queued_spin_lock 写丢失导致的僵尸锁 / hard LOCKUP 挂死**' +
+        '（现网 39 案「临界区 store 丢失」家族）。**已排除的干扰项，别再花力气**：' +
+        '① 用户态程序人为触发的内核 UAF（如 CONFIG_QOS_SCHED / repro_qos_uaf.sh 那类 cfs_rq 生命周期 UAF）——那是软件 bug，与芯片写丢失不是一回事；' +
+        '② 人为注入模块持锁（rqstall HOLD）造成的放大链——只是放大验证，不是天然复现。' +
+        '判断是否命中真靶心的硬判据是**锁属主健康判定**：从锁字 tail 解出属主 CPU，若属主集合与受害集合交集为空、且属主在 dmesg 里零栈零异常（健康活着却攥锁不放）→ 僵尸锁/写丢失；' +
+        '若属主本身是受害者或在用户态可控 UAF 路径上 → 不是我们的案子，果断放弃该线索。\n' +
         '**环境**：可写分析机 analysis-252（Kunpeng920 128核，能编译能跑）；只读存档机 vmcore-195' +
         '（真实崩溃现场 dmesg/vmcore/vmlinux，能 crash/objdump 反汇编）。用 remoteListHosts 看清单，' +
         'remoteExec/remoteGet 取证，remotePut 上传你写的复现代码。**别用本地 runShell 分析远程数据**。\n' +
@@ -129,9 +137,10 @@ export async function POST(request: NextRequest) {
         '  · 待验证的假设与下一步取什么证。\n' +
         '**质量底线**：结论必须建立在实测证据和真实数字上，不要用「可能、大概、看起来」这类空话糊弄，' +
         '也不要把「读了一堆文件」「我先看看」当成结论；宁可少写空话、多贴实测数字和表格。\n' +
-        '**停止条件**：要么真的复现了挂死（并给出可重复的复现步骤+证据），要么你已经收集到足以定性的' +
-        '充分证据、能清楚说明根因与置信度。只有到这时候，才在回复最后单独一行写 `【研究结束】`；' +
-        '否则就一直深挖下去（可以自己多跑几轮、多开分支），不要把「这轮先看这么多」当结束。'
+        '**自驱，不停（关键）**：每轮报告写完，立刻自问「还有没有没被验证的假设、没锁死的机理、能更有力复现/证伪的实验」——' +
+        '**有，就自己 forkBranch 开分支接着挖、或 mergeBranches 汇合后继续，不要停下等用户催**。' +
+        '只有当：要么真的复现了挂死（给出可重复步骤+证据），要么已收集到足以定性的充分证据、能讲清根因与置信度——' +
+        '才在回复最后单独一行写 `【研究结束】`；否则永远自己往下潜。'
       : undefined;
     const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
@@ -159,6 +168,7 @@ export async function POST(request: NextRequest) {
       priorCanvas,
       priorAssistantText,
       priorSteps,
+      autoResearch,
     });
 
     return new Response(stream, { headers: SSE_HEADERS });
