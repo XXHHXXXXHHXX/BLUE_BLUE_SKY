@@ -507,8 +507,11 @@ export default function AnalysisPage() {
 
   const runConversation = useCallback(
     async (userText: string): Promise<ResumeCtx | null> => {
-      const tree = treeStore.trees.find((t) => t.id === treeStore.activeTreeId);
-      const tipId = treeStore.activeNodeId || tree?.nodes[tree.nodes.length - 1]?.id;
+      // 读实时 store 状态（不是渲染闭包快照）：自主循环会在两轮之间 setActiveNode 切到别的
+      // 分叉叶子，用闭包旧值会一直盯着同一个节点、切分支不生效。
+      const live = useAnalysisTreeStore.getState();
+      const tree = live.trees.find((t) => t.id === live.activeTreeId);
+      const tipId = live.activeNodeId || tree?.nodes[tree.nodes.length - 1]?.id;
       if (!tree || !tipId) return null;
       const tipNode = tree.nodes.find((n) => n.id === tipId);
       if (!tipNode) return null;
@@ -618,12 +621,31 @@ export default function AnalysisPage() {
         for (let round = 1; round <= AUTO_RESEARCH_MAX_ROUNDS; round++) {
           setAutoLoop({ active: true, round });
           if (!autoResearchRef.current) break; // 用户中途关了自主研究
-          // 每轮结束后自动切到分支末端（蓝天可能 fork/merge 出新节点，要接着末端继续）
+          // 选下一轮要深挖的节点：**优先填充「开了但还没内容」的分叉叶子**，把蜘蛛网每条丝都织完；
+          // 全部叶子都有内容后才沿最新末端继续。否则蓝天一次 fork 出多条分支却只深挖最后一条链，
+          // 其余分支停在一句 fork note 上（实测踩过：6 分支只 1 条有 14k 字，其余 100~200 字）。
           const tree = useAnalysisTreeStore.getState().trees.find((t) => t.id === useAnalysisTreeStore.getState().activeTreeId);
           const activeId = useAnalysisTreeStore.getState().activeNodeId;
           if (tree && activeId) {
-            const tip = branchTip(tree, activeId);
-            if (tip && tip.id !== activeId) useAnalysisTreeStore.getState().setActiveNode(tip.id);
+            const leafContentLen = (n: { turns: Array<{ content: string }> }) =>
+              n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
+            // 该叶子是否「已被判研究结束」——结束的分支不再去挖
+            const leafDone = (n: { turns: Array<{ content: string }> }) =>
+              n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+            const leaves = leavesOf(tree).filter((n) => !leafDone(n));
+            // 「空叶子」= 内容很少（多为 fork note），且不是分析起点
+            const EMPTY_LEN = 320;
+            const emptyLeaves = leaves
+              .filter((n) => n.parents.length > 0 && leafContentLen(n) < EMPTY_LEN)
+              .sort((a, b) => leafContentLen(a) - leafContentLen(b)); // 最空的先挖
+            if (emptyLeaves.length > 0) {
+              const pick = emptyLeaves[0];
+              if (pick.id !== activeId) useAnalysisTreeStore.getState().setActiveNode(pick.id);
+            } else {
+              // 没有空分支：沿当前分支最新末端继续深挖
+              const tip = branchTip(tree, activeId);
+              if (tip && tip.id !== activeId) useAnalysisTreeStore.getState().setActiveNode(tip.id);
+            }
           }
           const nodesBefore = tree?.nodes.length ?? 0;
           const ctx = await runConversation(userText);
@@ -665,11 +687,24 @@ export default function AnalysisPage() {
           } else {
             errors = 0;
           }
-          // 下一轮引导：让蓝天自己决定深入/分叉/合并，主动往下潜，别等人催
-          userText =
-            '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
-            '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
-            '把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。一直挖到复现挂死、或你确信证据已充分能定性，才写【研究结束】。';
+          // 下一轮引导：区分「来填这条空分支」还是「继续深挖/再分叉」
+          const nextNodeId = useAnalysisTreeStore.getState().activeNodeId;
+          const nextNode = treeAfter?.nodes.find((n) => n.id === nextNodeId);
+          const nextIsFork = nextNode && nextNode.parents.length > 0 &&
+            (nextNode.turns.reduce((a, t) => a + (t.content?.length || 0), 0) < 320);
+          if (nextIsFork) {
+            userText =
+              `现在你站在你自己开的分支「${nextNode?.title || ''}」上，这条分支还只有一句立项说明、没真正深挖。` +
+              '**专门把这条分支挖透**：围绕它的立论去取证、做实验、反汇编/重建数据结构，' +
+              '把结论+实测数据(数值/次数/分位)+Markdown对照表+机理写进正文，并用 saveEvidence 存证；' +
+              '挖到这条分支能定性或证伪为止。如果你判断这条分支该合并回主链，就 mergeBranches。别只写一句就停。';
+          } else {
+            userText =
+              '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
+              '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
+              '把你已开但仍空着的分支挖透，别让它们只剩一句立项说明。把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。' +
+              '一直挖到复现挂死、或你确信证据已充分能定性，才写【研究结束】。';
+          }
         }
       } finally {
         forceBypassRef.current = false;
