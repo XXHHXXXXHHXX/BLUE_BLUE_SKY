@@ -236,6 +236,11 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
   }, [shownTrees]);
 
   const posByKey = useMemo(() => new Map(nodes.map((p) => [p.key, p])), [nodes]);
+  // 用 ref 持最新布局：下面的「选中即滚动」效果只想在**用户切换选中节点**时滚一次，
+  // 不能把 posByKey 放进依赖——它对每次树刷新(轮询/AI落库)都是新对象，会让视口被反复
+  // 强行滚回 activeNodeId，用户手动移走看别的分支就被"归位"（这是那个烦人问题的根因）。
+  const posByKeyRef = useRef(posByKey);
+  posByKeyRef.current = posByKey;
 
   const activeKey = activeNodeId ? `${tree.id}::${activeNodeId}` : '';
 
@@ -255,17 +260,19 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
     return set;
   }, [tree.nodes, activeNodeId]);
 
-  // 选中节点变化时把它滚到可见区
+  // 仅在**用户切换选中节点**时把它滚到可见区。
+  // 依赖只放 activeKey：树刷新(nodes 变)不再触发滚动，用户可自由移走视口看别的分支，
+  // 不会被反复"归位"到当前选中节点；位置从 ref 读最新布局即可。
   useEffect(() => {
     if (!activeKey) return;
-    const pos = posByKey.get(activeKey);
+    const pos = posByKeyRef.current.get(activeKey);
     const el = canvasRef.current;
     if (pos && el) {
       const targetX = Math.max(0, pos.x - el.clientWidth / 2 + NODE_W / 2);
       const targetY = Math.max(0, pos.y - el.clientHeight / 2 + NODE_H / 2);
       el.scrollTo({ left: targetX, top: targetY, behavior: 'smooth' });
     }
-  }, [activeKey, posByKey]);
+  }, [activeKey]);
 
   // 合并选择模式下按 Esc 退出
   useEffect(() => {
