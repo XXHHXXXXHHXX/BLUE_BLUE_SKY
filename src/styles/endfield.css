@@ -2086,6 +2086,13 @@ body.ef-skin .ef-tree-canvas {
   background:
     radial-gradient(circle, color-mix(in srgb, var(--ef-accent) 12%, transparent) 1px, transparent 1px) 0 0 / 18px 18px;
 }
+/* 放大到独立窗口的拓扑画布：撑满弹窗高度、可滚动 */
+body.ef-skin .ef-tree-canvas-expanded {
+  height: 100%;
+  box-sizing: border-box;
+  overflow: auto;
+  border-radius: 6px;
+}
 body.ef-skin .ef-tree-active-hint {
   padding: 6px 10px;
   border-top: 1px solid var(--ef-rule);
@@ -2108,12 +2115,36 @@ body.ef-skin .ef-analysis-center {
 }
 body.ef-skin .ef-analysis-tabs {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--ef-rule);
   flex: none;
+}
+/* 选项栏每一行：固定结构，避免切分支时元素增删导致整行左右抖动 */
+body.ef-skin .ef-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* 撑开中间空隙，让右对齐组位置稳定 */
+body.ef-skin .ef-tabs-spacer { flex: 1 1 auto; min-width: 8px; }
+/* 第二行（分支路径 + 操作）；未激活时不渲染，但激活时高度稳定 */
+body.ef-skin .ef-tabs-info {
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px dashed var(--ef-rule-soft);
+  margin-top: 2px;
+  min-height: 30px;
+}
+body.ef-skin .ef-auto-concurrency {
+  font-size: 12px;
+  color: var(--ef-ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
 }
 body.ef-skin .ef-analysis-messages {
   flex: 1;
@@ -2265,10 +2296,11 @@ body.ef-skin .ef-workspace-pre {
 
 /* 分析页：当前分支路径 */
 body.ef-skin .ef-branch-path {
-  margin-left: auto;
+  margin-left: 0;
   font-size: 11px;
   color: var(--ef-ink-3);
-  max-width: 55%;
+  flex: 0 1 auto;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
