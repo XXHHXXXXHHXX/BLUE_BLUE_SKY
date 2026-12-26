@@ -25,8 +25,8 @@ export const remotePlugin: AiPlugin = {
   source: 'builtin',
   capabilities: ['analysis'],
   promptHint:
-    '你可以操作已注册的远程分析主机（remoteListHosts 看清单：analysis-252 是 Kunpeng920 分析机，可读写编译跑 perf；' +
-    'vmcore-195 是只读的 vmcore 存档机，只能用 remoteExec 跑白名单读命令、remoteGet 读文件）。' +
+    '你可以操作已注册的远程分析主机（用 remoteListHosts 查看可用清单，含 id、地址、工作目录、是否只读）。' +
+    '可写主机能编译/运行命令，只读主机只能跑白名单读命令、remoteGet 读文件。' +
     '在分析机上写复现代码用 remotePut（写到 workdir 下），编译/运行用 remoteExec（如 gcc、./a.out、perf stat），' +
     '读大文件/读 dmesg 用 remoteExec 的 cat/head/grep 或 remoteGet。只读主机的写操作会被拒绝。' +
     '远程命令默认 120s 超时，长时间任务用后台方式（nohup … &）再轮询。命令输出过长会被截断。' +
@@ -46,7 +46,7 @@ export const remotePlugin: AiPlugin = {
         '在远程主机执行 shell 命令并返回 stdout/stderr/exitCode。可写主机可跑任意命令（编译、运行、perf）；' +
         '只读主机只允许读类白名单命令。可指定 cwd 与 timeoutMs。',
       inputSchema: z.object({
-        host: z.string().describe('主机 id，如 analysis-252 / vmcore-195'),
+        host: z.string().describe('主机 id（先用 remoteListHosts 查看可用清单）'),
         command: z.string().describe('要执行的 shell 命令'),
         cwd: z.string().optional().describe('工作目录（默认主机的 workdir）'),
         timeoutMs: z.number().int().optional().describe('超时毫秒，默认 120000，上限 1800000'),
@@ -121,7 +121,7 @@ export const remotePlugin: AiPlugin = {
           .enum(['note', 'code', 'log', 'json', 'data', 'perf'])
           .optional()
           .describe('证据类型，影响文件扩展名，默认 note'),
-        source: z.string().optional().describe('来源说明，如 vmcore-195 dmesg / analysis-252 复现'),
+        source: z.string().optional().describe('来源说明，如某主机的 dmesg / 某主机的复现'),
       }),
       execute: async (args, ctx) => {
         const treeId = ctx.treeId;

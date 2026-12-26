@@ -241,14 +241,35 @@ export default function AnalysisPage() {
    * 这是「自主研究」这一动作的固有语义（用户已显式开启让它自主跑），不是给普通对话开后门。 */
   const forceBypassRef = useRef(false);
   /** 自主研究：一轮结束但蓝天没宣告【研究结束】时，自动接着下一轮，直到复现/收敛或触顶。
-   * 默认关闭（避免误触发长跑烧资源），用户在分析页手动开启；保存在本浏览器。 */
-  const [autoResearch, setAutoResearch] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return window.localStorage.getItem('blue_sky_analysis_auto_research') === '1';
+   * **按树隔离**（关键）：自主研究开关属于「当前这棵树」，不是全局。
+   * 旧版用单个全局 localStorage 标志，导致新建的任何分析树都继承「已开启」状态、一发消息就
+   * 自己疯狂分析，甚至串到别的树。现在每棵树各自记录，新建树默认关闭。 */
+  const [autoResearchTrees, setAutoResearchTrees] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem('blue_sky_analysis_auto_trees');
+      const arr = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
   });
   useEffect(() => {
-    try { window.localStorage.setItem('blue_sky_analysis_auto_research', autoResearch ? '1' : '0'); } catch { /* 忽略 */ }
-  }, [autoResearch]);
+    try { window.localStorage.setItem('blue_sky_analysis_auto_trees', JSON.stringify(autoResearchTrees)); } catch { /* 忽略 */ }
+  }, [autoResearchTrees]);
+  /** 当前树是否开启了自主研究（按 activeTreeId 派生） */
+  const autoResearch = Boolean(activeTreeId && autoResearchTrees.includes(activeTreeId));
+  /** 切换当前树的自主研究开关（只影响 activeTree，不动别的树） */
+  const setAutoResearch = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
+    const treeId = useAnalysisTreeStore.getState().activeTreeId;
+    if (!treeId) return;
+    setAutoResearchTrees((prev) => {
+      const has = prev.includes(treeId);
+      const next = typeof v === 'function' ? v(has) : v;
+      if (next === has) return prev;
+      return next ? [...prev, treeId] : prev.filter((id) => id !== treeId);
+    });
+  }, []);
   /** 自主研究并发度：同时并行深挖的分支数量（纯并发，多个分支各自独立跑，
    *  同一时刻最多 N 条在跑；共享同一台实验机时并发会串扰，故默认 1）。 */
   const [autoConcurrency, setAutoConcurrency] = useState<number>(() => {
@@ -260,9 +281,11 @@ export default function AnalysisPage() {
     try { window.localStorage.setItem('blue_sky_analysis_auto_concurrency', String(autoConcurrency)); } catch { /* 忽略 */ }
   }, [autoConcurrency]);
   /** 自主研究当前进行中的循环（用于「停止研究」按钮） */
-  const [autoLoop, setAutoLoop] = useState<{ active: boolean; round: number }>({ active: false, round: 0 });
-  const autoResearchRef = useRef(false);
-  useEffect(() => { autoResearchRef.current = autoResearch; }, [autoResearch]);
+  const [autoLoop, setAutoLoop] = useState<{ active: boolean; round: number; treeId: string | null }>({ active: false, round: 0, treeId: null });
+  /** 最新「哪些树开启了自主研究」——worker 用它判断自己所属的树是否仍被要求继续，
+   *  而不是看「当前正在浏览的树」，这样切去看别的树不会误停正在研究的树。 */
+  const autoResearchTreesRef = useRef<string[]>(autoResearchTrees);
+  useEffect(() => { autoResearchTreesRef.current = autoResearchTrees; }, [autoResearchTrees]);
   const autoConcurrencyRef = useRef(autoConcurrency);
   useEffect(() => { autoConcurrencyRef.current = autoConcurrency; }, [autoConcurrency]);
   /** 自主研究硬上限：单次开启最多自动推进多少轮（防止无限烧资源）；真正停止靠【研究结束】或复现 */
@@ -515,11 +538,13 @@ export default function AnalysisPage() {
   );
 
   const runConversation = useCallback(
-    async (userText: string, opts?: { nodeId?: string; silent?: boolean }): Promise<ResumeCtx | null> => {
+    async (userText: string, opts?: { nodeId?: string; silent?: boolean; treeId?: string }): Promise<ResumeCtx | null> => {
       // 读实时 store 状态（不是渲染闭包快照）：自主循环会在两轮之间 setActiveNode 切到别的
       // 分叉叶子，用闭包旧值会一直盯着同一个节点、切分支不生效。
       const live = useAnalysisTreeStore.getState();
-      const tree = live.trees.find((t) => t.id === live.activeTreeId);
+      // 显式指定 treeId 时（并行 worker 绑定的树）用它，而不是当前浏览的树——
+      // 用户切去看别的树时，正在研究的树仍能继续在自己的分支上跑。
+      const tree = live.trees.find((t) => t.id === (opts?.treeId || live.activeTreeId));
       // 并行 worker 会显式指定 nodeId（各自锁一条分支），不读全局 activeNodeId，避免互抢当前分支。
       const tipId = opts?.nodeId || live.activeNodeId || tree?.nodes[tree.nodes.length - 1]?.id;
       if (!tree || !tipId) return null;
@@ -647,8 +672,12 @@ export default function AnalysisPage() {
   const runAutoResearch = useCallback(
     async (firstUserText: string) => {
       if (autoLoop.active) return;
+      // 绑定到「发起时的那棵树」：整个循环只在这棵树上织网，切去看别的树也不会串、不会误停。
+      const researchTreeId = useAnalysisTreeStore.getState().activeTreeId;
+      if (!researchTreeId) return;
+      const treeEnabled = () => autoResearchTreesRef.current.includes(researchTreeId);
       forceBypassRef.current = true;
-      setAutoLoop({ active: true, round: 1 });
+      setAutoLoop({ active: true, round: 1, treeId: researchTreeId });
       const concurrency = Math.max(1, Math.min(6, autoConcurrencyRef.current));
       // 纯并发：并发>1 时 worker 静默跑各自分支，绝不改动用户当前视图；
       // 并发=1 时保持旧行为（跟随视图展示进度）。
@@ -679,12 +708,13 @@ export default function AnalysisPage() {
         '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
         '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
         '把你已开但仍空着的分支挖透，别让它们只剩一句立项说明。把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。' +
-        '一直挖到复现挂死、或你确信证据已充分能定性，才写【研究结束】。';
+        '挖到任务有了结论、或你确信证据已充分能定性，才写【研究结束】。';
 
-      /** 选一个可挖的目标：优先最空的活叶子（蜘蛛网每条丝都要织）；否则沿当前链末端继续 */
+      /** 选一个可挖的目标：优先最空的活叶子（蜘蛛网每条丝都要织）；否则沿当前链末端继续。
+       *  始终在发起时绑定的 researchTreeId 里找，不看当前浏览的树。 */
       const pickTask = (): { nodeId: string; title: string; text: string } | null => {
         const st = useAnalysisTreeStore.getState();
-        const tree = st.trees.find((t) => t.id === st.activeTreeId);
+        const tree = st.trees.find((t) => t.id === researchTreeId);
         if (!tree) return null;
         const leaves = leavesOf(tree).filter(
           (n) => !leafDone(n) && !abandoned.has(n.id) && !claimed.has(n.id),
@@ -705,20 +735,14 @@ export default function AnalysisPage() {
           usedFirstText = true;
           return { nodeId: pickEmpty.id, title: pickEmpty.title, text };
         }
-        // 没有空分支：沿当前分支最新末端继续深挖
-        const activeId = st.activeNodeId;
-        const tip = activeId ? branchTip(tree, activeId) : undefined;
-        if (tip && !leafDone(tip) && !abandoned.has(tip.id) && !claimed.has(tip.id)) {
+        // 没有空分支：沿这棵树里「最新创建且未结束」的叶子继续深挖（不看全局选中节点）
+        const tip = leaves
+          .slice()
+          .sort((a, b) => b.createdAt - a.createdAt)[0];
+        if (tip) {
           const text = !usedFirstText ? firstUserText : continueText;
           usedFirstText = true;
           return { nodeId: tip.id, title: tip.title, text };
-        }
-        // 兜底：还有没结束、没放弃、没被占用的叶子就往里挖
-        const n = leaves[0];
-        if (n) {
-          const text = !usedFirstText ? firstUserText : deepenText(n.title);
-          usedFirstText = true;
-          return { nodeId: n.id, title: n.title, text };
         }
         return null;
       };
@@ -728,9 +752,9 @@ export default function AnalysisPage() {
       let busy = 0;
       const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-      /** 单个 worker：不停领任务、跑一轮、记账，直到没任务可领或全局停止 */
+      /** 单个 worker：不停领任务、跑一轮、记账，直到没任务可领或该树被停。 */
       const worker = async () => {
-        while (autoResearchRef.current && !stopped) {
+        while (treeEnabled() && !stopped) {
           if (roundDone >= AUTO_RESEARCH_MAX_ROUNDS) { stopped = true; return; }
           const task = pickTask();
           if (!task) {
@@ -741,23 +765,24 @@ export default function AnalysisPage() {
           }
           claimed.add(task.nodeId);
           busy += 1;
-          // 并发=1 时跟随视图，让用户看到正在挖哪条分支
-          if (!silent && useAnalysisTreeStore.getState().activeNodeId !== task.nodeId) {
+          // 并发=1 且当前正在看这棵树时跟随视图；否则静默，绝不动用户当前树/节点
+          if (!silent && useAnalysisTreeStore.getState().activeTreeId === researchTreeId
+            && useAnalysisTreeStore.getState().activeNodeId !== task.nodeId) {
             useAnalysisTreeStore.getState().setActiveNode(task.nodeId);
           }
-          const treeBefore = useAnalysisTreeStore.getState().trees.find((t) => t.id === useAnalysisTreeStore.getState().activeTreeId);
+          const treeBefore = useAnalysisTreeStore.getState().trees.find((t) => t.id === researchTreeId);
           const nodesBefore = treeBefore?.nodes.length ?? 0;
           try {
-            const ctx = await runConversation(task.text, { nodeId: task.nodeId, silent });
+            const ctx = await runConversation(task.text, { nodeId: task.nodeId, silent, treeId: researchTreeId });
             claimed.delete(task.nodeId);
             busy -= 1;
             if (!ctx) return;
             roundDone += 1;
-            setAutoLoop({ active: true, round: roundDone });
-            if (!autoResearchRef.current) return;
+            setAutoLoop({ active: true, round: roundDone, treeId: researchTreeId });
+            if (!treeEnabled()) return;
             const text = ctx.text || '';
             // 进展判定（多维度）：正文/步骤/画布/新增节点任一增长即算推进
-            const treeAfter = useAnalysisTreeStore.getState().trees.find((t) => t.id === ctx.treeId);
+            const treeAfter = useAnalysisTreeStore.getState().trees.find((t) => t.id === researchTreeId);
             const nodesAfter = treeAfter?.nodes.length ?? nodesBefore;
             const size =
               text.length + ctx.steps.length * 20 + ctx.accCanvas.length * 100 +
@@ -784,7 +809,7 @@ export default function AnalysisPage() {
 
       try {
         await Promise.all(Array.from({ length: concurrency }, () => worker()));
-        if (autoResearchRef.current) {
+        if (treeEnabled()) {
           if (stopped && noProgress < 4 && errors < 4) {
             message.success('自主研究：已达轮数上限，循环停止。');
           } else if (!stopped) {
@@ -793,7 +818,7 @@ export default function AnalysisPage() {
         }
       } finally {
         forceBypassRef.current = false;
-        setAutoLoop({ active: false, round: 0 });
+        setAutoLoop({ active: false, round: 0, treeId: null });
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1125,7 +1150,8 @@ export default function AnalysisPage() {
     if (!text || streaming) return;
     if (!activeTree) { message.warning('请先选择报告并创建分析树'); return; }
     setInput('');
-    // 开自主研究时走自动循环（一轮不宣告研究结束就自动接着推进）；否则单轮
+    // 开自主研究（且没有别的循环正在跑）时走自动循环；否则单轮。
+    // 注意：autoResearch 是「当前这棵树」的开关，新建/别的树默认关闭，不会自己开跑。
     if (autoResearch && !autoLoop.active) void runAutoResearch(text);
     else void runConversation(text);
   };
@@ -1555,7 +1581,7 @@ export default function AnalysisPage() {
                 />
               </span>
             )}
-            {autoLoop.active && (
+            {autoLoop.active && autoLoop.treeId === activeTreeId && (
               <Tag color="green" style={{ marginInlineEnd: 0 }}>
                 研究中·第 {autoLoop.round} 轮
                 <Button
@@ -1567,6 +1593,17 @@ export default function AnalysisPage() {
                   停止
                 </Button>
               </Tag>
+            )}
+            {autoLoop.active && autoLoop.treeId && autoLoop.treeId !== activeTreeId && (
+              <Tooltip title="另一棵分析树正在自主研究，点此切过去查看/停止">
+                <Tag
+                  color="blue"
+                  style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                  onClick={() => treeStore.setActiveTree(autoLoop.treeId)}
+                >
+                  另一棵树研究中 →
+                </Tag>
+              </Tooltip>
             )}
             <Tooltip title="Bypass：跳过所有写操作确认，全部权限交给 AI（仅本浏览器生效）">
               <Tag
