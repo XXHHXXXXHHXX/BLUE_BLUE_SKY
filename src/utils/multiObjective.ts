@@ -23,6 +23,7 @@ import {
   type ConstraintSpec,
   type Suggestion,
 } from './bayesCore';
+import { nsga2Sort } from './nsga2';
 
 /** 单个目标定义：来源 + 方向（多目标不使用权重） */
 export interface MultiObjectiveTerm {
@@ -49,6 +50,11 @@ export interface MultiObjectiveConfig {
   mcSamples?: number;
   /** 每个目标 GP 是否用边际似然自动拟合超参数，默认 true */
   fitHyper?: boolean;
+  /** 选点策略：
+   * - nehvi（默认）：qLogNEHVI，用蒙特卡洛超体积提升选点
+   * - hebo：HEBO 风格，每目标 (后验均值, -不确定度) 组成 2m 维目标向量做 NSGA-II 求 Pareto，
+   *         在前沿中选超体积贡献最大者。强调探索-利用平衡，适合强噪声/目标间冲突大。 */
+  strategy?: 'nehvi' | 'hebo';
 }
 
 export const DEFAULT_MULTI_CONFIG: MultiObjectiveConfig = {
@@ -60,6 +66,7 @@ export const DEFAULT_MULTI_CONFIG: MultiObjectiveConfig = {
   categoricalKernel: true,
   mcSamples: 24,
   fitHyper: true,
+  strategy: 'nehvi',
 };
 
 /** 一条多目标样本：参数取值 + 各目标原始值 */
@@ -260,7 +267,7 @@ export class MultiObjectiveOptimizer {
       values = this.initSample();
     } else {
       source = 'model';
-      values = this.proposeNehvi();
+      values = this.config.strategy === 'hebo' ? this.proposeHeboMo() : this.proposeNehvi();
     }
 
     const repaired = repairConstraints(values, this.params, this.constraints);
@@ -519,5 +526,89 @@ export class MultiObjectiveOptimizer {
 
     if (chosenValues) return chosenValues;
     return this.initSample();
+  }
+
+  /** HEBO 多目标选点：每目标 (后验均值, -不确定度) 组成 2m 维目标向量，
+   *  在候选池上做 NSGA-II 求 Pareto 前沿；前沿点再按超体积贡献 + 拥挤距离挑一个。
+   *
+   *  对齐 HEBO 多目标思路：不靠人为权重，而是同时优化「各目标的期望值」与
+   *  「各目标的不确定度」（探索项），让 Pareto 前沿自然覆盖「可能更好」的区域。
+   *  最小化空间约定：目标方向 max→取负，均值项=μ（最小化时取 -μ），不确定项=-σ。 */
+  private proposeHeboMo(): Record<string, number> {
+    this.fitModels();
+    const m = this.terms.length;
+    const ref = this.refPoint();
+    const frontMin = this.currentFrontMin();
+    const baseHv = hypervolume(frontMin, ref);
+    const seen = new Set(this.samples.map((s) => this.params.map((p) => s.values[p.key]).join(',')));
+
+    // 候选池：全域随机 + 前沿局部扰动（同 nehvi 的规模策略）
+    const randomCount = m <= 2 ? 800 : m === 3 ? 400 : 200;
+    const localPerFront = m <= 2 ? 12 : 6;
+    const frontSeeds = Math.min(frontMin.length, 12);
+    const candNorms: number[][] = [];
+    for (let i = 0; i < randomCount; i += 1) {
+      candNorms.push(this.params.map((p) => {
+        const u = this.rng();
+        return this.normalizeParam(p, this.fromUnit(p, u));
+      }));
+    }
+    for (const fp of frontMin.slice(0, frontSeeds)) {
+      for (let k = 0; k < localPerFront; k += 1) {
+        candNorms.push(fp.map((v) => Math.min(1, Math.max(0, v + (this.rng() - 0.5) * 0.25))));
+      }
+    }
+    if (candNorms.length === 0) return this.initSample();
+
+    // 预测每候选每目标；构造 2m 维目标向量：[-μ(最小化), -σ(探索)] 拼接
+    const preds: Array<Array<{ mu: number; sigma: number }>> = [];
+    const objs: number[][] = [];
+    for (const cand of candNorms) {
+      const per: Array<{ mu: number; sigma: number }> = [];
+      for (let mi = 0; mi < m; mi += 1) {
+        per.push(this.gps[mi].predict(this.toModel(cand)));
+      }
+      preds.push(per);
+      const obj: number[] = [];
+      for (let mi = 0; mi < m; mi += 1) {
+        // 均值项：最小化空间下，方向 max 时 -μ 越小(μ越大)越好；方向 min 时 μ 越小越好
+        const meanTerm = this.terms[mi].direction === 'max' ? -per[mi].mu : per[mi].mu;
+        obj.push(meanTerm);
+      }
+      for (let mi = 0; mi < m; mi += 1) {
+        obj.push(-per[mi].sigma); // 探索项：不确定度越大越好 → 取负后越小越好
+      }
+      objs.push(obj);
+    }
+
+    // NSGA-II 排序，只在第一前沿里按「超体积贡献」挑
+    const { ranked, rank } = nsga2Sort(objs);
+    let pick = ranked[0];
+    let bestGain = -Infinity;
+    for (const ci of ranked) {
+      if (rank[ci] !== 0) continue;
+      // 用该候选的后验均值点算对当前前沿的超体积提升
+      const pt = this.terms.map((t, mi) => {
+        const mu = preds[ci][mi].mu;
+        return 1 - this.normalizeObj(t, mu); // 最小化归一化空间，0 最好
+      });
+      if (!pt.every((v, d) => v <= ref[d])) continue;
+      const hv = hypervolume(frontMin.concat([pt]), ref);
+      const gain = hv - baseHv;
+      if (gain > bestGain) { bestGain = gain; pick = ci; }
+    }
+    // 去重
+    const keyOf = (cand: number[]) => {
+      const vals: Record<string, number> = {};
+      this.params.forEach((p, d) => { vals[p.key] = this.fromUnit(p, cand[d]); });
+      return this.params.map((p) => vals[p.key]).join(',');
+    };
+    if (seen.has(keyOf(candNorms[pick]))) {
+      const alt = ranked.find((ci) => !seen.has(keyOf(candNorms[ci])));
+      if (alt !== undefined) pick = alt;
+    }
+    const values: Record<string, number> = {};
+    this.params.forEach((p, d) => { values[p.key] = this.fromUnit(p, candNorms[pick][d]); });
+    return values;
   }
 }

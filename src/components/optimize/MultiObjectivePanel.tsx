@@ -563,6 +563,14 @@ const MultiObjectivePanel: React.FC = () => {
                   <Slider min={0} max={0.3} step={0.01} value={multiConfig.noise}
                     onChange={(v) => setMultiConfig((c) => ({ ...c, noise: v }))} />
                 </Form.Item>
+                <Form.Item label="选点策略" tooltip="NEHVI：qLogNEHVI 超体积提升（默认）；HEBO：每目标(均值,不确定度)组成 Pareto，NSGA-II 选择，强噪声/目标冲突大时探索更均衡">
+                  <Select value={multiConfig.strategy ?? 'nehvi'} style={{ width: '100%' }}
+                    onChange={(v) => setMultiConfig((c) => ({ ...c, strategy: v as 'nehvi' | 'hebo' }))}
+                    options={[
+                      { value: 'nehvi', label: 'qLogNEHVI（超体积，默认）' },
+                      { value: 'hebo', label: 'HEBO（MACE Pareto 探索）' },
+                    ]} />
+                </Form.Item>
                 <Form.Item style={{ marginBottom: 4 }}
                   tooltip="开启后每个目标 GP 用对数边际似然自动学习 lengthscale 与类别维衰减系数，免手动调参（推荐）。样本过少或拟合失败会自动回退默认值。">
                   <Checkbox checked={multiConfig.fitHyper !== false}

@@ -11,6 +11,8 @@
  * - 候选池过滤已评估点，避免重复采样
  * - Cholesky 非正定时自适应加抖动，失败退化为均值模型
  */
+import { nsga2Sort } from './nsga2';
+import { yeoJohnson } from './yeojohnson';
 
 export type ParamGroup = 'hardware' | 'software';
 
@@ -60,7 +62,7 @@ export type AcquisitionKind = 'ei' | 'pi' | 'ucb' | 'lognei' | 'ai';
  * - et：极端随机树 ExtraTrees（随机切分阈值）
  * - gbdt：梯度提升树（XGBoost/LightGBM 风格，逐轮拟合残差）
  */
-export type SurrogateKind = 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
+export type SurrogateKind = 'gp' | 'hebo' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
 
 export interface SurrogateOption {
   value: SurrogateKind;
@@ -70,6 +72,7 @@ export interface SurrogateOption {
 
 export const SURROGATE_OPTIONS: SurrogateOption[] = [
   { value: 'gp', label: '高斯过程 GP', description: 'Matérn 5/2 核；含无序离散参数时自动切换混合核（类别相等核 × Matérn），通用稳健，默认推荐' },
+  { value: 'hebo', label: 'HEBO（MACE 采集）', description: '华为 HEBO 算法：Yeo-Johnson 变换 + GP + MACE 三目标采集（LCB/-logEI/-logPI）+ NSGA-II 求 Pareto + 自适应 kappa，适合高维/强噪声，探索-利用更均衡' },
   { value: 'turbo', label: '局部信赖域 TuRBO', description: '只在最优点附近建模，适合高维/窄最优区域' },
   { value: 'saasbo', label: '监督子空间 SAASBO', description: '按参数重要性选低维子空间线性建模，适合高维稀疏有效参数' },
   { value: 'spbopt', label: '分区建模 SPBOpt', description: '样本分区后各区域独立建模，适合多峰/分段响应' },
@@ -337,14 +340,14 @@ export function quantize(spec: ParamSpec, v: number): number {
 }
 
 /** 参数的有效取值区间（自定义列表模式下为候选值的最小/最大） */
-function effectiveRange(spec: ParamSpec): { lo: number; hi: number } {
+export function effectiveRange(spec: ParamSpec): { lo: number; hi: number } {
   if (spec.candidates && spec.candidates.length > 0) {
     return { lo: Math.min(...spec.candidates), hi: Math.max(...spec.candidates) };
   }
   return { lo: spec.min, hi: spec.max };
 }
 
-function normalize(spec: ParamSpec, v: number): number {
+export function normalize(spec: ParamSpec, v: number): number {
   const { lo, hi } = effectiveRange(spec);
   return hi === lo ? 0 : (v - lo) / (hi - lo);
 }
@@ -1338,6 +1341,7 @@ function createSurrogate(
     case 'gbdt':
       return new ForestModel('gbdt', seed, noiseStd);
     case 'turbo':
+    case 'hebo':
     case 'gp':
     default:
       return new GaussianProcess(noiseStd, { kernel: mixedKernel, dimKinds, fitHyper });
@@ -1958,7 +1962,13 @@ export class BayesianOptimizer {
     const X = this.sampleList.map((s) => this.toModel(
       this.params.map((p) => normalize(p, s.values[p.key])),
     ));
-    const y = this.sampleList.map((s) => s.score);
+    let y = this.sampleList.map((s) => s.score);
+    // HEBO：拟合前对 y 做 Yeo-Johnson 幂变换（对齐 sklearn power_transform），
+    // 让近似高斯先验更贴合；GP 内部再做标准化。其余代理模型保持原 y。
+    if (this.surrogateKind === 'hebo' && y.length >= 4) {
+      const t = yeoJohnson(y);
+      if (t.every((v) => Number.isFinite(v))) y = t;
+    }
     this.surrogate.fit(X, y);
   }
 
@@ -2134,6 +2144,13 @@ export class BayesianOptimizer {
     // TuRBO：候选点限制在最优点周围的信赖域内
     const radius = isTurbo ? this.trRadius : 1;
 
+    // HEBO：MACE 三目标采集（LCB/-logEI/-logPI）+ NSGA-II 在候选池上求 Pareto 前沿，
+    // 再按拥挤距离在最优预测点/最大不确定点/前沿中段间取平衡点。独立于下方单目标采集。
+    if (this.surrogateKind === 'hebo' && this.surrogate instanceof GaussianProcess) {
+      const heboProposal = this.proposeHebo(best, bestNorm, seen, radius);
+      if (heboProposal) return heboProposal;
+    }
+
     // 连续/有序空间（无类别维）+ 可微代理模型：直接对采集函数做梯度上升（等价 BoTorch
     // 对连续维做 L-BFGS），再量化回档位并用离散邻域微调。避免用大量候选点近似最优。
     const allContinuous = this.params.every((p) => p.kind !== 'categorical');
@@ -2145,85 +2162,7 @@ export class BayesianOptimizer {
     // —— 以下候选集策略仅用于：① 含类别维（采集函数不可微）；② 非 GP 代理模型
     // （树/森林/SAASBO 等）；③ TuRBO 信赖域（候选限制在半径内）。连续 GP 已在上面
     // 走梯度优化，不会到这里。
-    const candidates: number[][] = [];
-
-    // 全离散小空间（如 6 个二值 bit = 64 组合）：直接枚举全部合法组合参与打分，
-    // 采集函数最优点必在完整候选集中，比用上千个随机点近似更精确、更可复现。
-    const fullEnum = this.enumerateAllCombos(4096);
-    if (fullEnum) {
-      candidates.push(...fullEnum);
-    } else {
-      for (let i = 0; i < 1200; i += 1) {
-        candidates.push(this.params.map((p) => {
-          const { lo, hi } = effectiveRange(p);
-          const v = lo + this.rng() * (hi - lo);
-          return normalize(p, quantize(p, v));
-        }));
-      }
-    }
-    // 锚点局部精修：围绕后验最优做**小半径**扰动（radius×0.2）。全局探索已由上面的
-    // 1200 个全域随机候选负责；若这里也用满半径(radius)，这批点退化成另一批全域随机点、
-    // 浪费局部精修能力，窄连续峰（混合空间常见）难被压到峰顶。实测随机混合族（24题×6种子）
-    // regret 1.47→1.29、命中 61.8%→66.0%；纯离散空间因量化回同档丢弃而不受影响（零回归）。
-    for (let i = 0; i < 300; i += 1) {
-      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * (radius * 0.2), 0, 1)));
-    }
-    // 离散邻域：从历史最优 top-K 样本出发，只改少数维度做局部移动。
-    // 纯连续空间里随机扰动已够，但离散寄存器空间随机跳变几乎必落到全新组合，
-    // 单维/双维移动能稳定探索「改一个寄存器」的真实效应。
-    candidates.push(...this.discreteNeighborCandidates(seen));
-    // 单坐标穷举：以（后验均值）锚点为基准，逐维枚举该维每个合法档位。
-    // 噪声大时这是最稳的「真实单参数效应」采样——每次只动一个寄存器，
-    // 让 GP 能干净地学到每一维的主效应，而不是被多参数联合扰动淹没。
-    const anchorVals = this.params.map((p) => best.values[p.key]);
-    for (let d = 0; d < this.params.length; d += 1) {
-      const p = this.params[d];
-      const { lo, hi } = effectiveRange(p);
-      const levels: number[] = [];
-      if (p.candidates && p.candidates.length > 0) {
-        levels.push(...p.candidates);
-      } else {
-        const step = p.step > 0 ? p.step : 1;
-        // 上限 32 档，防止极端连续参数（step 极小）把候选集撑爆
-        const count = Math.min(32, Math.floor((hi - lo) / step + 1e-9) + 1);
-        for (let k = 0; k < count; k += 1) levels.push(quantize(p, lo + k * step));
-      }
-      for (const v of levels) {
-        const qv = quantize(p, v);
-        if (qv === anchorVals[d]) continue; // 锚点本身已评估过
-        const candidate = anchorVals.map((a, di) => normalize(this.params[di], di === d ? qv : a));
-        candidates.push(candidate);
-      }
-    }
-    // 两两类别维联合翻转：单坐标穷举每次只动一维，只能暴露主效应；类别间交互项
-    // （如「seq=1 且 meta=0 才加分」）必须两维同时改变才会被采到。围绕锚点枚举
-    // 所有类别维两两组合（二值维每对仅 3 个新组合），成本 O(k²·档数)，补全交互覆盖。
-    // 随机混合族基准（24 题 × 12 种子，训练+验证两套题族）：regret 1.558→1.467 /
-    // 2.468→2.308，验证命中 187→189；纯离散空间零回归（候选落回已枚举组合）。
-    const catIdx: number[] = [];
-    this.params.forEach((p, i) => { if (p.kind === 'categorical') catIdx.push(i); });
-    for (let a = 0; a < catIdx.length; a += 1) {
-      for (let b = a + 1; b < catIdx.length; b += 1) {
-        const pa = this.params[catIdx[a]];
-        const pb = this.params[catIdx[b]];
-        const ra = effectiveRange(pa);
-        const rb = effectiveRange(pb);
-        const lvA = pa.candidates && pa.candidates.length > 0 ? pa.candidates : [ra.lo, ra.hi];
-        const lvB = pb.candidates && pb.candidates.length > 0 ? pb.candidates : [rb.lo, rb.hi];
-        for (const va of lvA) {
-          for (const vb of lvB) {
-            if (va === anchorVals[catIdx[a]] && vb === anchorVals[catIdx[b]]) continue;
-            const candidate = anchorVals.map((x, di) =>
-              normalize(
-                this.params[di],
-                di === catIdx[a] ? quantize(pa, va) : di === catIdx[b] ? quantize(pb, vb) : x,
-              ),
-            );
-            candidates.push(candidate);
-          }
-        }
-      }
-    }
+    const candidates: number[][] = this.buildCandidatePool(best, bestNorm, seen, radius);
 
     let bestIdx = -1;
     let bestAcq = -Infinity;
@@ -2267,6 +2206,174 @@ export class BayesianOptimizer {
       values[p.key] = quantize(p, lo + chosen[i] * (hi - lo));
     });
     return { values, mu: bestPred!.mu, sigma: bestPred!.sigma };
+  }
+
+  /** 构造候选池（单位归一化坐标），供采集函数在其上取最优。
+   *  组成：全离散小空间全枚举 / 1200 全域随机 + 300 锚点小半径扰动 +
+   *  离散邻域 + 逐维单坐标穷举 + 两两类别联合翻转。HEBO 的 MACE+NSGA-II 选点也复用此池。 */
+  private buildCandidatePool(
+    best: SamplePoint,
+    bestNorm: number[],
+    seen: Set<string>,
+    radius: number,
+  ): number[][] {
+    const candidates: number[][] = [];
+    const fullEnum = this.enumerateAllCombos(4096);
+    if (fullEnum) {
+      candidates.push(...fullEnum);
+    } else {
+      for (let i = 0; i < 1200; i += 1) {
+        candidates.push(this.params.map((p) => {
+          const { lo, hi } = effectiveRange(p);
+          const v = lo + this.rng() * (hi - lo);
+          return normalize(p, quantize(p, v));
+        }));
+      }
+    }
+    // 锚点局部精修：围绕后验最优做小半径扰动（radius×0.2）。
+    for (let i = 0; i < 300; i += 1) {
+      candidates.push(bestNorm.map((v) => clamp(v + (this.rng() - 0.5) * 2 * (radius * 0.2), 0, 1)));
+    }
+    // 离散邻域
+    candidates.push(...this.discreteNeighborCandidates(seen));
+    // 单坐标穷举
+    const anchorVals = this.params.map((p) => best.values[p.key]);
+    for (let d = 0; d < this.params.length; d += 1) {
+      const p = this.params[d];
+      const { lo, hi } = effectiveRange(p);
+      const levels: number[] = [];
+      if (p.candidates && p.candidates.length > 0) {
+        levels.push(...p.candidates);
+      } else {
+        const step = p.step > 0 ? p.step : 1;
+        const count = Math.min(32, Math.floor((hi - lo) / step + 1e-9) + 1);
+        for (let k = 0; k < count; k += 1) levels.push(quantize(p, lo + k * step));
+      }
+      for (const v of levels) {
+        const qv = quantize(p, v);
+        if (qv === anchorVals[d]) continue;
+        candidates.push(anchorVals.map((a, di) => normalize(this.params[di], di === d ? qv : a)));
+      }
+    }
+    // 两两类别联合翻转
+    const catIdx: number[] = [];
+    this.params.forEach((p, i) => { if (p.kind === 'categorical') catIdx.push(i); });
+    for (let a = 0; a < catIdx.length; a += 1) {
+      for (let b = a + 1; b < catIdx.length; b += 1) {
+        const pa = this.params[catIdx[a]];
+        const pb = this.params[catIdx[b]];
+        const ra = effectiveRange(pa);
+        const rb = effectiveRange(pb);
+        const lvA = pa.candidates && pa.candidates.length > 0 ? pa.candidates : [ra.lo, ra.hi];
+        const lvB = pb.candidates && pb.candidates.length > 0 ? pb.candidates : [rb.lo, rb.hi];
+        for (const va of lvA) {
+          for (const vb of lvB) {
+            if (va === anchorVals[catIdx[a]] && vb === anchorVals[catIdx[b]]) continue;
+            candidates.push(anchorVals.map((x, di) =>
+              normalize(
+                this.params[di],
+                di === catIdx[a] ? quantize(pa, va) : di === catIdx[b] ? quantize(pb, vb) : x,
+              ),
+            ));
+          }
+        }
+      }
+    }
+    return candidates;
+  }
+
+  /** HEBO 选点：MACE（Multi-objective ACquisition for Exploration）三目标 + NSGA-II。
+   *
+   *  对齐华为 HEBO(hebo/optimizers/hebo.py) 的 MACE：
+   *   - 自适应 kappa = sqrt(upsi·2·((2 + d/2)·ln(iter) + ln(3π²/(3δ))))，d=维度、iter=已评估轮数
+   *   - best_y = 采样点上后验均值的最小值（HEBO 用 py_best，最大化问题取 max=最小化 -y）
+   *   - 三目标（均按最小化）：lcb = mu - kappa·σ；-logEI；-logPI
+   *   - 在候选池上算三目标 → NSGA-II 非支配排序 → 取综合最好的前沿点
+   *  这里最大化分数，故 best_y 取「后验均值最大」，lcb/ei/pi 方向随之翻转。
+   *  返回 null 时调用方回退单目标采集。 */
+  private proposeHebo(
+    best: SamplePoint,
+    bestNorm: number[],
+    seen: Set<string>,
+    radius: number,
+  ): { values: Record<string, number>; mu: number; sigma: number } | null {
+    const gp = this.surrogate as GaussianProcess;
+    const d = this.params.length;
+    const n = this.sampleList.length;
+    // 自适应 kappa（HEBO 公式），最大化问题里 LCB 取「上置信」mu + kappa·σ
+    const iter = Math.max(1, n);
+    const upsi = 0.5;
+    const delta = 0.01;
+    const kappa = Math.sqrt(
+      upsi * 2 * ((2 + d / 2) * Math.log(iter) + Math.log((3 * Math.PI * Math.PI) / (3 * delta))),
+    );
+    // best_y：后验均值在已评估样本上的最大值（去噪 incumbent，同 logNEI）
+    let bestY = -Infinity;
+    for (const s of this.sampleList) {
+      const pred = gp.predict(this.toModel(this.params.map((p) => normalize(p, s.values[p.key]))));
+      if (pred.mu > bestY) bestY = pred.mu;
+    }
+    if (!Number.isFinite(bestY)) bestY = 0;
+
+    // 候选池：复用统一候选（全域随机 + 局部精修 + 离散邻域 + 单坐标 + 两两翻转）
+    const pool = this.buildCandidatePool(best, bestNorm, seen, radius);
+
+    // 对每个候选算 (lcb, -logEI, -logPI) 三目标（最小化空间）
+    const objs: number[][] = [];
+    const preds: Array<{ mu: number; sigma: number }> = [];
+    const coords: number[][] = [];
+    for (const candNorm of pool) {
+      const pred = gp.predict(this.toModel(candNorm));
+      const s = Math.max(pred.sigma, 1e-9);
+      const improvement = pred.mu - bestY;
+      const z = improvement / s;
+      const ei = improvement * normCdf(z) + s * normPdf(z);
+      const pi = normCdf(z);
+      // lcb（最大化→上置信），越小越好：-(mu + kappa·σ)
+      const lcbMin = -(pred.mu + kappa * s);
+      const negLogEI = -Math.log(Math.max(ei, 1e-12));
+      const negLogPI = -Math.log(Math.max(pi, 1e-12));
+      objs.push([lcbMin, negLogEI, negLogPI]);
+      preds.push(pred);
+      coords.push(candNorm);
+    }
+    if (objs.length === 0) return null;
+
+    // NSGA-II：第一前沿按拥挤距离排序
+    const { ranked, rank } = nsga2Sort(objs);
+    // 选点策略（对齐 HEBO）：在前沿（rank=0）里取 EI 目标（第 2 列最小）与不确定度平衡者：
+    // 取前沿中 -logEI 最小者（改进最大），若并列用 lcb 最小（最乐观）。
+    // 同时保留多样性：最终取 ranked 的第一个（层级最浅、拥挤距离最大）。
+    let pick = -1;
+    // 先在前沿里找 -logEI 最小（探索/利用折中最好）
+    let bestEi = Infinity;
+    for (const i of ranked) {
+      if (rank[i] !== 0) continue;
+      const v = objs[i][1];
+      if (v < bestEi) { bestEi = v; pick = i; }
+    }
+    if (pick < 0) pick = ranked[0];
+
+    // 去重：若命中已测点，回退到 ranked 里第一个未测候选
+    const keyOf = (normVals: number[]) => {
+      const vals: Record<string, number> = {};
+      this.params.forEach((p, di) => {
+        const { lo, hi } = effectiveRange(p);
+        vals[p.key] = quantize(p, lo + normVals[di] * (hi - lo));
+      });
+      return this.params.map((p) => vals[p.key]).join(',');
+    };
+    if (seen.has(keyOf(coords[pick]))) {
+      pick = ranked.find((i) => !seen.has(keyOf(coords[i]))) ?? pick;
+    }
+
+    const chosen = coords[pick];
+    const values: Record<string, number> = {};
+    this.params.forEach((p, di) => {
+      const { lo, hi } = effectiveRange(p);
+      values[p.key] = quantize(p, lo + chosen[di] * (hi - lo));
+    });
+    return { values, mu: preds[pick].mu, sigma: preds[pick].sigma };
   }
 
   private acquisitionValue(mu: number, sigma: number, incumbent?: number): number {

@@ -247,7 +247,7 @@ export interface OptimizationJobConfig {
     noise: number;
     seed: number;
     /** 代理模型：gp / turbo / saasbo / spbopt / tree / rf / et / gbdt；ai=由大模型每轮自主选择 */
-    surrogate?: 'gp' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
+    surrogate?: 'gp' | 'hebo' | 'turbo' | 'saasbo' | 'spbopt' | 'tree' | 'rf' | 'et' | 'gbdt' | 'ai';
     /** 冷启动采样：halton / lhs / sobol / stratified */
     initSampler?: 'halton' | 'lhs' | 'sobol' | 'stratified';
     /** 局部信赖域参数（仅 turbo 使用） */
@@ -327,6 +327,8 @@ export interface MultiObjectiveJobConfig {
   mcSamples?: number;
   /** 每个目标 GP 是否用边际似然自动拟合超参数（默认 true） */
   fitHyper?: boolean;
+  /** 选点策略：nehvi（默认，qLogNEHVI）/ hebo（HEBO 风格 Pareto 探索） */
+  strategy?: 'nehvi' | 'hebo';
 }
 
 /** 流水线阶段配置（复用 JobConfig 的大部分字段，去掉主机连接信息） */
