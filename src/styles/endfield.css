@@ -2088,11 +2088,84 @@ body.ef-skin .ef-tree-canvas {
 }
 /* 放大到独立窗口的拓扑画布：撑满弹窗高度、可滚动 */
 body.ef-skin .ef-tree-canvas-expanded {
-  height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   box-sizing: border-box;
   overflow: auto;
   border-radius: 6px;
 }
+/* 放大窗口：左侧终端节点列表 + 右侧拓扑，两栏布局 */
+body.ef-skin .ef-tree-expanded-wrap {
+  display: flex;
+  height: 100%;
+  gap: 10px;
+}
+body.ef-skin .ef-tree-leaf-panel {
+  flex: 0 0 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding: 8px;
+  border-right: 1px solid var(--ef-rule);
+}
+body.ef-skin .ef-tree-leaf-group { display: flex; flex-direction: column; gap: 6px; }
+body.ef-skin .ef-tree-leaf-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ef-ink-2);
+}
+body.ef-skin .ef-leaf-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ef-ink-3);
+  background: var(--ef-chip);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+body.ef-skin .ef-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+body.ef-skin .ef-dot-wait { background: #f59e0b; }
+body.ef-skin .ef-dot-done { background: #12b5a5; }
+body.ef-skin .ef-tree-leaf-empty { font-size: 11px; color: var(--ef-ink-3); padding: 2px 4px; }
+body.ef-skin .ef-tree-leaf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+body.ef-skin .ef-tree-leaf-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--ef-rule);
+  border-radius: 5px;
+  background: var(--ef-panel);
+  cursor: pointer;
+  transition: background-color 0.12s var(--ef-ease), border-color 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-tree-leaf-item:hover { background: var(--ef-accent-soft); border-color: var(--ef-accent-edge); }
+body.ef-skin .ef-tree-leaf-item.is-active { background: #e6f4ff; border-color: #1677ff; }
+body.ef-skin .ef-tree-leaf-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ef-ink);
+}
+body.ef-skin .ef-leaf-badge {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+body.ef-skin .ef-leaf-badge.is-empty { background: #fef3c7; color: #b45309; }
+body.ef-skin .ef-leaf-badge.is-done { background: #d1fae5; color: #047857; }
 body.ef-skin .ef-tree-active-hint {
   padding: 6px 10px;
   border-top: 1px solid var(--ef-rule);

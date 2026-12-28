@@ -436,6 +436,30 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
   const selectedCount = mergeSel.length + externalSel.length;
   const activeNode = activeNodeId ? tree.nodes.find((n) => n.id === activeNodeId) : undefined;
 
+  /** 叶子节点分类（供放大窗口的「待挖掘 / 已结案」列表）：
+   *  叶子 = 没有子节点的节点；已结案 = 对话里出现【研究结束】；其余为待挖掘。 */
+  const { waitingLeaves, doneLeaves } = useMemo(() => {
+    const hasChild = new Set<string>();
+    for (const n of tree.nodes) for (const p of n.parents) hasChild.add(p);
+    const leaves = tree.nodes.filter((n) => !hasChild.has(n.id));
+    const done: AnalysisTreeNode[] = [];
+    const waiting: AnalysisTreeNode[] = [];
+    for (const n of leaves) {
+      if (n.turns.some((t) => /【研究结束】/.test(t.content || ''))) done.push(n);
+      else waiting.push(n);
+    }
+    // 待挖掘的按「内容从少到多」排：最空的最该先挖，排在前面
+    const len = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
+    waiting.sort((a, b) => len(a) - len(b));
+    return { waitingLeaves: waiting, doneLeaves: done };
+  }, [tree.nodes]);
+
+  /** 放大窗口里点列表项：切到该节点并收起放大窗（与点拓扑节点一致） */
+  const jumpToLeaf = (nodeId: string) => {
+    onSelect(nodeId);
+    setExpanded(false);
+  };
+
   /** SVG 主体（内联和放大弹窗共用；svgWidth 决定放大时撑满画布） */
   const renderSvg = (svgWidth?: number) => (
     <svg width={svgWidth ?? Math.max(width, 320)} height={Math.max(height, 120)}>
@@ -681,16 +705,70 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
         styles={{ body: { height: '80vh', padding: 0 } }}
         destroyOnHidden
       >
-        <div className="ef-tree-canvas ef-tree-canvas-expanded">
-          <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              点任一分支即切回主窗口该节点；可拖动画布查看全貌。
-            </Text>
-            <Button size="small" icon={<NodeIndexOutlined />} type={tidy ? 'primary' : 'default'} onClick={() => setTidy((v) => !v)}>
-              {tidy ? '已整理' : '整理'}
-            </Button>
+        <div className="ef-tree-expanded-wrap">
+          {/* 左：终端节点列表（待挖掘 / 已结案），点即切过去 */}
+          <div className="ef-tree-leaf-panel">
+            <div className="ef-tree-leaf-group">
+              <div className="ef-tree-leaf-title">
+                <span className="ef-dot ef-dot-wait" /> 待挖掘 <span className="ef-leaf-count">{waitingLeaves.length}</span>
+              </div>
+              {waitingLeaves.length === 0 ? (
+                <div className="ef-tree-leaf-empty">没有待挖掘的终端节点</div>
+              ) : (
+                <ul className="ef-tree-leaf-list">
+                  {waitingLeaves.map((n) => {
+                    const len = n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
+                    const empty = len < 320;
+                    return (
+                      <li
+                        key={n.id}
+                        className={`ef-tree-leaf-item${n.id === activeNodeId ? ' is-active' : ''}`}
+                        title={`${n.title}（${len} 字）${empty ? ' · 还很空，待深挖' : ''}`}
+                        onClick={() => jumpToLeaf(n.id)}
+                      >
+                        <span className={`ef-leaf-badge${empty ? ' is-empty' : ''}`}>{empty ? '空' : len >= 1000 ? '深' : '进'}</span>
+                        <span className="ef-tree-leaf-name">{n.title}</span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+            <div className="ef-tree-leaf-group">
+              <div className="ef-tree-leaf-title">
+                <span className="ef-dot ef-dot-done" /> 已结案 <span className="ef-leaf-count">{doneLeaves.length}</span>
+              </div>
+              {doneLeaves.length === 0 ? (
+                <div className="ef-tree-leaf-empty">暂无已结案的终端节点</div>
+              ) : (
+                <ul className="ef-tree-leaf-list">
+                  {doneLeaves.map((n) => (
+                    <li
+                      key={n.id}
+                      className={`ef-tree-leaf-item${n.id === activeNodeId ? ' is-active' : ''}`}
+                      title={n.title}
+                      onClick={() => jumpToLeaf(n.id)}
+                    >
+                      <span className="ef-leaf-badge is-done">结</span>
+                      <span className="ef-tree-leaf-name">{n.title}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
-          {renderSvg(Math.max(width, 320))}
+          {/* 右：拓扑画布 */}
+          <div className="ef-tree-canvas ef-tree-canvas-expanded">
+            <div style={{ marginBottom: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                点任一分支/右侧列表项即切回主窗口该节点；可拖动画布查看全貌。
+              </Text>
+              <Button size="small" icon={<NodeIndexOutlined />} type={tidy ? 'primary' : 'default'} onClick={() => setTidy((v) => !v)}>
+                {tidy ? '已整理' : '整理'}
+              </Button>
+            </div>
+            {renderSvg(Math.max(width, 320))}
+          </div>
         </div>
       </Modal>
 
