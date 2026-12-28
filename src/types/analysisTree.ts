@@ -81,4 +81,8 @@ export interface AnalysisTree {
   ownerName?: string;
   /** 所属目录；null/缺省表示未分类 */
   folderId?: string | null;
+  /** 树级"钉住指引"：用户的研究守则/目标/限制/目标机器等。
+   *  每次请求都无条件拼进 system 最前面、永不参与历史截断，所有分支（单/并行）都遵守，
+   *  长分支也不会遗忘最初的约束。 */
+  guidance?: string;
 }

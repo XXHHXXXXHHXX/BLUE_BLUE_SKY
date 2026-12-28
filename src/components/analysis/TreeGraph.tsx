@@ -178,30 +178,81 @@ function layoutOne(
   const parentsOf = (n: AnalysisTreeNode) => n.parents.map((p) => byId.get(p)).filter(Boolean) as AnalysisTreeNode[];
   const kidsOf = (n: AnalysisTreeNode) => tree.nodes.filter((c) => c.parents.includes(n.id));
 
-  for (let iter = 0; iter < 8; iter += 1) {
-    // 自顶向下：节点排到父节点中心下方（同父分支自然并排，不再按创建先后交叉）
-    for (let d = 1; d <= maxDepth; d += 1) {
-      const desired = new Map<string, number>();
-      for (const n of levels[d]) {
-        const ps = parentsOf(n);
-        desired.set(
-          n.id,
-          ps.length ? ps.reduce((s, p) => s + (xOf.get(p.id) || 0), 0) / ps.length : xOf.get(n.id) || 0,
-        );
+  if (tidy) {
+    // 「整理」模式：真正的 tidy-tree 递归布局（与重心法不同，效果明显、无交叉）。
+    // 每个叶子占一个横向 slot；父节点横坐标 = 其所有（已排好）子节点的中点；
+    // 无子节点（或子节点都没排到）的节点自己占一个 slot。兄弟按 DFS 序并排。
+    // 这样每条分支竖直向下、子树整体成块、彼此不交叉——和默认的「按创建时间+重心」明显不同。
+    const dfsOrder = computeDfsOrder(tree);
+    const kidsSorted = new Map<string, AnalysisTreeNode[]>();
+    for (const n of tree.nodes) {
+      for (const p of n.parents) {
+        const arr = kidsSorted.get(p) || [];
+        arr.push(n);
+        kidsSorted.set(p, arr);
       }
-      place(levels[d], desired);
     }
-    // 自底向上：父节点居中到子节点
-    for (let d = maxDepth - 1; d >= 0; d -= 1) {
-      const desired = new Map<string, number>();
-      for (const n of levels[d]) {
-        const ks = kidsOf(n);
-        desired.set(
-          n.id,
-          ks.length ? ks.reduce((s, k) => s + (xOf.get(k.id) || 0), 0) / ks.length : xOf.get(n.id) || 0,
-        );
+    kidsSorted.forEach((arr) => arr.sort((a, b) => (dfsOrder.get(a.id) ?? 0) - (dfsOrder.get(b.id) ?? 0)));
+
+    const slot = NODE_W + GAP_X;
+    let nextLeafSlot = 0;
+    const visiting = new Set<string>();
+    // 返回该子树占据的横向区间 [min,max]（像素）
+    const assign = (n: AnalysisTreeNode): number => {
+      if (visiting.has(n.id)) {
+        // 环保护：环上节点当作单 slot
+        const x = nextLeafSlot * slot;
+        nextLeafSlot += 1;
+        xOf.set(n.id, x);
+        return x;
       }
-      place(levels[d], desired);
+      visiting.add(n.id);
+      const kids = (kidsSorted.get(n.id) || []).filter((k) => k.id !== n.id);
+      if (kids.length === 0) {
+        const x = nextLeafSlot * slot;
+        nextLeafSlot += 1;
+        xOf.set(n.id, x);
+        visiting.delete(n.id);
+        return x;
+      }
+      const childXs = kids.map((k) => assign(k));
+      const x = (childXs[0] + childXs[childXs.length - 1]) / 2;
+      xOf.set(n.id, x);
+      visiting.delete(n.id);
+      return x;
+    };
+    // 根按 DFS 序依次布局；非根可达节点（合并节点等）若未被父链遍历到也补上
+    const roots = tree.nodes
+      .filter((n) => n.parents.length === 0)
+      .sort((a, b) => (dfsOrder.get(a.id) ?? 0) - (dfsOrder.get(b.id) ?? 0));
+    for (const r of roots) assign(r);
+    for (const n of tree.nodes) if (!xOf.has(n.id)) assign(n);
+  } else {
+    for (let iter = 0; iter < 8; iter += 1) {
+      // 自顶向下：节点排到父节点中心下方（同父分支自然并排，不再按创建先后交叉）
+      for (let d = 1; d <= maxDepth; d += 1) {
+        const desired = new Map<string, number>();
+        for (const n of levels[d]) {
+          const ps = parentsOf(n);
+          desired.set(
+            n.id,
+            ps.length ? ps.reduce((s, p) => s + (xOf.get(p.id) || 0), 0) / ps.length : xOf.get(n.id) || 0,
+          );
+        }
+        place(levels[d], desired);
+      }
+      // 自底向上：父节点居中到子节点
+      for (let d = maxDepth - 1; d >= 0; d -= 1) {
+        const desired = new Map<string, number>();
+        for (const n of levels[d]) {
+          const ks = kidsOf(n);
+          desired.set(
+            n.id,
+            ks.length ? ks.reduce((s, k) => s + (xOf.get(k.id) || 0), 0) / ks.length : xOf.get(n.id) || 0,
+          );
+        }
+        place(levels[d], desired);
+      }
     }
   }
 

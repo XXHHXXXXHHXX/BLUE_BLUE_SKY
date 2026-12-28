@@ -40,6 +40,7 @@ import {
   MessageOutlined,
   SearchOutlined,
   PartitionOutlined,
+  PushpinOutlined,
 } from '@ant-design/icons';
 import Markdown from '@/src/components/common/Markdown';
 import { useTestReportStore } from '../../src/stores/testReportStore';
@@ -293,6 +294,9 @@ export default function AnalysisPage() {
   /** 重命名分析树 */
   const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
+  /** 编辑「钉住指引」（树级研究守则/目标/限制，贯穿所有分支、永不截断） */
+  const [guidanceOpen, setGuidanceOpen] = useState(false);
+  const [guidanceText, setGuidanceText] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [rightTab, setRightTab] = useState<'chat' | 'workspace' | 'mindmap'>('chat');
   /** 历史节点 DOM 引用，思维导图点击时滚动定位 */
@@ -1355,18 +1359,32 @@ export default function AnalysisPage() {
           <Title level={5} style={{ margin: 0 }}>
             <BranchesOutlined /> 分析树
           </Title>
-          <Button
-            size="small"
-            type="primary"
-            icon={<PlusOutlined />}
-            loading={creating}
-            onClick={() => {
-              setRequestedTitle('');
-              void createTree();
-            }}
-          >
-            新建
-          </Button>
+          <Space size={6}>
+            {activeTree && (
+              <Tooltip title="设置这棵树的「钉住指引」：研究目标/限制/目标机器等，所有分支每轮都遵守、永不被历史截断遗忘">
+                <Button
+                  size="small"
+                  icon={<PushpinOutlined />}
+                  type={activeTree.guidance?.trim() ? 'default' : 'dashed'}
+                  onClick={() => { setGuidanceText(activeTree.guidance || ''); setGuidanceOpen(true); }}
+                >
+                  指引{activeTree.guidance?.trim() ? '●' : ''}
+                </Button>
+              </Tooltip>
+            )}
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlusOutlined />}
+              loading={creating}
+              onClick={() => {
+                setRequestedTitle('');
+                void createTree();
+              }}
+            >
+              新建
+            </Button>
+          </Space>
         </div>
         {trees.length > 3 && (
           <Input
@@ -2051,6 +2069,35 @@ export default function AnalysisPage() {
           </>
         )}
       </div>
+
+      {/* 树级钉住指引 */}
+      <Modal
+        title="钉住指引（这棵树的研究守则）"
+        open={guidanceOpen}
+        onCancel={() => setGuidanceOpen(false)}
+        okText="保存并生效"
+        cancelText="取消"
+        width={680}
+        onOk={async () => {
+          if (!activeTree) return;
+          await treeStore.setGuidance(activeTree.id, guidanceText.trim());
+          setGuidanceOpen(false);
+          message.success('指引已保存，下次发消息起所有分支都遵守');
+        }}
+      >
+        <Text type="secondary" style={{ display: 'block', marginBottom: 10, fontSize: 12 }}>
+          这里写的研究目标/限制/目标机器/排除项，会**每轮都拼进模型最前面、永不因历史变长被截断**，
+          这棵树的单分支与并行分支都会遵守。适合钉住「一开始说过、但长分支容易忘」的约束。
+        </Text>
+        <Input.TextArea
+          value={guidanceText}
+          onChange={(e) => setGuidanceText(e.target.value)}
+          placeholder={'例如：\n- 只追 Kunpeng920 多核 queued_spin_lock 写丢失/僵尸锁；\n- 排除用户态 UAF、rqstall 注入等干扰项；\n- 可写分析机 analysis-252，只读存档机 vmcore-195；\n- 结论必须有实测数据+分位+表格+证据文件。'}
+          autoSize={{ minRows: 6, maxRows: 16 }}
+          maxLength={4000}
+          showCount
+        />
+      </Modal>
 
       {/* 重命名分析树 */}
       <Modal

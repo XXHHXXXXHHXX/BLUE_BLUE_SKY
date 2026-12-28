@@ -9,7 +9,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { runAgentStream, SSE_HEADERS } from '@/src/server/ai/agentRuntime';
-import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
+import { nodeWorkspaceDir, getTree } from '@/src/server/storage/analysisTreeStore';
 import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
 import { ensureSamplesFiles } from '@/src/server/ai/reportToCsv';
 import { getReportById } from '@/src/server/storage/reportStore';
@@ -138,7 +138,24 @@ export async function POST(request: NextRequest) {
         '只有当任务确已有结论（可复现/证据充分能定性）、或用户要求结束，才在回复最后单独一行写 `【研究结束】`；' +
         '否则继续往下潜。'
       : undefined;
-    const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
+    // 树级「钉住指引」：用户为该分析树设定的研究守则/目标/限制/目标机器等。
+    // 从服务端树数据读取（不信任请求体，并行 worker 各自请求也都能拿到同一份）。
+    // 放在 system prompt 的**最前面**并显式声明"必须始终遵守、优先级高于后续一切"，
+    // 而 system 截断是「保 70% 头 + 30% 尾」——放最前就永不丢失，长分支也不会遗忘约束。
+    let guidanceBlock: string | undefined;
+    if (treeId) {
+      try {
+        const g = getTree(treeId)?.guidance;
+        if (g && g.trim()) {
+          guidanceBlock =
+            '【本分析树·用户钉住的指引（最高优先级，必须贯穿始终遵守）】\n' + g.trim() +
+            '\n（以上指引由用户设定，任何一轮、任何分叉都必须满足；若与后续上下文冲突，以此为准。）';
+        }
+      } catch {
+        /* 读树失败不阻断 */
+      }
+    }
+    const fullExtra = [guidanceBlock, extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
     // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
     // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰

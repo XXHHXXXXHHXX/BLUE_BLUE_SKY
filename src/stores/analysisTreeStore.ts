@@ -26,6 +26,8 @@ interface AnalysisTreeState {
   fetchTrees: () => Promise<void>;
   createTree: (input: { title?: string; reportIds: string[]; reportSummary: string; folderId?: string | null }) => Promise<AnalysisTree | null>;
   saveTree: (tree: AnalysisTree) => Promise<void>;
+  /** 更新某棵树的「钉住指引」（研究守则/目标/限制），保存到服务端 */
+  setGuidance: (treeId: string, guidance: string) => Promise<void>;
   removeTree: (treeId: string) => Promise<void>;
   moveTree: (treeId: string, folderId: string | null) => Promise<void>;
   createFolder: (name: string, parentId?: string | null) => Promise<void>;
@@ -132,6 +134,21 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       method: 'POST',
       headers: headers(),
       body: JSON.stringify({ tree }),
+    });
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
+    if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
+  },
+
+  setGuidance: async (treeId, guidance) => {
+    const tree = get().trees.find((t) => t.id === treeId);
+    if (!tree) return;
+    // 先乐观更新本地，UI 立即反映
+    const next: AnalysisTree = { ...tree, guidance, updatedAt: Date.now() };
+    set((s) => ({ trees: s.trees.map((t) => (t.id === treeId ? next : t)) }));
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ tree: next }),
     });
     const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
     if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
