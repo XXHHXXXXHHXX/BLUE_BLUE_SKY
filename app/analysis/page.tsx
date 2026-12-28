@@ -103,6 +103,17 @@ const TREE_MUTATION_TOOLS = new Set([
 
 type Msg = { role: string; content: unknown };
 
+/** 服务端研究任务状态（与 src/server/ai/researchTask.ts 的 ResearchTaskStatus 对齐的轻量视图） */
+interface ResearchStatusLite {
+  taskId: string;
+  treeId: string;
+  status: 'running' | 'stopped' | 'done' | 'error';
+  concurrency: number;
+  roundDone: number;
+  message: string;
+  branches: Array<{ nodeId: string; title: string; status: 'running' | 'done' | 'idle'; textTail: string; updatedAt: number }>;
+}
+
 /** 工具参数摘要（限长，避免步骤列表被超长 JSON 撑爆） */
 function summarizeInput(input: unknown): string {
   try {
@@ -289,8 +300,6 @@ export default function AnalysisPage() {
   useEffect(() => { autoResearchTreesRef.current = autoResearchTrees; }, [autoResearchTrees]);
   const autoConcurrencyRef = useRef(autoConcurrency);
   useEffect(() => { autoConcurrencyRef.current = autoConcurrency; }, [autoConcurrency]);
-  /** 自主研究硬上限：单次开启最多自动推进多少轮（防止无限烧资源）；真正停止靠【研究结束】或复现 */
-  const AUTO_RESEARCH_MAX_ROUNDS = 150;
   /** 重命名分析树 */
   const [renameTreeId, setRenameTreeId] = useState<string | null>(null);
   const [renameTreeText, setRenameTreeText] = useState('');
@@ -662,172 +671,136 @@ export default function AnalysisPage() {
     [treeStore, commitTurn],
   );
 
-  /** 自主研究循环：一轮结束若蓝天没宣告【研究结束】，且有实质进展，就自动接续下一轮，
-   * 直到出现【研究结束】/已复现，或触达轮数上限，或无进展/连续出错（防死循环烧资源）。
-   * 每轮都是「接着当前分支末端继续推进」，相当于用户不断点「继续」，但自动化。 */
-  /** 自主研究循环：一轮结束若蓝天没宣告【研究结束】，就继续接续下一轮，让它像侦探一样
-   * 自己判断「还能往哪挖、要不要开新分支」，一直挖到解决或彻底力竭。
-   *
-   * 关键设计（相对旧版）：
-   *   1) 研究期间强制 bypass（forceBypassRef）：否则每次 remoteExec/forkBranch 弹审批把研究卡死；
-   *   2) 不再「正文没变长就停」——树上有新节点（fork/merge）、正文更长、步骤更多、画布更多，
-   *      任一维度增长都算进展；连续多轮全维度都零增长才认为真的力竭；
-   *   3) 轮数上限放宽到 AUTO_RESEARCH_MAX_ROUNDS，真正停止只靠【研究结束】/复现/力竭，或用户手动停。 */
-  const runAutoResearch = useCallback(
-    async (firstUserText: string) => {
-      if (autoLoop.active) return;
-      // 绑定到「发起时的那棵树」：整个循环只在这棵树上织网，切去看别的树也不会串、不会误停。
-      const researchTreeId = useAnalysisTreeStore.getState().activeTreeId;
-      if (!researchTreeId) return;
-      const treeEnabled = () => autoResearchTreesRef.current.includes(researchTreeId);
-      forceBypassRef.current = true;
-      setAutoLoop({ active: true, round: 1, treeId: researchTreeId });
-      const concurrency = Math.max(1, Math.min(6, autoConcurrencyRef.current));
-      // 纯并发：并发>1 时 worker 静默跑各自分支，绝不改动用户当前视图；
-      // 并发=1 时保持旧行为（跟随视图展示进度）。
-      const silent = concurrency > 1;
-
-      let roundDone = 0; // 已完成的轮数（用于展示「研究中·第 N 轮」）
-      let noProgress = 0;
-      let errors = 0;
-      let prevSize = -1;
-      let stopped = false;
-      // 已尝试填过却没填满的分支 → 放弃它，避免死循环烧资源到上限
-      const abandoned = new Set<string>();
-      const fillTried = new Map<string, number>();
-      // 正在被某个 worker 占用、尚未完成的分支节点（防止两个 worker 抢同一条分支）
-      const claimed = new Set<string>();
-      let usedFirstText = false;
-
-      const leafLen = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
-      const leafDone = (n: AnalysisTreeNode) => n.turns.some((t) => /【研究结束】/.test(t.content || ''));
-
-      const EMPTY_LEN = 320;
-      const deepenText = (title: string) =>
-        `现在你站在你自己开的分支「${title}」上，这条分支还只有一句立项说明、没真正深挖。` +
-        '**专门把这条分支挖透**：围绕它的立论去取证、做实验、反汇编/重建数据结构，' +
-        '把结论+实测数据(数值/次数/分位)+Markdown对照表+机理写进正文，并用 saveEvidence 存证；' +
-        '挖到这条分支能定性或证伪为止。如果你判断这条分支该合并回主链，就 mergeBranches。别只写一句就停。';
-      const continueText =
-        '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
-        '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
-        '把你已开但仍空着的分支挖透，别让它们只剩一句立项说明。把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。' +
-        '挖到任务有了结论、或你确信证据已充分能定性，才写【研究结束】。';
-
-      /** 选一个可挖的目标：优先最空的活叶子（蜘蛛网每条丝都要织）；否则沿当前链末端继续。
-       *  始终在发起时绑定的 researchTreeId 里找，不看当前浏览的树。 */
-      const pickTask = (): { nodeId: string; title: string; text: string } | null => {
-        const st = useAnalysisTreeStore.getState();
-        const tree = st.trees.find((t) => t.id === researchTreeId);
-        if (!tree) return null;
-        const leaves = leavesOf(tree).filter(
-          (n) => !leafDone(n) && !abandoned.has(n.id) && !claimed.has(n.id),
-        );
-        const emptyLeaves = leaves
-          .filter((n) => n.parents.length > 0 && leafLen(n) < EMPTY_LEN)
-          .sort((a, b) => leafLen(a) - leafLen(b));
-        const pickEmpty = emptyLeaves[0];
-        if (pickEmpty) {
-          // 同一条空分支反复填仍填不满（试了2次）→ 放弃它
-          const tried = (fillTried.get(pickEmpty.id) || 0) + 1;
-          fillTried.set(pickEmpty.id, tried);
-          if (tried > 2) {
-            abandoned.add(pickEmpty.id);
-            return pickTask();
-          }
-          const text = !usedFirstText ? firstUserText : deepenText(pickEmpty.title);
-          usedFirstText = true;
-          return { nodeId: pickEmpty.id, title: pickEmpty.title, text };
-        }
-        // 没有空分支：沿这棵树里「最新创建且未结束」的叶子继续深挖（不看全局选中节点）
-        const tip = leaves
-          .slice()
-          .sort((a, b) => b.createdAt - a.createdAt)[0];
-        if (tip) {
-          const text = !usedFirstText ? firstUserText : continueText;
-          usedFirstText = true;
-          return { nodeId: tip.id, title: tip.title, text };
-        }
-        return null;
-      };
-
-      // 正在跑一轮的 worker 数：空闲 worker 若发现还有同僚在跑，就等它们可能 fork 出新分支，
-      // 而不是立即退出（否则并发>1 时一开始只有 1 条根分支，其余 worker 会空手而退）。
-      let busy = 0;
-      const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-      /** 单个 worker：不停领任务、跑一轮、记账，直到没任务可领或该树被停。 */
-      const worker = async () => {
-        while (treeEnabled() && !stopped) {
-          if (roundDone >= AUTO_RESEARCH_MAX_ROUNDS) { stopped = true; return; }
-          const task = pickTask();
-          if (!task) {
-            // 没活可领：若还有同僚在跑，等它 fork 出新分支再抢；都空了才真正收工
-            if (busy === 0) return;
-            await sleep(2000);
-            continue;
-          }
-          claimed.add(task.nodeId);
-          busy += 1;
-          // 并发=1 且当前正在看这棵树时跟随视图；否则静默，绝不动用户当前树/节点
-          if (!silent && useAnalysisTreeStore.getState().activeTreeId === researchTreeId
-            && useAnalysisTreeStore.getState().activeNodeId !== task.nodeId) {
-            useAnalysisTreeStore.getState().setActiveNode(task.nodeId);
-          }
-          const treeBefore = useAnalysisTreeStore.getState().trees.find((t) => t.id === researchTreeId);
-          const nodesBefore = treeBefore?.nodes.length ?? 0;
-          try {
-            const ctx = await runConversation(task.text, { nodeId: task.nodeId, silent, treeId: researchTreeId });
-            claimed.delete(task.nodeId);
-            busy -= 1;
-            if (!ctx) return;
-            roundDone += 1;
-            setAutoLoop({ active: true, round: roundDone, treeId: researchTreeId });
-            if (!treeEnabled()) return;
-            const text = ctx.text || '';
-            // 进展判定（多维度）：正文/步骤/画布/新增节点任一增长即算推进
-            const treeAfter = useAnalysisTreeStore.getState().trees.find((t) => t.id === researchTreeId);
-            const nodesAfter = treeAfter?.nodes.length ?? nodesBefore;
-            const size =
-              text.length + ctx.steps.length * 20 + ctx.accCanvas.length * 100 +
-              Math.max(0, nodesAfter - nodesBefore) * 500;
-            if (size > prevSize) { prevSize = size; noProgress = 0; }
-            else if (++noProgress >= 4) {
-              stopped = true;
-              message.warning('自主研究：连续多轮无新进展，判断已尽力，暂停。可手动继续或换个切入点。');
-              return;
-            }
-            if (/error|失败|异常/.test(text.slice(-400)) && ctx.steps.length === 0) {
-              if (++errors >= 4) {
-                stopped = true;
-                message.warning('自主研究：连续出错过多，已暂停。');
-                return;
-              }
-            } else errors = 0;
-          } catch {
-            claimed.delete(task.nodeId);
-            busy -= 1;
-          }
-        }
-      };
-
-      try {
-        await Promise.all(Array.from({ length: concurrency }, () => worker()));
-        if (treeEnabled()) {
-          if (stopped && noProgress < 4 && errors < 4) {
-            message.success('自主研究：已达轮数上限，循环停止。');
-          } else if (!stopped) {
-            message.success('自主研究：所有可挖分支都已尽力挖完，循环停止。');
-          }
-        }
-      } finally {
+  /** 服务端托管自主研究：只负责「启动任务 + 轮询状态」。循环本身在服务端跑
+   * （src/server/ai/researchTask.ts），刷新/关页面任务照常进行，不再占用浏览器长连接。
+   * 前端仅定时 GET 状态刷新展示，UI 永不被 SSE 占满。 */
+  const startResearchTask = useCallback(async (firstUserText: string) => {
+    if (autoLoop.active) return;
+    const treeId = useAnalysisTreeStore.getState().activeTreeId;
+    if (!treeId) return;
+    forceBypassRef.current = true;
+    setAutoLoop({ active: true, round: 1, treeId });
+    try {
+      const res = await fetch('/api/ai/research', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+        body: JSON.stringify({ action: 'start', treeId, firstUserText, concurrency: autoConcurrencyRef.current }),
+      });
+      const data = (await res.json()) as { success?: boolean; message?: string; status?: ResearchStatusLite };
+      if (!data.success) {
+        message.error(data.message || '研究任务启动失败');
         forceBypassRef.current = false;
         setAutoLoop({ active: false, round: 0, treeId: null });
       }
-    },
+    } catch (e) {
+      message.error((e as Error).message || '研究任务启动失败');
+      forceBypassRef.current = false;
+      setAutoLoop({ active: false, round: 0, treeId: null });
+    }
+  }, [autoLoop.active]);
+
+  /** 停止当前树的服务端研究任务 */
+  const stopResearchTask = useCallback(async (treeId: string | null) => {
+    if (!treeId) return;
+    try {
+      await fetch('/api/ai/research', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+        body: JSON.stringify({ action: 'stop', treeId }),
+      });
+    } catch { /* ignore */ }
+    forceBypassRef.current = false;
+    setAutoLoop({ active: false, round: 0, treeId: null });
+  }, []);
+
+  /** 把服务端返回的研究状态同步到本地 UI（轮次 / 各分支实时文本 / 结束提示） */
+  const applyResearchStatus = useCallback((status: ResearchStatusLite | null | undefined) => {
+    if (!status) return;
+    const running = status.status === 'running';
+    // 轮次：仅在跑这棵树时更新顶部「研究中·第 N 轮」
+    if (running) {
+      setAutoLoop({ active: true, round: Math.max(1, status.roundDone + 1), treeId: status.treeId });
+    } else {
+      setAutoLoop({ active: false, round: 0, treeId: null });
+      forceBypassRef.current = false;
+      if (status.message) {
+        if (status.status === 'error') message.error(status.message);
+        else message.success(status.message);
+      }
+    }
+    // 把各分支的实时正文喂给 live store，让对话区/拓扑上能看到正在写什么
+    for (const b of status.branches || []) {
+      const key = liveKeyOf(status.treeId, b.nodeId);
+      if (b.status === 'running') {
+        const cur = useAnalysisLiveStore.getState().runs[key];
+        if (!cur?.streaming) startLive(key, status.treeId, b.nodeId);
+        setLiveText(key, b.textTail);
+        touchLive(key);
+      } else if (b.status === 'done') {
+        if (useAnalysisLiveStore.getState().runs[key]?.streaming) finishLive(key);
+      }
+    }
+    setRefreshKey((k) => k + 1);
+  }, []);
+
+  /** 轮询当前树的研究任务状态；autoLoop.active 时每 ~2.5s 拉一次，结束即停 */
+  useEffect(() => {
+    if (!autoLoop.active || !autoLoop.treeId) return;
+    const treeId = autoLoop.treeId;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(`/api/ai/research?treeId=${encodeURIComponent(treeId)}`, {
+          headers: { 'x-client-id': getClientId() },
+        });
+        const data = (await res.json()) as { success?: boolean; status?: ResearchStatusLite | null };
+        if (cancelled) return;
+        if (data.success && data.status) {
+          applyResearchStatus(data.status);
+          // 树结构可能已被服务端改变（fork/merge/落库），定期刷新快照
+          void treeStore.fetchTrees();
+          if (data.status.status === 'running') {
+            timer = setTimeout(tick, 2500);
+          }
+        } else {
+          // 查不到状态（任务已结束/进程重启）：收尾并刷新
+          setAutoLoop({ active: false, round: 0, treeId: null });
+          forceBypassRef.current = false;
+          void treeStore.fetchTrees();
+        }
+      } catch {
+        if (!cancelled) timer = setTimeout(tick, 4000); // 网络抖动，稍后重试
+      }
+    };
+    void tick();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runConversation, autoLoop.active],
-  );
+  }, [autoLoop.active, autoLoop.treeId, applyResearchStatus]);
+
+  /** 刷新/重进页面后：若该树有运行中的服务端研究任务，自动恢复「研究中」状态并继续轮询。
+   * 这样刷新页面任务不中断，UI 也能重新接上。 */
+  useEffect(() => {
+    const treeId = activeTreeId;
+    if (!treeId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/ai/research?treeId=${encodeURIComponent(treeId)}`, {
+          headers: { 'x-client-id': getClientId() },
+        });
+        const data = (await res.json()) as { success?: boolean; status?: ResearchStatusLite | null };
+        if (cancelled || !data.success || !data.status) return;
+        if (data.status.status === 'running' && data.status.treeId === treeId) {
+          forceBypassRef.current = true;
+          setAutoLoop({ active: true, round: Math.max(1, data.status.roundDone + 1), treeId });
+        }
+      } catch { /* 忽略 */ }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTreeId]);
 
   /** 发起一次流式请求；一轮结束后视情况续跑、暂停待确认或落节点 */
   const streamRound = useCallback(
@@ -1156,7 +1129,7 @@ export default function AnalysisPage() {
     setInput('');
     // 开自主研究（且没有别的循环正在跑）时走自动循环；否则单轮。
     // 注意：autoResearch 是「当前这棵树」的开关，新建/别的树默认关闭，不会自己开跑。
-    if (autoResearch && !autoLoop.active) void runAutoResearch(text);
+    if (autoResearch && !autoLoop.active) void startResearchTask(text);
     else void runConversation(text);
   };
 
@@ -1601,12 +1574,12 @@ export default function AnalysisPage() {
             )}
             {autoLoop.active && autoLoop.treeId === activeTreeId && (
               <Tag color="green" style={{ marginInlineEnd: 0 }}>
-                研究中·第 {autoLoop.round} 轮
+                研究中·第 {autoLoop.round} 轮（服务端）
                 <Button
                   type="link"
                   size="small"
                   style={{ padding: '0 0 0 6px', height: 'auto' }}
-                  onClick={() => setAutoResearch(false)}
+                  onClick={() => { void stopResearchTask(autoLoop.treeId); setAutoResearch(false); }}
                 >
                   停止
                 </Button>

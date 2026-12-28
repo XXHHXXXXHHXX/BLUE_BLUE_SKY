@@ -104,6 +104,8 @@ export interface AgentRunInput {
   priorSteps?: AnalysisStep[];
   /** 自主研究：服务端在同一请求内自动续跑（见 PiRunInput.autoResearch） */
   autoResearch?: boolean;
+  /** 服务端托管研究：剔除客户端工具，避免无浏览器时被拦下致本轮不落库 */
+  disableClientTools?: boolean;
 }
 
 /**
@@ -127,6 +129,7 @@ export async function runAgentStream(input: AgentRunInput): Promise<ReadableStre
     priorAssistantText: input.priorAssistantText,
     priorSteps: input.priorSteps,
     autoResearch: input.autoResearch,
+    disableClientTools: input.disableClientTools,
   });
 }
 

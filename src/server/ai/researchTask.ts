@@ -1,0 +1,428 @@
+/** 服务端托管「自主研究」任务管理器
+ *
+ * 背景：旧版自主研究循环跑在浏览器里（前端一轮一轮发 SSE 请求）。问题：
+ *   1) 刷新/关页面即停；
+ *   2) 并发>1 时多条 SSE 长连接撑满浏览器对单站点的连接配额，整站加载不出来；
+ *   3) 循环决策与渲染都在浏览器主线程，长研究拖重 UI。
+ *
+ * 本模块把循环搬到服务端：任务在 Node 进程里跑一个 worker 池，逐个挑「最空的活叶子」
+ * 深挖，每轮在**服务端内部**调用 runAgentStream（与 /api/ai/analyze 完全同一套 prompt/工具/
+ * 落库逻辑），消费其 SSE 流并累积到分支状态。前端只做「启动任务 + 轮询状态」，刷新后
+ * 仍能 GET 到正在跑的任务，UI 永不被 SSE 占满。
+ *
+ * 状态放内存（单进程部署；刷新不重启进程，故可恢复）。服务进程重启则任务丢失——
+ * 与「进程被杀循环必停」一致，符合预期。
+ */
+import { runAgentStream } from './agentRuntime';
+import { assembleAnalysisContext, buildAncestorContext } from './analysisContext';
+import { branchTip, collectAncestors, leavesOf } from './analysisTreeLogic';
+import { getTree } from '../storage/analysisTreeStore';
+import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
+
+/** 单次任务最多推进多少轮（防无限烧资源）；真正停止靠【研究结束】/无进展/力竭/用户停 */
+const MAX_ROUNDS = 300;
+/** 空叶子判定：正文总长 < 此值视为「只写了句立项说明、还没深挖」 */
+const EMPTY_LEN = 320;
+/** 连续零进展多少轮判定力竭 */
+const NO_PROGRESS_LIMIT = 4;
+/** 连续出错多少轮暂停 */
+const ERROR_LIMIT = 4;
+
+const INPUT_BUDGET = 460000;
+
+export type BranchStatus = 'running' | 'done' | 'idle';
+
+export interface ResearchBranch {
+  nodeId: string;
+  title: string;
+  status: BranchStatus;
+  /** 实时正文尾部（供 UI 展示正在写什么，限长） */
+  textTail: string;
+  updatedAt: number;
+}
+
+export interface ResearchTaskStatus {
+  taskId: string;
+  treeId: string;
+  status: 'running' | 'stopped' | 'done' | 'error';
+  concurrency: number;
+  roundDone: number;
+  startedAt: number;
+  updatedAt: number;
+  message: string;
+  branches: ResearchBranch[];
+}
+
+interface ResearchTaskRuntime {
+  status: ResearchTaskStatus;
+  /** branches 用对象存，便于按 nodeId 覆盖 */
+  branches: Record<string, ResearchBranch>;
+  stopRequested: boolean;
+  /** 正在被某 worker 占用、尚未完成的叶子节点 id（防两个 worker 抢同一条） */
+  claimed: Set<string>;
+  /** 已尝试填过却没填满的分支（试满 2 次还空 → 放弃），避免死循环 */
+  fillTried: Map<string, number>;
+  abandoned: Set<string>;
+  firstUserText: string;
+  /** 任务级 AbortController：停止时中断在途请求 */
+  aborts: Set<AbortController>;
+  /** 进展记账（多维度增长标记 / 连续无进展计数 / 连续出错计数） */
+  noProgressMarker: number;
+  noProgress: number;
+  errors: number;
+}
+
+/** 内存任务表（taskId → runtime） */
+const tasks = new Map<string, ResearchTaskRuntime>();
+/** 每棵树当前只有 1 个任务：treeId → taskId */
+const treeToTask = new Map<string, string>();
+
+function newTaskId(): string {
+  return `rt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const leafLen = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
+const leafDone = (n: AnalysisTreeNode) => n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+
+/** 把任务的运行时状态快照成可序列化的对外视图 */
+function snapshot(rt: ResearchTaskRuntime): ResearchTaskStatus {
+  return {
+    ...rt.status,
+    branches: Object.values(rt.branches),
+  };
+}
+
+/** 更新某分支的实时文本（保留尾部若干字符） */
+function setBranchTail(rt: ResearchTaskRuntime, nodeId: string, title: string, status: BranchStatus, text: string) {
+  rt.branches[nodeId] = {
+    nodeId,
+    title,
+    status,
+    textTail: text.length > 4000 ? text.slice(-4000) : text,
+    updatedAt: Date.now(),
+  };
+  rt.status.updatedAt = Date.now();
+}
+
+/** 依据消息历史 + 本轮引导文本构造发给模型的消息数组（与前端 runConversation 口径一致） */
+function buildMessages(tree: AnalysisTree, nodeId: string, userText: string) {
+  const chain = collectAncestors(tree, nodeId);
+  const allTurns = chain.flatMap((n) => n.turns);
+  const keepTurns = Math.max(10, Math.min(200, Math.floor(INPUT_BUDGET / 4000)));
+  const msgs = allTurns.slice(-keepTurns).map((t) => ({ role: t.role, content: t.content as unknown }));
+  if (msgs.length > 0 && msgs[0].role === 'assistant') {
+    msgs[0] = { role: 'user', content: `【分析起点·已选报告与数据文件】\n${String(msgs[0].content)}` };
+  }
+  msgs.push({ role: 'user', content: userText });
+  return msgs;
+}
+
+/** 选一个可挖的目标：优先最空的活叶子；否则沿最新未结束叶子继续 */
+function pickTask(rt: ResearchTaskRuntime, tree: AnalysisTree): { nodeId: string; title: string; text: string } | null {
+  const leaves = leavesOf(tree).filter(
+    (n) => !leafDone(n) && !rt.abandoned.has(n.id) && !rt.claimed.has(n.id),
+  );
+  const emptyLeaves = leaves
+    .filter((n) => n.parents.length > 0 && leafLen(n) < EMPTY_LEN)
+    .sort((a, b) => leafLen(a) - leafLen(b));
+  const pickEmpty = emptyLeaves[0];
+  const deepenText = (title: string) =>
+    `现在你站在你自己开的分支「${title}」上，这条分支还只有一句立项说明、没真正深挖。` +
+    '**专门把这条分支挖透**：围绕它的立论去取证、做实验、反汇编/重建数据结构，' +
+    '把结论+实测数据(数值/次数/分位)+Markdown对照表+机理写进正文，并用 saveEvidence 存证；' +
+    '挖到这条分支能定性或证伪为止。如果你判断这条分支该合并回主链，就 mergeBranches。别只写一句就停。';
+  const continueText =
+    '继续自主推进（这是你自己的研究，不用问我）：回顾本轮证据，判断还有哪些没被验证的假设、没锁死的机理——' +
+    '有多个方向就 forkBranch 各开一条并行深挖，有可比的中间结论就 mergeBranches 汇合再追；' +
+    '把你已开但仍空着的分支挖透，别让它们只剩一句立项说明。把本轮结论、实测数据、表格写进正文并用 saveEvidence 存证。' +
+    '挖到任务有了结论、或你确信证据已充分能定性，才写【研究结束】。';
+
+  const takeFirst = () => {
+    const t = rt.firstUserText;
+    rt.firstUserText = ''; // 只用一次
+    return t || '';
+  };
+
+  if (pickEmpty) {
+    const tried = (rt.fillTried.get(pickEmpty.id) || 0) + 1;
+    rt.fillTried.set(pickEmpty.id, tried);
+    if (tried > 2) {
+      rt.abandoned.add(pickEmpty.id);
+      return pickTask(rt, tree);
+    }
+    const first = takeFirst();
+    return { nodeId: pickEmpty.id, title: pickEmpty.title, text: first || deepenText(pickEmpty.title) };
+  }
+  const tip = leaves.slice().sort((a, b) => b.createdAt - a.createdAt)[0];
+  if (tip) {
+    const first = takeFirst();
+    return { nodeId: tip.id, title: tip.title, text: first || continueText };
+  }
+  return null;
+}
+
+/** 解析并消费 runAgentStream 的 SSE 流，累积分支文本、捕获落库节点与错误 */
+async function consumeStream(
+  rt: ResearchTaskRuntime,
+  nodeId: string,
+  title: string,
+  stream: ReadableStream<Uint8Array>,
+  abort: AbortController,
+): Promise<{ persistedNodeId?: string; text: string; steps: number }> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let text = '';
+  let steps = 0;
+  let persistedNodeId: string | undefined;
+  try {
+    while (true) {
+      if (rt.stopRequested) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        break;
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let ev: Record<string, unknown>;
+        try { ev = JSON.parse(line.slice(6)) as Record<string, unknown>; } catch { continue; }
+        const type = ev.type as string;
+        if (type === 'text-delta' && typeof ev.text === 'string') {
+          text += ev.text as string;
+          setBranchTail(rt, nodeId, title, 'running', text);
+        } else if (type === 'tool-call') {
+          steps += 1;
+        } else if (type === 'round-persisted' && typeof ev.nodeId === 'string') {
+          persistedNodeId = ev.nodeId as string;
+        } else if (type === 'error' && ev.error) {
+          throw new Error(String(ev.error));
+        } else if (type === 'done') {
+          // 流结束由 done 标记
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock?.();
+    rt.aborts.delete(abort);
+  }
+  return { persistedNodeId, text, steps };
+}
+
+/** 跑一轮：在服务端内部调用 Agent 跑指定分支，消费 SSE；返回本轮文本与落库节点 */
+async function runOneRound(
+  rt: ResearchTaskRuntime,
+  treeId: string,
+  nodeId: string,
+  title: string,
+  userText: string,
+): Promise<{ persistedNodeId?: string; text: string; steps: number }> {
+  const tree = getTree(treeId);
+  if (!tree) throw new Error('分析树不存在');
+  const messages = buildMessages(tree, nodeId, userText);
+  const ancestorContext = buildAncestorContext(tree, nodeId);
+  const { extraSystem, workspaceRoot } = assembleAnalysisContext({
+    treeId, nodeId, ancestorOverride: ancestorContext, autoResearch: true,
+  });
+
+  const abort = new AbortController();
+  rt.aborts.add(abort);
+  const stream = await runAgentStream({
+    messages,
+    clientId: rt.status.treeId + '-research',
+    bypass: true, // 研究期间自动放行写操作（无浏览器可审批）
+    modelName: process.env.AI_MODEL_NAME || 'gpt-4o-mini',
+    extraSystem,
+    workspaceRoot,
+    capability: 'analysis',
+    treeId,
+    nodeId,
+    // 服务端自驱：单请求内自动续跑；客户端工具剔除（无浏览器执行）
+    autoResearch: true,
+    disableClientTools: true,
+  });
+  return consumeStream(rt, nodeId, title, stream, abort);
+}
+
+/** 单个 worker：不停领任务直到没活、被停、或达上限 */
+async function worker(rt: ResearchTaskRuntime, treeId: string) {
+  while (!rt.stopRequested && rt.status.status === 'running') {
+    if (rt.status.roundDone >= MAX_ROUNDS) {
+      rt.status.status = 'done';
+      rt.status.message = '已达最大轮数，研究停止。';
+      return;
+    }
+    const tree = getTree(treeId);
+    if (!tree) { rt.status.status = 'error'; rt.status.message = '分析树不存在'; return; }
+    const task = pickTask(rt, tree);
+    if (!task) {
+      // 没活可领：若有同僚在跑就等一下（可能 fork 出新分支），否则收工
+      const peerBusy = rt.claimed.size > 0;
+      if (peerBusy) { await sleep(2000); continue; }
+      rt.status.status = 'done';
+      rt.status.message = '所有可挖分支都已尽力挖完，研究结束。';
+      return;
+    }
+    rt.claimed.add(task.nodeId);
+    setBranchTail(rt, task.nodeId, task.title, 'running', '');
+    const nodesBefore = getTree(treeId)?.nodes.length ?? 0;
+    try {
+      const res = await runOneRound(rt, treeId, task.nodeId, task.title, task.text);
+      rt.claimed.delete(task.nodeId);
+      if (rt.stopRequested) return;
+      rt.status.roundDone += 1;
+      // 分支实时文本最终状态
+      const finalTitle = getTree(treeId)?.nodes.find((n) => n.id === (res.persistedNodeId || task.nodeId))?.title || task.title;
+      setBranchTail(rt, res.persistedNodeId || task.nodeId, finalTitle, 'done', res.text);
+      rt.status.updatedAt = Date.now();
+
+      // 收敛：蓝天宣告研究结束（且没有别的活叶子）→ 全任务结束
+      const afterTree = getTree(treeId);
+      if (afterTree) {
+        const hasChild = new Set<string>();
+        for (const n of afterTree.nodes) for (const p of n.parents) hasChild.add(p);
+        const liveLeaves = afterTree.nodes.filter(
+          (n) => !hasChild.has(n.id) && !leafDone(n) && !rt.abandoned.has(n.id),
+        );
+        const concluded = /【研究结束】/.test(res.text) || /复现成功|已稳定复现|成功复现/.test(res.text.slice(-2500));
+        if (concluded && liveLeaves.length === 0 && rt.claimed.size === 0) {
+          rt.status.status = 'done';
+          rt.status.message = '蓝天已宣告研究结束/复现，研究停止。';
+          return;
+        }
+      }
+
+      // 进展判定（多维度）：正文 / 工具步数 / 新增节点
+      const nodesAfter = getTree(treeId)?.nodes.length ?? nodesBefore;
+      const size = res.text.length + res.steps * 20 + Math.max(0, nodesAfter - nodesBefore) * 500;
+      if (size > rt.noProgressMarker) {
+        rt.noProgressMarker = size;
+        rt.noProgress = 0;
+      } else if (++rt.noProgress >= NO_PROGRESS_LIMIT) {
+        rt.status.status = 'done';
+        rt.status.message = '连续多轮无新进展，判断已尽力，研究停止。';
+        return;
+      }
+      if (/error|失败|异常/.test(res.text.slice(-400)) && res.steps === 0) {
+        if (++rt.errors >= ERROR_LIMIT) {
+          rt.status.status = 'done';
+          rt.status.message = '连续出错过多，研究停止。';
+          return;
+        }
+      } else {
+        rt.errors = 0;
+      }
+    } catch (err) {
+      rt.claimed.delete(task.nodeId);
+      if (rt.stopRequested) return;
+      if (++rt.errors >= ERROR_LIMIT) {
+        rt.status.status = 'error';
+        rt.status.message = `研究出错：${err instanceof Error ? err.message : String(err)}`;
+        return;
+      }
+    }
+  }
+}
+
+function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 启动一个研究任务（每棵树只允许一个；已有运行中的会先被忽略） */
+export function startResearch(opts: {
+  treeId: string;
+  firstUserText: string;
+  concurrency: number;
+}): ResearchTaskStatus {
+  const { treeId, firstUserText } = opts;
+  const concurrency = Math.max(1, Math.min(6, opts.concurrency || 1));
+  const existingId = treeToTask.get(treeId);
+  if (existingId) {
+    const ex = tasks.get(existingId);
+    if (ex && ex.status.status === 'running') return snapshot(ex); // 已在跑，直接复用
+  }
+  const tree = getTree(treeId);
+  if (!tree) throw new Error('分析树不存在');
+  const taskId = newTaskId();
+  const rt: ResearchTaskRuntime = {
+    status: {
+      taskId,
+      treeId,
+      status: 'running',
+      concurrency,
+      roundDone: 0,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+      message: '研究启动中……',
+      branches: [],
+    },
+    branches: {},
+    stopRequested: false,
+    claimed: new Set(),
+    fillTried: new Map(),
+    abandoned: new Set(),
+    firstUserText,
+    aborts: new Set(),
+    noProgressMarker: -1,
+    noProgress: 0,
+    errors: 0,
+  };
+  tasks.set(taskId, rt);
+  treeToTask.set(treeId, taskId);
+
+  // 异步跑 worker 池（不阻塞 HTTP 响应）
+  void (async () => {
+    try {
+      const workers = Array.from({ length: concurrency }, () => worker(rt, treeId));
+      await Promise.all(workers);
+      if (rt.status.status === 'running') {
+        rt.status.status = 'done';
+        rt.status.message = rt.status.message || '研究结束。';
+      }
+    } catch (err) {
+      rt.status.status = 'error';
+      rt.status.message = `研究异常：${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      rt.status.updatedAt = Date.now();
+      treeToTask.delete(treeId);
+    }
+  })();
+
+  return snapshot(rt);
+}
+
+/** 停止某棵树的研究任务 */
+export function stopResearch(treeId: string): boolean {
+  const taskId = treeToTask.get(treeId);
+  const rt = taskId ? tasks.get(taskId) : undefined;
+  if (!rt) return false;
+  rt.stopRequested = true;
+  rt.status.status = 'stopped';
+  rt.status.message = '已手动停止。';
+  for (const a of rt.aborts) { try { a.abort(); } catch { /* ignore */ } }
+  treeToTask.delete(treeId);
+  return true;
+}
+
+/** 查询某棵树的研究状态（无任务返回 null） */
+export function getResearchStatus(treeId: string): ResearchTaskStatus | null {
+  const taskId = treeToTask.get(treeId);
+  const rt = taskId ? tasks.get(taskId) : undefined;
+  if (rt) return snapshot(rt);
+  // 任务已结束但可能还想看最近一次结果：保留最近一次（按树找最近的已完成任务）
+  let latest: ResearchTaskRuntime | undefined;
+  for (const r of tasks.values()) {
+    if (r.status.treeId === treeId && (!latest || r.status.updatedAt > latest.status.updatedAt)) latest = r;
+  }
+  return latest ? snapshot(latest) : null;
+}
+
+/** 是否有该树的运行中任务 */
+export function isResearchRunning(treeId: string): boolean {
+  const taskId = treeToTask.get(treeId);
+  const rt = taskId ? tasks.get(taskId) : undefined;
+  return !!rt && rt.status.status === 'running';
+}

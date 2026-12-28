@@ -60,6 +60,9 @@ export interface PiRunInput {
    * 仅分析场景生效。
    */
   autoResearch?: boolean;
+  /** 服务端托管研究无浏览器可执行客户端工具（navigate/selectReport 等），
+   *  传 true 时把 clientSide 工具从工具表里剔除，避免模型调用后被拦下导致本轮不落库。 */
+  disableClientTools?: boolean;
 }
 
 export type AgentSseEvent = Record<string, unknown> & { type: string };
@@ -88,8 +91,10 @@ export interface PreparedPiRun {
 
 /** 组装一次 pi 运行（不触发模型，便于测试与日志） */
 export async function preparePiRun(input: PiRunInput): Promise<PreparedPiRun> {
-  const { tools: specs, promptHints, skipped } = buildToolRegistry(input.capability);
+  const { tools: allSpecs, promptHints, skipped } = buildToolRegistry(input.capability);
   if (skipped.length) console.warn('[AI Agent] 部分插件工具被跳过:', skipped);
+  // 服务端托管研究：剔除客户端工具（无浏览器执行），避免被拦下而整轮不落库。
+  const specs = input.disableClientTools ? allSpecs.filter((s) => !s.clientSide) : allSpecs;
 
   const { model, streamFn } = await getPiRuntime();
   // 运行级工具上下文：所有工具共享同一实例，AI 分叉后改 nodeId 即可让后续工具跟上
