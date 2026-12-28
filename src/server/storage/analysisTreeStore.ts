@@ -160,6 +160,8 @@ function normalizeTree(input: AnalysisTree): AnalysisTree {
     ownerClientId: input.ownerClientId ? String(input.ownerClientId) : undefined,
     ownerName: input.ownerName ? String(input.ownerName) : undefined,
     folderId: input.folderId ?? null,
+    // 树级钉住指引：必须保留，否则保存时被 normalize 丢掉（曾导致指引存不住）
+    guidance: typeof input.guidance === 'string' && input.guidance.trim() ? input.guidance : undefined,
   };
 }
 
@@ -199,6 +201,8 @@ export function upsertTree(tree: AnalysisTree): AnalysisTree[] {
       ownerClientId: normalized.ownerClientId || prev.ownerClientId,
       ownerName: normalized.ownerName || prev.ownerName,
       folderId: normalized.folderId ?? prev.folderId ?? null,
+      // 前端只回传部分字段时不要把已保存的指引抹掉
+      guidance: normalized.guidance ?? prev.guidance,
     };
   } else {
     list.push(normalized);
