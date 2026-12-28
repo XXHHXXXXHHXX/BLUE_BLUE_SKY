@@ -191,11 +191,16 @@ async function consumeStream(
         let ev: Record<string, unknown>;
         try { ev = JSON.parse(line.slice(6)) as Record<string, unknown>; } catch { continue; }
         const type = ev.type as string;
+        // 每收到一个事件都刷新任务活跃时间：单轮内可能连续跑很久工具（crash 反汇编等）不落正文，
+        // 只在轮末刷 updatedAt 会让 UI 看起来像"卡住/死了"。这里保证只要在干活就是新鲜的。
+        rt.status.updatedAt = Date.now();
         if (type === 'text-delta' && typeof ev.text === 'string') {
           text += ev.text as string;
           setBranchTail(rt, nodeId, title, 'running', text);
         } else if (type === 'tool-call') {
           steps += 1;
+          // 工具调用也算心跳，刷新该分支的 updatedAt（否则 running 分支时间戳不动像僵尸）
+          setBranchTail(rt, nodeId, title, 'running', text);
         } else if (type === 'round-persisted' && typeof ev.nodeId === 'string') {
           persistedNodeId = ev.nodeId as string;
         } else if (type === 'error' && ev.error) {
@@ -274,9 +279,19 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
       rt.claimed.delete(task.nodeId);
       if (rt.stopRequested) return;
       rt.status.roundDone += 1;
-      // 分支实时文本最终状态
-      const finalTitle = getTree(treeId)?.nodes.find((n) => n.id === (res.persistedNodeId || task.nodeId))?.title || task.title;
-      setBranchTail(rt, res.persistedNodeId || task.nodeId, finalTitle, 'done', res.text);
+      // 分支实时文本最终状态。
+      // 关键：本轮的发起节点(task.nodeId)与落库节点(res.persistedNodeId)可能不同——
+      // 模型在空叶子上深挖时可能 fork 出新子节点，结论落到新节点。此时必须把**发起节点**
+      // 那条 running 记录也置 done，否则它会永远停在 running，UI 上看起来像"还在挖一个
+      // 已经有子节点的历史节点"（实测踩过：一个 08:10 就结束的节点一直显示 running 到 08:52）。
+      const persistedId = res.persistedNodeId || task.nodeId;
+      const finalTitle = getTree(treeId)?.nodes.find((n) => n.id === persistedId)?.title || task.title;
+      setBranchTail(rt, persistedId, finalTitle, 'done', res.text);
+      if (task.nodeId !== persistedId) {
+        // 发起节点本身也收尾（它已不是正在跑的分支）
+        const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
+        setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
+      }
       rt.status.updatedAt = Date.now();
 
       // 收敛：蓝天宣告研究结束（且没有别的活叶子）→ 全任务结束
@@ -317,6 +332,9 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
       }
     } catch (err) {
       rt.claimed.delete(task.nodeId);
+      // 出错/停止时也要把发起节点收尾，别留下 running 残留
+      const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
+      setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
       if (rt.stopRequested) return;
       if (++rt.errors >= ERROR_LIMIT) {
         rt.status.status = 'error';
@@ -386,6 +404,10 @@ export function startResearch(opts: {
       rt.status.status = 'error';
       rt.status.message = `研究异常：${err instanceof Error ? err.message : String(err)}`;
     } finally {
+      // 任务收尾：把所有还挂在 running 的分支翻成 done，避免 UI 上留下"永远在跑"的僵尸分支
+      for (const b of Object.values(rt.branches)) {
+        if (b.status === 'running') b.status = 'done';
+      }
       rt.status.updatedAt = Date.now();
       treeToTask.delete(treeId);
     }
