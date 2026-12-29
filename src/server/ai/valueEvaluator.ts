@@ -64,16 +64,21 @@ function parseAssessment(text: string): ValueAssessment | null {
       /* 尝试下一个候选 */
     }
   }
-  // 2) 兜底：从纯文本里抓「分数」和「分级」关键词
-  const scoreMatch = raw.match(/(\d{1,3})\s*(?:分|\/100|\/\s*100)?/);
-  if (scoreMatch) {
-    const score = clampScore(Number(scoreMatch[1]));
-    let tier = tierFromScore(score);
-    if (/高价值|重要|high/i.test(raw)) tier = 'high';
+  // 2) 兜底：JSON 整体解析失败（如多余逗号/转义问题）时，用正则从文本里抠字段。
+  //    优先认 `"score": 65` 这种显式写法，避免抓到 rubric 里的 "0-100"。
+  const explicitScore = raw.match(/"?score"?\s*[:：=]\s*(\d{1,3})/i);
+  const explicitTier = raw.match(/"?tier"?\s*[:：=]\s*"?(high|mid|low|none)/i);
+  const looseScore = explicitScore ? explicitScore[1] : (raw.match(/(\d{1,3})\s*(?:分|\/100|\/\s*100)/) || [])[1];
+  if (looseScore) {
+    const score = clampScore(Number(looseScore));
+    let tier: ValueAssessment['tier'];
+    if (explicitTier) tier = explicitTier[1].toLowerCase() as ValueAssessment['tier'];
+    else if (/高价值|重要|high/i.test(raw)) tier = 'high';
     else if (/中价值|中等|mid/i.test(raw)) tier = 'mid';
     else if (/低价值|low/i.test(raw)) tier = 'low';
     else if (/无价值|none/i.test(raw)) tier = 'none';
-    return { score, tier, note: raw.replace(/\s+/g, ' ').slice(0, 160) };
+    else tier = tierFromScore(score);
+    return { score, tier, note: raw.replace(/\s+/g, ' ').slice(-160) };
   }
   return null;
 }
@@ -99,20 +104,28 @@ export async function assessConclusionValue(input: {
   const prompt =
     (input.goalHint ? `【研究目标】${input.goalHint}\n\n` : '') +
     `【分支标题】${input.title}\n\n【结案结论正文（节选末尾）】\n${excerpt}\n\n请评估并只输出 JSON。`;
-  try {
-    const { text: out } = await generateText({
-      model: aiProvider.chat(modelName),
-      system,
-      prompt,
-      maxOutputTokens: 600,
-      temperature: 0.1,
-      abortSignal: AbortSignal.timeout(EVAL_TIMEOUT_MS),
-    });
-    return parseAssessment(out);
-  } catch (err) {
-    console.warn('[ValueEvaluator] 结论评估失败:', err instanceof Error ? err.message : err);
-    return null;
+  // 推理型模型偶发把 token 全花在 reasoning、正文为空，或输出不可解析 → 重试一次通常能成。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // maxOutputTokens 给足：推理 token 也计入此上限，太小常被吃光导致正文为空。
+      const { text: out, finishReason } = await generateText({
+        model: aiProvider.chat(modelName),
+        system,
+        prompt,
+        maxOutputTokens: 3000,
+        temperature: attempt === 0 ? 0.1 : 0.3,
+        abortSignal: AbortSignal.timeout(EVAL_TIMEOUT_MS),
+      });
+      const parsed = parseAssessment(out);
+      if (parsed) return parsed;
+      console.warn(
+        `[ValueEvaluator] 解析失败(第${attempt + 1}次) finish=${finishReason} textLen=${(out || '').length}：${(out || '').slice(0, 160)}`,
+      );
+    } catch (err) {
+      console.warn(`[ValueEvaluator] 评估第${attempt + 1}次失败:`, err instanceof Error ? err.message : err);
+    }
   }
+  return null;
 }
 
 export const __parseAssessment = parseAssessment;
