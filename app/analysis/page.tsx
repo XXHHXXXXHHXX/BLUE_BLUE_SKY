@@ -461,8 +461,25 @@ export default function AnalysisPage() {
     return Array.from(map.values());
   }, []);
 
+  // 自动跟随到底部：但**只在用户本来就贴着底部、且没有正在选中文本时**才滚。
+  // 旧版无条件 scrollTo(bottom)，而研究轮询(每2.5s fetchTrees)会让 nodeChain 变成新对象、
+  // 流式时 liveText 每个 delta 都变 → 每隔一会就把视图拽回底部，用户想拖选一段正文时选区
+  // 立刻被滚动带偏/清掉（"一选就消失、自己跳到别处"的根因）。
+  const stickBottomRef = useRef(true);
+  const onMessagesScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
   useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+    const el = listRef.current;
+    if (!el) return;
+    // 有非空选区（正在拖选/已选中）时不自动滚动，避免把选区拖走
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+    // 用户已向上滚离底部（在阅读/选字）时不强制归位
+    if (!stickBottomRef.current) return;
+    el.scrollTo({ top: el.scrollHeight });
   }, [nodeChain, liveText, liveCanvas]);
 
   /** 新建分析树：不再强制先选报告，直接建一棵空树（根节点只有一句起点说明）。
@@ -1742,7 +1759,7 @@ export default function AnalysisPage() {
           ) : <Empty description="请选择分析树与节点" style={{ marginTop: 80 }} />
         ) : (
           <>
-            <div className="ef-analysis-messages" ref={listRef}>
+            <div className="ef-analysis-messages" ref={listRef} onScroll={onMessagesScroll}>
               {!activeTree && (
                 <div className="ef-analysis-onboarding">
                   <Empty
