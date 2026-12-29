@@ -17,13 +17,13 @@ import { runAgentStream } from './agentRuntime';
 import { assembleAnalysisContext, buildAncestorContext } from './analysisContext';
 import { branchTip, collectAncestors, leavesOf } from './analysisTreeLogic';
 import { getTree } from '../storage/analysisTreeStore';
-import { MAX_RESEARCH_CONCURRENCY, nodeResearchDone } from '../../types/analysisTree';
+import { MAX_RESEARCH_CONCURRENCY, EMPTY_BRANCH_LEN, nodeResearchDone } from '../../types/analysisTree';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 /** 单次任务最多推进多少轮（防无限烧资源）；真正停止靠【研究结束】/无进展/力竭/用户停 */
 const MAX_ROUNDS = 300;
 /** 空叶子判定：正文总长 < 此值视为「只写了句立项说明、还没深挖」 */
-const EMPTY_LEN = 320;
+const EMPTY_LEN = EMPTY_BRANCH_LEN;
 /** 连续零进展多少轮判定力竭 */
 const NO_PROGRESS_LIMIT = 4;
 /** 连续出错多少轮暂停（只统计「真错误」；可重试的限流/超时不累加） */

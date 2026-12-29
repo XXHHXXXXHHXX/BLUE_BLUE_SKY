@@ -14,6 +14,7 @@ import path from 'path';
 import { loadTrees, upsertTree, nodeWorkspaceDir, seedWorkspace } from '../storage/analysisTreeStore';
 import { writeFileCoW } from '../storage/workspaceCow';
 import { newId } from './analysisTreeLogic';
+import { EMPTY_BRANCH_LEN, nodeTextLen } from '../../types/analysisTree';
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 export interface PersistRoundInput {
@@ -120,8 +121,7 @@ function isFreshEmptyLeaf(node: AnalysisTreeNode, tree: AnalysisTree): boolean {
   if (node.parents.length === 0) return false;
   const hasChild = tree.nodes.some((n) => n.parents.includes(node.id));
   if (hasChild) return false;
-  const len = (node.turns || []).reduce((a, t) => a + (t.content?.length || 0), 0);
-  return len < 320;
+  return nodeTextLen(node) < EMPTY_BRANCH_LEN;
 }
 
 /**
