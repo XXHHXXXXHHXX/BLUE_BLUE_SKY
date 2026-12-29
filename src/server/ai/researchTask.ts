@@ -493,10 +493,42 @@ export function startResearch(opts: {
       }
       rt.status.updatedAt = Date.now();
       treeToTask.delete(treeId);
+      pruneTasks();
     }
   })();
 
   return snapshot(rt);
+}
+
+/** 清理已完成任务，防内存泄漏：`tasks` 里每棵已结束的树只留最新一个
+ *  （getResearchStatus 的 latest 回退要用它），运行中的任务永不删；
+ *  总量再超 MAX_KEPT_TASKS 时删最老的已结束任务。否则每次研究结束都把整份
+ *  branches/textTail 永久留在内存里，长跑越积越多。 */
+const MAX_KEPT_TASKS = 40;
+function pruneTasks() {
+  // 1) 每棵已结束的树只保留最新一个（按 updatedAt）
+  const latestByTree = new Map<string, { id: string; at: number }>();
+  for (const [id, r] of tasks) {
+    if (r.status.status === 'running') continue;
+    const prev = latestByTree.get(r.status.treeId);
+    if (!prev || r.status.updatedAt > prev.at) latestByTree.set(r.status.treeId, { id, at: r.status.updatedAt });
+  }
+  for (const [id, r] of [...tasks]) {
+    if (r.status.status === 'running') continue;
+    const keep = latestByTree.get(r.status.treeId);
+    if (keep && keep.id !== id) tasks.delete(id);
+  }
+  // 2) 总量超限：删最老的已结束任务
+  if (tasks.size > MAX_KEPT_TASKS) {
+    const finished = [...tasks].filter(([, r]) => r.status.status !== 'running');
+    finished.sort((a, b) => a[1].status.updatedAt - b[1].status.updatedAt);
+    let excess = tasks.size - MAX_KEPT_TASKS;
+    for (const [id] of finished) {
+      if (excess <= 0) break;
+      tasks.delete(id);
+      excess -= 1;
+    }
+  }
 }
 
 /** 运行时调整某棵树研究的并发度：调大即时补 worker，调小让多余 worker 自然退出。
