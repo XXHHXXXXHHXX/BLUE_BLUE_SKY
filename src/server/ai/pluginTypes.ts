@@ -28,6 +28,10 @@ export interface AiToolContext {
   baseUrl?: string;
   /** 请求开始时选中的节点（AI 分叉/合并会改 nodeId，落库需要知道「这一轮从哪来」） */
   initialNodeId?: string;
+  /** 本轮「分叉起点」：fork 不传 fromNodeId 时的默认父节点。
+   *  初始 = initialNodeId；fork 后保持不变（同轮再 fork 仍从起点开兄弟分支，不串成一条链）。
+   *  与滚动指针 nodeId 区分开，正是为了根除「立项套立项的糖葫芦」。 */
+  forkOriginId?: string;
   /** 本轮累计的画布块：画布工具在服务端生成并落在这里，流结束时统一落库/写工作目录 */
   canvas?: AnalysisCanvasBlock[];
   /** 画布标题（AI 可设置） */
@@ -50,7 +54,14 @@ export function createToolContext(src: {
   nodeId?: string;
   baseUrl?: string;
 }): AiToolContext {
-  return { clientId: src.clientId, treeId: src.treeId, nodeId: src.nodeId, baseUrl: src.baseUrl };
+  return {
+    clientId: src.clientId,
+    treeId: src.treeId,
+    nodeId: src.nodeId,
+    initialNodeId: src.nodeId,
+    forkOriginId: src.nodeId,
+    baseUrl: src.baseUrl,
+  };
 }
 
 /** 单个工具定义（与 ai 包的 tool() 解耦，便于单测） */

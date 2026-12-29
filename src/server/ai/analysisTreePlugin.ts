@@ -74,7 +74,11 @@ export const analysisTreePlugin: AiPlugin = {
       execute: async (args, ctx) => {
         try {
           const treeId = String(args.treeId || ctx.treeId || '');
-          const fromNodeId = String(args.fromNodeId || ctx.nodeId || '');
+          // 默认父节点用「分叉起点」(forkOriginId，本轮固定)，**不是**滚动指针 ctx.nodeId。
+          // 旧实现默认取 ctx.nodeId，而 fork 后 ctx.nodeId 会指向刚建的新节点——于是同轮第二次
+          // fork 就默认挂在刚建的立项节点下，递归串成「立项→立项→…」糖葫芦。改用固定起点后，
+          // 同轮连开的多条分支都是同一父节点下的兄弟分支，不再套娃。
+          const fromNodeId = String(args.fromNodeId || ctx.forkOriginId || ctx.nodeId || '');
           if (!treeId) return { error: '缺少 treeId（当前不在任何分析树中）' };
           if (!fromNodeId) return { error: '缺少 fromNodeId（当前没有选中节点）' };
           const result = forkBranch(
@@ -88,6 +92,7 @@ export const analysisTreePlugin: AiPlugin = {
           const switched = setRequestWorkspaceRoot(nodeWorkspaceDir(treeId, result.newNodeId));
           // 同一请求内后续工具（回灌报告/加数据）也要落到新分支
           ctx.nodeId = result.newNodeId;
+          // 关键：forkOriginId 故意**不**更新，保持本轮分叉起点不变，后续 fork 继续从起点开兄弟。
           return {
             success: true,
             newNodeId: result.newNodeId,

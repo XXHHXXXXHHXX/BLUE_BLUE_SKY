@@ -128,15 +128,34 @@ function buildMessages(tree: AnalysisTree, nodeId: string, userText: string) {
   return msgs;
 }
 
-/** 选一个可挖的目标：优先最空的活叶子；否则沿最新未结束叶子继续 */
+/** 选一个可挖的目标。
+ *  优先级：①最空的「立项说明」节点（**含已是内部节点、有子节点但正文仍是空立项的**，
+ *  这样被 fork 后脱离叶子集合的立项也能被回头填实，不再永久冻结）→ ②最新未结束叶子继续。 */
 function pickTask(rt: ResearchTaskRuntime, tree: AnalysisTree): { nodeId: string; title: string; text: string } | null {
   const leaves = leavesOf(tree).filter(
     (n) => !leafDone(n) && !rt.abandoned.has(n.id) && !rt.claimed.has(n.id),
   );
-  const emptyLeaves = leaves
-    .filter((n) => n.parents.length > 0 && leafLen(n) < EMPTY_LEN)
-    .sort((a, b) => leafLen(a) - leafLen(b));
-  const pickEmpty = emptyLeaves[0];
+  const leafIds = new Set(leaves.map((n) => n.id));
+  // 「可回填的立项节点」：任何未结束、未放弃、未被占、且正文仍很短(立项)的节点——
+  // 不再限定必须是叶子。内部节点只要正文还是空立项，也纳入回填候选（否则它永远不挖实）。
+  const thinNodes = tree.nodes
+    .filter(
+      (n) =>
+        n.kind !== 'root' &&
+        n.parents.length > 0 &&
+        !leafDone(n) &&
+        !rt.abandoned.has(n.id) &&
+        !rt.claimed.has(n.id) &&
+        leafLen(n) < EMPTY_LEN,
+    )
+    // 叶子优先（挖透末端），其次内部节点；同类按正文长度升序（越空越先挖）
+    .sort((a, b) => {
+      const al = leafIds.has(a.id) ? 0 : 1;
+      const bl = leafIds.has(b.id) ? 0 : 1;
+      if (al !== bl) return al - bl;
+      return leafLen(a) - leafLen(b);
+    });
+  const pickEmpty = thinNodes[0];
   const deepenText = (title: string) =>
     `现在你站在你自己开的分支「${title}」上，这条分支还只有一句立项说明、没真正深挖。` +
     '**专门把这条分支挖透**：围绕它的立论去取证、做实验、反汇编/重建数据结构，' +
