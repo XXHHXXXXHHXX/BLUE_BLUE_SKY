@@ -22,9 +22,11 @@ const DATA_DIR = path.join(process.cwd(), '.data');
 const TREES_FILE = path.join(DATA_DIR, 'analysis-trees.json');
 const WORKSPACES_DIR = path.join(DATA_DIR, 'analysis-workspaces');
 
-/** 全局最多保留的树数 / 单棵树最多节点数 */
+/** 全局最多保留的树数 / 单棵树最多节点数。
+ *  节点上限从 400 提到 500：真实自驱研究很容易超过 400 个节点，400 太紧导致「根被裁」；
+ *  配合 ensureWithinLimit 的「根/祖先永不丢」逻辑，超限时只裁最老的叶子，绝不会再丢根。 */
 const MAX_TREES = 500;
-const MAX_NODES = 400;
+const MAX_NODES = 500;
 
 interface TreeData {
   version: 2;
@@ -145,9 +147,55 @@ export function seedWorkspace(fromDir: string, toDir: string) {
   }
 }
 
+/** 超限裁剪时**绝不丢根/祖先**：
+ * 旧实现 `slice(-MAX_NODES)` 保留数组末尾 N 个节点，而节点按创建顺序追加、根在最前——
+ * 一旦节点数超过 MAX_NODES，最先被裁掉的恰恰是根；随后又过滤掉指向已删根的悬空父引用，
+ * 根的直接子节点就全变成没有父节点的「伪根」（实测 400 节点树的根 `n-my38tv6v-0t2sfa`
+ * 与其子 `n-my393zqc-wo8d8u` 被裁，5 个孙节点全变 depth=0 伪根）。
+ * 现在改为：根全部保留 → 从新到旧填满预算 → 补全祖先闭包（保证根到叶连通）→
+ * 仍超限时只从「叶子」里按创建时间裁掉最老的分支，根与任何有保留后代的祖先永不动。 */
+function ensureWithinLimit(allNodes: AnalysisTreeNode[]): AnalysisTreeNode[] {
+  if (allNodes.length <= MAX_NODES) return allNodes;
+  const byId = new Map(allNodes.map((n) => [n.id, n]));
+
+  // 1) 根节点全部保留
+  const keep = new Set<string>();
+  for (const n of allNodes) if (n.parents.length === 0) keep.add(n.id);
+  // 2) 从新到旧填充剩余预算（数组顺序即创建顺序）
+  for (let i = allNodes.length - 1; i >= 0 && keep.size < MAX_NODES; i -= 1) keep.add(allNodes[i].id);
+  // 3) 补全祖先闭包：被保留节点的祖先一律加入，避免出现「父被裁 → 变伪根」
+  const stack = [...keep];
+  while (stack.length) {
+    const n = byId.get(stack.pop()!);
+    if (!n) continue;
+    for (const p of n.parents) {
+      if (byId.has(p) && !keep.has(p)) { keep.add(p); stack.push(p); }
+    }
+  }
+
+  let list = allNodes.filter((n) => keep.has(n.id));
+  // 4) 祖先闭包若把总量顶超上限，只裁最老的叶子（叶子=不再被任何节点引用的非根节点）
+  while (list.length > MAX_NODES) {
+    const referenced = new Set<string>();
+    for (const n of list) for (const p of n.parents) referenced.add(p);
+    const leaves = list
+      .filter((n) => n.parents.length > 0 && !referenced.has(n.id))
+      .sort((a, b) => a.createdAt - b.createdAt);
+    if (leaves.length === 0) break; // 只剩根/单链，无法再裁，宁可略超限也不丢根
+    const need = list.length - MAX_NODES;
+    const drop = new Set(leaves.slice(0, need).map((n) => n.id));
+    list = list.filter((n) => !drop.has(n.id));
+  }
+
+  const finalIds = new Set(list.map((n) => n.id));
+  // 保持原始数组顺序返回
+  return allNodes.filter((n) => finalIds.has(n.id));
+}
+
 function normalizeTree(input: AnalysisTree): AnalysisTree {
-  const rawNodes = (Array.isArray(input.nodes) ? input.nodes : []).slice(-MAX_NODES).map(normalizeNode);
-  // 超出上限被裁掉的祖先可能仍被引用：过滤掉悬空父引用，避免节点在图上变成孤立的“伪根”
+  const inputNodes = Array.isArray(input.nodes) ? input.nodes.map(normalizeNode) : [];
+  const rawNodes = ensureWithinLimit(inputNodes);
+  // 兜底：仍可能有悬空父引用（源数据本就不完整），过滤掉避免伪根
   const ids = new Set(rawNodes.map((n) => n.id));
   const nodes = rawNodes.map((n) => ({ ...n, parents: n.parents.filter((p) => ids.has(p)) }));
   return {

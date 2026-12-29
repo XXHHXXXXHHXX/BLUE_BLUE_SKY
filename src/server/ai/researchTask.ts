@@ -70,6 +70,13 @@ interface ResearchTaskRuntime {
   noProgressMarker: number;
   noProgress: number;
   errors: number;
+  /** 目标并发度：可运行时调整（用户在 UI 上改并发后实时生效）。
+   *  worker 池按此值动态增缩：调大立即补 worker，调小让多余 worker 在下一轮自然退出。 */
+  targetConcurrency: number;
+  /** 当前活跃 worker 数（用于动态增缩判断） */
+  activeWorkers: number;
+  /** 拉起 worker 直到 targetConcurrency 的回调（调大并发时调用它即时补 worker） */
+  launchMore?: () => void;
 }
 
 /** 内存任务表（taskId → runtime） */
@@ -252,96 +259,105 @@ async function runOneRound(
   return consumeStream(rt, nodeId, title, stream, abort);
 }
 
-/** 单个 worker：不停领任务直到没活、被停、或达上限 */
+/** 单个 worker：不停领任务直到没活、被停、或达上限。
+ *  并发度可运行时调整：worker 在每轮开始前检查自己是否「超出目标并发」，
+ *  超出就退出（调小并发=让多余 worker 自然退场）；新补的 worker 由 pumpWorkers 拉起。 */
 async function worker(rt: ResearchTaskRuntime, treeId: string) {
-  while (!rt.stopRequested && rt.status.status === 'running') {
-    if (rt.status.roundDone >= MAX_ROUNDS) {
-      rt.status.status = 'done';
-      rt.status.message = '已达最大轮数，研究停止。';
-      return;
-    }
-    const tree = getTree(treeId);
-    if (!tree) { rt.status.status = 'error'; rt.status.message = '分析树不存在'; return; }
-    const task = pickTask(rt, tree);
-    if (!task) {
-      // 没活可领：若有同僚在跑就等一下（可能 fork 出新分支），否则收工
-      const peerBusy = rt.claimed.size > 0;
-      if (peerBusy) { await sleep(2000); continue; }
-      rt.status.status = 'done';
-      rt.status.message = '所有可挖分支都已尽力挖完，研究结束。';
-      return;
-    }
-    rt.claimed.add(task.nodeId);
-    setBranchTail(rt, task.nodeId, task.title, 'running', '');
-    const nodesBefore = getTree(treeId)?.nodes.length ?? 0;
-    try {
-      const res = await runOneRound(rt, treeId, task.nodeId, task.title, task.text);
-      rt.claimed.delete(task.nodeId);
-      if (rt.stopRequested) return;
-      rt.status.roundDone += 1;
-      // 分支实时文本最终状态。
-      // 关键：本轮的发起节点(task.nodeId)与落库节点(res.persistedNodeId)可能不同——
-      // 模型在空叶子上深挖时可能 fork 出新子节点，结论落到新节点。此时必须把**发起节点**
-      // 那条 running 记录也置 done，否则它会永远停在 running，UI 上看起来像"还在挖一个
-      // 已经有子节点的历史节点"（实测踩过：一个 08:10 就结束的节点一直显示 running 到 08:52）。
-      const persistedId = res.persistedNodeId || task.nodeId;
-      const finalTitle = getTree(treeId)?.nodes.find((n) => n.id === persistedId)?.title || task.title;
-      setBranchTail(rt, persistedId, finalTitle, 'done', res.text);
-      if (task.nodeId !== persistedId) {
-        // 发起节点本身也收尾（它已不是正在跑的分支）
+  rt.activeWorkers += 1;
+  try {
+    while (!rt.stopRequested && rt.status.status === 'running') {
+      // 动态缩容：当前活跃 worker 数已超目标 → 让这个 worker 退出
+      if (rt.activeWorkers > rt.targetConcurrency) return;
+      if (rt.status.roundDone >= MAX_ROUNDS) {
+        rt.status.status = 'done';
+        rt.status.message = '已达最大轮数，研究停止。';
+        return;
+      }
+      const tree = getTree(treeId);
+      if (!tree) { rt.status.status = 'error'; rt.status.message = '分析树不存在'; return; }
+      const task = pickTask(rt, tree);
+      if (!task) {
+        // 没活可领：若有同僚在跑就等一下（可能 fork 出新分支），否则收工
+        const peerBusy = rt.claimed.size > 0;
+        if (peerBusy) { await sleep(2000); continue; }
+        rt.status.status = 'done';
+        rt.status.message = '所有可挖分支都已尽力挖完，研究结束。';
+        return;
+      }
+      rt.claimed.add(task.nodeId);
+      setBranchTail(rt, task.nodeId, task.title, 'running', '');
+      const nodesBefore = getTree(treeId)?.nodes.length ?? 0;
+      try {
+        const res = await runOneRound(rt, treeId, task.nodeId, task.title, task.text);
+        rt.claimed.delete(task.nodeId);
+        if (rt.stopRequested) return;
+        rt.status.roundDone += 1;
+        // 分支实时文本最终状态。
+        // 关键：本轮的发起节点(task.nodeId)与落库节点(res.persistedNodeId)可能不同——
+        // 模型在空叶子上深挖时可能 fork 出新子节点，结论落到新节点。此时必须把**发起节点**
+        // 那条 running 记录也置 done，否则它会永远停在 running，UI 上看起来像"还在挖一个
+        // 已经有子节点的历史节点"（实测踩过：一个 08:10 就结束的节点一直显示 running 到 08:52）。
+        const persistedId = res.persistedNodeId || task.nodeId;
+        const finalTitle = getTree(treeId)?.nodes.find((n) => n.id === persistedId)?.title || task.title;
+        setBranchTail(rt, persistedId, finalTitle, 'done', res.text);
+        if (task.nodeId !== persistedId) {
+          // 发起节点本身也收尾（它已不是正在跑的分支）
+          const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
+          setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
+        }
+        rt.status.updatedAt = Date.now();
+
+        // 收敛：蓝天宣告研究结束（且没有别的活叶子）→ 全任务结束
+        const afterTree = getTree(treeId);
+        if (afterTree) {
+          const hasChild = new Set<string>();
+          for (const n of afterTree.nodes) for (const p of n.parents) hasChild.add(p);
+          const liveLeaves = afterTree.nodes.filter(
+            (n) => !hasChild.has(n.id) && !leafDone(n) && !rt.abandoned.has(n.id),
+          );
+          const concluded = /【研究结束】/.test(res.text) || /复现成功|已稳定复现|成功复现/.test(res.text.slice(-2500));
+          if (concluded && liveLeaves.length === 0 && rt.claimed.size === 0) {
+            rt.status.status = 'done';
+            rt.status.message = '蓝天已宣告研究结束/复现，研究停止。';
+            return;
+          }
+        }
+
+        // 进展判定（多维度）：正文 / 工具步数 / 新增节点
+        const nodesAfter = getTree(treeId)?.nodes.length ?? nodesBefore;
+        const size = res.text.length + res.steps * 20 + Math.max(0, nodesAfter - nodesBefore) * 500;
+        if (size > rt.noProgressMarker) {
+          rt.noProgressMarker = size;
+          rt.noProgress = 0;
+        } else if (++rt.noProgress >= NO_PROGRESS_LIMIT) {
+          rt.status.status = 'done';
+          rt.status.message = '连续多轮无新进展，判断已尽力，研究停止。';
+          return;
+        }
+        if (/error|失败|异常/.test(res.text.slice(-400)) && res.steps === 0) {
+          if (++rt.errors >= ERROR_LIMIT) {
+            rt.status.status = 'done';
+            rt.status.message = '连续出错过多，研究停止。';
+            return;
+          }
+        } else {
+          rt.errors = 0;
+        }
+      } catch (err) {
+        rt.claimed.delete(task.nodeId);
+        // 出错/停止时也要把发起节点收尾，别留下 running 残留
         const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
         setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
-      }
-      rt.status.updatedAt = Date.now();
-
-      // 收敛：蓝天宣告研究结束（且没有别的活叶子）→ 全任务结束
-      const afterTree = getTree(treeId);
-      if (afterTree) {
-        const hasChild = new Set<string>();
-        for (const n of afterTree.nodes) for (const p of n.parents) hasChild.add(p);
-        const liveLeaves = afterTree.nodes.filter(
-          (n) => !hasChild.has(n.id) && !leafDone(n) && !rt.abandoned.has(n.id),
-        );
-        const concluded = /【研究结束】/.test(res.text) || /复现成功|已稳定复现|成功复现/.test(res.text.slice(-2500));
-        if (concluded && liveLeaves.length === 0 && rt.claimed.size === 0) {
-          rt.status.status = 'done';
-          rt.status.message = '蓝天已宣告研究结束/复现，研究停止。';
-          return;
-        }
-      }
-
-      // 进展判定（多维度）：正文 / 工具步数 / 新增节点
-      const nodesAfter = getTree(treeId)?.nodes.length ?? nodesBefore;
-      const size = res.text.length + res.steps * 20 + Math.max(0, nodesAfter - nodesBefore) * 500;
-      if (size > rt.noProgressMarker) {
-        rt.noProgressMarker = size;
-        rt.noProgress = 0;
-      } else if (++rt.noProgress >= NO_PROGRESS_LIMIT) {
-        rt.status.status = 'done';
-        rt.status.message = '连续多轮无新进展，判断已尽力，研究停止。';
-        return;
-      }
-      if (/error|失败|异常/.test(res.text.slice(-400)) && res.steps === 0) {
+        if (rt.stopRequested) return;
         if (++rt.errors >= ERROR_LIMIT) {
-          rt.status.status = 'done';
-          rt.status.message = '连续出错过多，研究停止。';
+          rt.status.status = 'error';
+          rt.status.message = `研究出错：${err instanceof Error ? err.message : String(err)}`;
           return;
         }
-      } else {
-        rt.errors = 0;
-      }
-    } catch (err) {
-      rt.claimed.delete(task.nodeId);
-      // 出错/停止时也要把发起节点收尾，别留下 running 残留
-      const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
-      setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
-      if (rt.stopRequested) return;
-      if (++rt.errors >= ERROR_LIMIT) {
-        rt.status.status = 'error';
-        rt.status.message = `研究出错：${err instanceof Error ? err.message : String(err)}`;
-        return;
       }
     }
+  } finally {
+    rt.activeWorkers -= 1;
   }
 }
 
@@ -349,18 +365,27 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** 启动一个研究任务（每棵树只允许一个；已有运行中的会先被忽略） */
+/** 把并发度夹到 [1,6] */
+function clampConcurrency(n: number): number {
+  return Math.max(1, Math.min(6, Math.round(n) || 1));
+}
+
+/** 启动一个研究任务（每棵树只允许一个；已有运行中的则更新并发度后复用） */
 export function startResearch(opts: {
   treeId: string;
   firstUserText: string;
   concurrency: number;
 }): ResearchTaskStatus {
   const { treeId, firstUserText } = opts;
-  const concurrency = Math.max(1, Math.min(6, opts.concurrency || 1));
+  const concurrency = clampConcurrency(opts.concurrency);
+  // 已在跑 → 不重启，只把并发度调成新值（实时增缩 worker 池）
   const existingId = treeToTask.get(treeId);
   if (existingId) {
     const ex = tasks.get(existingId);
-    if (ex && ex.status.status === 'running') return snapshot(ex); // 已在跑，直接复用
+    if (ex && ex.status.status === 'running') {
+      const s = setResearchConcurrency(treeId, concurrency);
+      if (s) return s;
+    }
   }
   const tree = getTree(treeId);
   if (!tree) throw new Error('分析树不存在');
@@ -387,15 +412,43 @@ export function startResearch(opts: {
     noProgressMarker: -1,
     noProgress: 0,
     errors: 0,
+    targetConcurrency: concurrency,
+    activeWorkers: 0,
   };
   tasks.set(taskId, rt);
   treeToTask.set(treeId, taskId);
 
-  // 异步跑 worker 池（不阻塞 HTTP 响应）
+  // 异步跑 worker 池（不阻塞 HTTP 响应）。
+  // 用「泵」而非固定 N 个 Promise：随时按 targetConcurrency 补 worker（调大并发即时生效），
+  // 多余 worker 在自己那一轮结束后的循环顶部自然退出（调小并发即时收敛）。
   void (async () => {
     try {
-      const workers = Array.from({ length: concurrency }, () => worker(rt, treeId));
-      await Promise.all(workers);
+      await new Promise<void>((resolve) => {
+        const maybeResolve = () => {
+          // 结束条件：状态已不是 running 且没有活跃 worker
+          if (rt.status.status !== 'running' && rt.activeWorkers === 0) resolve();
+        };
+        const launch = () => {
+          while (
+            rt.status.status === 'running' &&
+            !rt.stopRequested &&
+            rt.activeWorkers < rt.targetConcurrency
+          ) {
+            void worker(rt, treeId)
+              .catch((err) => {
+                rt.status.status = 'error';
+                rt.status.message = `研究异常：${err instanceof Error ? err.message : String(err)}`;
+              })
+              .finally(() => {
+                launch(); // 空出槽位就补 worker（若仍需）
+                maybeResolve();
+              });
+          }
+        };
+        rt.launchMore = launch;
+        launch();
+        maybeResolve(); // 万一一个都没起来（理论上不会），避免永久挂起
+      });
       if (rt.status.status === 'running') {
         rt.status.status = 'done';
         rt.status.message = rt.status.message || '研究结束。';
@@ -413,6 +466,20 @@ export function startResearch(opts: {
     }
   })();
 
+  return snapshot(rt);
+}
+
+/** 运行时调整某棵树研究的并发度：调大即时补 worker，调小让多余 worker 自然退出。
+ *  返回调整后的状态；无运行中任务则返回最近状态（或 null）。 */
+export function setResearchConcurrency(treeId: string, concurrency: number): ResearchTaskStatus | null {
+  const taskId = treeToTask.get(treeId);
+  const rt = taskId ? tasks.get(taskId) : undefined;
+  if (!rt || rt.status.status !== 'running') return getResearchStatus(treeId);
+  const c = clampConcurrency(concurrency);
+  rt.targetConcurrency = c;
+  rt.status.concurrency = c;
+  rt.status.updatedAt = Date.now();
+  rt.launchMore?.(); // 调大时立刻补 worker
   return snapshot(rt);
 }
 

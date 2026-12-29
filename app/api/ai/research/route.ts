@@ -11,12 +11,12 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
-import { startResearch, stopResearch, getResearchStatus } from '@/src/server/ai/researchTask';
+import { startResearch, stopResearch, getResearchStatus, setResearchConcurrency } from '@/src/server/ai/researchTask';
 
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      action?: 'start' | 'stop';
+      action?: 'start' | 'stop' | 'concurrency';
       treeId?: string;
       firstUserText?: string;
       concurrency?: number;
@@ -27,6 +27,12 @@ export async function POST(request: NextRequest) {
     if (body.action === 'stop') {
       const ok = stopResearch(treeId);
       return NextResponse.json({ success: true, stopped: ok, status: getResearchStatus(treeId) });
+    }
+
+    // 实时调整并发度（不重启任务）：调大即时补 worker，调小让多余 worker 自然退出
+    if (body.action === 'concurrency') {
+      const status = setResearchConcurrency(treeId, Number(body.concurrency) || 1);
+      return NextResponse.json({ success: true, status });
     }
 
     // 默认 start
