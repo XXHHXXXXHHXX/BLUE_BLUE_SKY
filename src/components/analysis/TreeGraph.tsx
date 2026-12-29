@@ -24,6 +24,48 @@ import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 const { Text } = Typography;
 
+/** 价值分级：高 / 中 / 低 / 无。
+ *  给「已结案」节点按正文价值打分，便于人类从高到低看结论、快速识别哪些分支真正有货。
+ *  纯启发式（不调用模型），综合四个可量化信号：
+ *  ① 正文篇幅（真做过活通常写得多）；② 数据密度（数字/百分号/比较符）；
+ *  ③ 结构化证据（表格行、证据文件名、分位/次数等）；④ 结论强度（结论/证实/证伪/复现等强结论词）。
+ *  阈值按实测调过：一份扎实的研究结论通常 ≥1000 字且带表格+数据+结论，得高分；
+ *  空立论/一句带过则落到「无/低」。 */
+export type LeafValueTier = 'high' | 'mid' | 'low' | 'none';
+export interface LeafValue { tier: LeafValueTier; score: number; }
+const VALUE_TIER_META: Record<LeafValueTier, { label: string; color: string; rank: number }> = {
+  high: { label: '高价值', color: '#cf1322', rank: 3 },
+  mid: { label: '中价值', color: '#d46b08', rank: 2 },
+  low: { label: '低价值', color: '#8c8c8c', rank: 1 },
+  none: { label: '无价值', color: '#bfbfbf', rank: 0 },
+};
+export function scoreLeafValue(node: AnalysisTreeNode): LeafValue {
+  const text = node.turns.filter((t) => t.role === 'assistant').map((t) => t.content || '').join('\n');
+  const chars = text.length;
+  if (chars === 0) return { tier: 'none', score: 0 };
+  // ① 篇幅分（0~35）：2500 字封顶，用较缓的斜率避免一过千字就饱和（保留区分余量）
+  const lenScore = Math.min(35, (chars / 2500) * 35);
+  // ② 数据密度分（0~25）：数字/百分号/比较符出现的丰富度（30 个数字才拿满长度档）
+  const numbers = (text.match(/\d+(?:\.\d+)?/g) || []).length;
+  const pcts = (text.match(/%/g) || []).length;
+  const cmps = (text.match(/[<>≥≤±≈]|高于|低于|显著|倍/g) || []).length;
+  const dataScore = Math.min(25, (numbers / 30) * 15 + Math.min(10, pcts + cmps));
+  // ③ 结构化证据分（0~20）：Markdown 表格行 + 证据文件名 + 分位/次数词
+  const tableRows = (text.match(/^\s*\|.*\|\s*$/gm) || []).length;
+  const evidence = (text.match(/evidence|证据|\.json|\.md|\.csv/gi) || []).length;
+  const quant = (text.match(/p50|p95|p99|中位|分位|次数|均值|方差|标准差|置信/g) || []).length;
+  const structScore = Math.min(20, Math.min(12, tableRows * 1.5) + Math.min(5, evidence) + Math.min(3, quant));
+  // ④ 结论强度分（0~15）：强结论词
+  const strong = (text.match(/结论|证实|证伪|复现|定性|推翻|成立|不成立|根因|定论/g) || []).length;
+  const conclScore = Math.min(15, strong * 2);
+  // ⑤ 空壳惩罚：正文很短又几乎没数据/表格 → 明确判为无价值（如只剩一句立项/一句"没结论"）
+  if (chars < 320 && tableRows === 0 && numbers < 6) return { tier: 'none', score: Math.min(3, Math.round(lenScore)) };
+  const score = Math.round(lenScore + dataScore + structScore + conclScore);
+  // 分级阈值：≥55 高；30~54 中；4~29 低；≤3 无
+  const tier: LeafValueTier = score >= 55 ? 'high' : score >= 30 ? 'mid' : score > 3 ? 'low' : 'none';
+  return { tier, score };
+}
+
 /** 左栏约 300px，两列节点并排也能放下（2*140+8=288），尽量减少横向滚动 */
 const NODE_W = 140;
 const NODE_H = 48;
@@ -438,20 +480,23 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
   const activeNode = activeNodeId ? tree.nodes.find((n) => n.id === activeNodeId) : undefined;
 
   /** 叶子节点分类（供放大窗口的「待挖掘 / 已结案」列表）：
-   *  叶子 = 没有子节点的节点；已结案 = 对话里出现【研究结束】；其余为待挖掘。 */
+   *  叶子 = 没有子节点的节点；已结案 = 助手轮出现【研究结束】；其余为待挖掘。
+   *  已结案的再按「价值分」高→低排序，并附带 tier 供列表分级染色。 */
   const { waitingLeaves, doneLeaves } = useMemo(() => {
     const hasChild = new Set<string>();
     for (const n of tree.nodes) for (const p of n.parents) hasChild.add(p);
     const leaves = tree.nodes.filter((n) => !hasChild.has(n.id));
-    const done: AnalysisTreeNode[] = [];
+    const done: Array<{ node: AnalysisTreeNode; value: LeafValue }> = [];
     const waiting: AnalysisTreeNode[] = [];
     for (const n of leaves) {
-      if (nodeResearchDone(n)) done.push(n);
+      if (nodeResearchDone(n)) done.push({ node: n, value: scoreLeafValue(n) });
       else waiting.push(n);
     }
     // 待挖掘的按「内容从少到多」排：最空的最该先挖，排在前面
     const len = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
     waiting.sort((a, b) => len(a) - len(b));
+    // 已结案：价值分从高到低；同分按篇幅降序
+    done.sort((a, b) => b.value.score - a.value.score || len(b.node) - len(a.node));
     return { waitingLeaves: waiting, doneLeaves: done };
   }, [tree.nodes]);
 
@@ -737,23 +782,48 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
             </div>
             <div className="ef-tree-leaf-group">
               <div className="ef-tree-leaf-title">
-                <span className="ef-dot ef-dot-done" /> 已结案 <span className="ef-leaf-count">{doneLeaves.length}</span>
+                <span className="ef-dot ef-dot-done" /> 已结案（按价值高→低）
+                <span className="ef-leaf-count">{doneLeaves.length}</span>
               </div>
+              {doneLeaves.length > 0 && (
+                <div style={{ display: 'flex', gap: 8, margin: '2px 0 6px', fontSize: 11 }}>
+                  {(['high', 'mid', 'low', 'none'] as LeafValueTier[]).map((t) => {
+                    const c = doneLeaves.filter((d) => d.value.tier === t).length;
+                    if (!c) return null;
+                    return (
+                      <span key={t} style={{ color: VALUE_TIER_META[t].color }}>
+                        ● {VALUE_TIER_META[t].label} {c}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
               {doneLeaves.length === 0 ? (
                 <div className="ef-tree-leaf-empty">暂无已结案的终端节点</div>
               ) : (
                 <ul className="ef-tree-leaf-list">
-                  {doneLeaves.map((n) => (
-                    <li
-                      key={n.id}
-                      className={`ef-tree-leaf-item${n.id === activeNodeId ? ' is-active' : ''}`}
-                      title={n.title}
-                      onClick={() => jumpToLeaf(n.id)}
-                    >
-                      <span className="ef-leaf-badge is-done">结</span>
-                      <span className="ef-tree-leaf-name">{n.title}</span>
-                    </li>
-                  ))}
+                  {doneLeaves.map(({ node: n, value }) => {
+                    const meta = VALUE_TIER_META[value.tier];
+                    return (
+                      <li
+                        key={n.id}
+                        className={`ef-tree-leaf-item${n.id === activeNodeId ? ' is-active' : ''}`}
+                        title={`${n.title}\n价值：${meta.label}（${value.score} 分）`}
+                        onClick={() => jumpToLeaf(n.id)}
+                      >
+                        <span
+                          className="ef-leaf-badge is-value"
+                          style={{ background: meta.color, color: '#fff', borderColor: meta.color }}
+                        >
+                          {meta.label[0]}
+                        </span>
+                        <span className="ef-tree-leaf-name">{n.title}</span>
+                        <span className="ef-leaf-value-score" style={{ color: meta.color, marginLeft: 'auto', fontSize: 11, flexShrink: 0 }}>
+                          {value.score}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
