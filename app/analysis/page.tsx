@@ -401,10 +401,32 @@ export default function AnalysisPage() {
 
   // 全局 AI 助手请求「用这些报告新建分析树」：直接建树并把这批报告写进根节点，
   // 不再弹选择器让用户二次确认（报告已由 AI 助手选好）。
+  //
+  // 防「幽灵建树」：analysisRequest 存在 zustand 里、跨会话残留。若进页面时它已存在
+  // （不是本次页面生命周期内新发起的），说明是上次遗留的陈旧请求——直接丢弃，绝不能在
+  // 用户刚打开/新建时凭空塞一棵带报告的树进来（用户实测吐槽过：新建后莫名多了份报告）。
+  // 用 mountedAt 记录挂载时刻，只认领「挂载之后才出现的请求」。
+  // 挂载瞬间若已存在 analysisRequest，即为陈旧请求，标记后由下面的 effect 丢弃
+  const staleRequestAtMountRef = useRef<boolean>(!!analysisRequest);
+  useEffect(() => {
+    if (staleRequestAtMountRef.current && analysisRequest) {
+      // 消费掉这个陈旧请求，不建树
+      consumeAnalysisRequest();
+      staleRequestAtMountRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     if (!analysisRequest) return;
+    // 挂载前就存在的陈旧请求：丢弃，不建树（防幽灵建树）
+    if (staleRequestAtMountRef.current) {
+      staleRequestAtMountRef.current = false;
+      consumeAnalysisRequest();
+      return;
+    }
     const preset = analysisRequest.reportIds.filter((id) => reports.some((r) => r.id === id));
     consumeAnalysisRequest();
+    if (!preset.length) return; // 没有任何有效报告就别建空树打扰用户
     setRequestedTitle(analysisRequest.title || '');
     void createTree(preset);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -745,19 +767,31 @@ export default function AnalysisPage() {
         else message.success(status.message);
       }
     }
-    // 把各分支的实时正文喂给 live store，让对话区/拓扑上能看到正在写什么
+    // 把各分支的实时正文喂给 live store，让对话区/拓扑上能看到正在写什么。
+    // 关键（性能/别乱刷新）：页面订阅的是整个 live store（任一 key 变都会整页重渲染）。
+    // 若每 2.5s 给 6 个分支都 setLiveText，会疯狂重渲染=「UI 莫名其妙一直在刷新」。
+    // 所以：**只有当前正在看的那条分支**才持续更新正文；其它分支仅在首次出现时标记
+    // 「running」一次（给顶部「另一分支运行中」提示），结束标记「done」一次，不逐轮刷正文。
+    const st = useAnalysisTreeStore.getState();
+    const viewedKey = st.activeTreeId === status.treeId && st.activeNodeId
+      ? liveKeyOf(status.treeId, st.activeNodeId)
+      : '';
     for (const b of status.branches || []) {
       const key = liveKeyOf(status.treeId, b.nodeId);
+      const cur = useAnalysisLiveStore.getState().runs[key];
       if (b.status === 'running') {
-        const cur = useAnalysisLiveStore.getState().runs[key];
         if (!cur?.streaming) startLive(key, status.treeId, b.nodeId);
-        setLiveText(key, b.textTail);
-        touchLive(key);
+        if (key === viewedKey) {
+          // 只看当前分支的实时正文
+          setLiveText(key, b.textTail);
+          touchLive(key);
+        }
       } else if (b.status === 'done') {
-        if (useAnalysisLiveStore.getState().runs[key]?.streaming) finishLive(key);
+        if (cur?.streaming) finishLive(key);
       }
     }
-    setRefreshKey((k) => k + 1);
+    // 不再 setRefreshKey：轮询每 2.5s 强刷整页会让人看着"莫名其妙一直刷新"；
+    // 树的更新由 fetchTrees({silent}) 驱动，内容变了才 set。
   }, []);
 
   /** 轮询当前树的研究任务状态；autoLoop.active 时每 ~2.5s 拉一次，结束即停 */
@@ -776,8 +810,9 @@ export default function AnalysisPage() {
         if (cancelled) return;
         if (data.success && data.status) {
           applyResearchStatus(data.status);
-          // 树结构可能已被服务端改变（fork/merge/落库），定期刷新快照
-          void treeStore.fetchTrees();
+          // 树结构可能已被服务端改变（fork/merge/落库），定期刷新快照。
+          // silent：不翻 loading、内容未变不 set，避免每 2.5s 整页闪烁。
+          void treeStore.fetchTrees({ silent: true });
           if (data.status.status === 'running') {
             timer = setTimeout(tick, 2500);
           }
@@ -785,7 +820,7 @@ export default function AnalysisPage() {
           // 查不到状态（任务已结束/进程重启）：收尾并刷新
           setAutoLoop({ active: false, round: 0, treeId: null });
           forceBypassRef.current = false;
-          void treeStore.fetchTrees();
+          void treeStore.fetchTrees({ silent: true });
         }
       } catch {
         if (!cancelled) timer = setTimeout(tick, 4000); // 网络抖动，稍后重试

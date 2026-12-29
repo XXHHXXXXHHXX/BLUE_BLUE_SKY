@@ -23,7 +23,8 @@ interface AnalysisTreeState {
   activeTree: () => AnalysisTree | undefined;
   activeNode: () => AnalysisTreeNode | undefined;
 
-  fetchTrees: () => Promise<void>;
+  /** 拉取分析树列表。silent=true 时不翻 loading、且内容未变则不 set（供轮询用，避免闪烁）。 */
+  fetchTrees: (opts?: { silent?: boolean }) => Promise<void>;
   createTree: (input: { title?: string; reportIds: string[]; reportSummary: string; folderId?: string | null }) => Promise<AnalysisTree | null>;
   saveTree: (tree: AnalysisTree) => Promise<void>;
   /** 更新某棵树的「钉住指引」（研究守则/目标/限制），保存到服务端 */
@@ -52,6 +53,9 @@ interface AnalysisTreeState {
 function headers() {
   return { 'Content-Type': 'application/json', 'x-client-id': getClientId() };
 }
+
+/** 上次拉取到的树/目录快照（序列化串）：silent 轮询时内容不变就跳过 set，避免无谓重渲染。 */
+let lastTreesSnapshot = '';
 
 export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   trees: [],
@@ -91,13 +95,23 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     return tree.nodes.find((n) => n.id === get().activeNodeId);
   },
 
-  fetchTrees: async () => {
-    set({ loading: true });
+  fetchTrees: async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    // 轮询用 silent：不翻 loading（避免每次轮询都触发一次 loading→unloaded 的整页重渲染闪烁）
+    if (!silent) set({ loading: true });
     try {
       const res = await fetch('/api/ai/analysis-trees', { headers: headers() });
       const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
       const trees = data.trees || [];
-      set({ trees, folders: data.folders || [], loaded: true });
+      const folders = data.folders || [];
+      // 内容没变就不 set：轮询时服务端数据常无变化，跳过可避免每 2.5s 无谓重渲染
+      // （每次 set 都会换掉 trees 数组身份 → activeTree/nodeChain 全新 → 整页刷新闪烁）。
+      const serialized = JSON.stringify({ trees, folders });
+      if (silent && serialized === lastTreesSnapshot) {
+        return;
+      }
+      lastTreesSnapshot = serialized;
+      set({ trees, folders, loaded: true });
       if (!get().activeTreeId && trees.length) {
         // 优先恢复上次查看的树（localStorage），失效则退回第一棵
         let remembered: string | null = null;
@@ -106,7 +120,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
         set({ activeTreeId: target.id });
       }
     } finally {
-      set({ loading: false });
+      if (!silent) set({ loading: false });
     }
   },
 
