@@ -59,12 +59,24 @@ function migrateLegacy(map: LegacyMap): TreeData {
   return { version: 2, trees, folders: [] };
 }
 
+/** 单调递增的「数据版本号」。每次落盘 +1，供 GET 用 ETag/304 做条件请求：
+ *  树在两次轮询间没变时，前端不必再下载整份（大树可达十几 MB）再解析。 */
+let dataVersion = 0;
+
 function writeFile(data: TreeData) {
   ensureDir();
   const tmp = `${TREES_FILE}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(data));
   fs.renameSync(tmp, TREES_FILE);
   cache = data;
+  dataVersion += 1;
+}
+
+/** 当前数据版本号（每次写入递增）。用于 ETag 条件请求，避免轮询重复传输整树。 */
+export function getTreesVersion(): number {
+  // 尚未加载过就先载入（读盘会补建 cache）；版本仍在进程内单调递增
+  loadAll();
+  return dataVersion;
 }
 
 function readFile(): TreeData {

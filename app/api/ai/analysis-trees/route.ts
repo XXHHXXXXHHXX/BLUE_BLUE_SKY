@@ -16,6 +16,7 @@ import {
   loadTreeFolders,
   saveTreeFolders,
   deleteTreeFolder,
+  getTreesVersion,
   nodeWorkspaceDir,
   nodeWorkspacePath,
   seedWorkspace,
@@ -29,13 +30,24 @@ function resolveClientId(request: NextRequest): string {
   return request.headers.get('x-client-id') || request.nextUrl.searchParams.get('clientId') || '';
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
-    return NextResponse.json({
-      success: true,
-      trees: loadTrees(),
-      folders: loadTreeFolders(),
-    });
+    // 条件请求：树数据在两次轮询间没变时直接 304，让前端复用缓存。
+    // 大树可达十几 MB，研究轮询每 2.5s 拉一次，多数轮次数据并无变化——
+    // 用版本号做 ETag 可把空轮询的传输/反序列化成本降到接近 0。
+    const version = getTreesVersion();
+    const etag = `W/"trees-${version}"`;
+    if (request.headers.get('if-none-match') === etag) {
+      return new NextResponse(null, { status: 304, headers: { ETag: etag } });
+    }
+    return NextResponse.json(
+      {
+        success: true,
+        trees: loadTrees(),
+        folders: loadTreeFolders(),
+      },
+      { headers: { ETag: etag } },
+    );
   } catch (error) {
     return NextResponse.json(
       { success: false, message: error instanceof Error ? error.message : '读取分析树失败' },
