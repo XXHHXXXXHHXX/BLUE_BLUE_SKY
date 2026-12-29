@@ -34,7 +34,7 @@ const ROUND_RETRY_LIMIT = 5;
  *  高并发(如 32)时模型服务很容易短时限流，若当成致命错误连击 4 次就 `status=error`，
  *  整棵树所有 worker 一起收工 = 用户实测「一开 32 并发整棵树就用不了」。 */
 function isTransientError(msg: string): boolean {
-  return /429|too many|rate.?limit|quota|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|fetch failed|network|503|502|504|服务繁忙|请求过多|限流/i.test(
+  return /429|too many|rate.?limit|quota|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|fetch failed|network|503|502|504|服务繁忙|请求过多|限流|超时/i.test(
     msg,
   );
 }
@@ -284,6 +284,18 @@ async function runOneRound(
 
   const abort = new AbortController();
   rt.aborts.add(abort);
+  // 单轮看门狗：正常一轮（含多次工具调用、深度推理）通常几分钟内完成。若某轮因
+  // 远程命令 hung、agent 卡在某个 await 而迟迟不返回，会永久占用 worker + 该节点
+  // （claimed 不释放、roundDone 停滞、任务永远 running）。这里给单轮一个硬上限，
+  // 到点就 abort 该轮（consumeStream 的 abort 监听会 reader.cancel → agent.abort），
+  // 让 worker 把这一轮当失败处理、释放节点继续。默认 45 分钟，可用环境变量覆盖。
+  const ROUND_TIMEOUT_MS = Number(process.env.AI_RESEARCH_ROUND_TIMEOUT_MS) || 45 * 60 * 1000;
+  let watchdogFired = false;
+  const watchdog = setTimeout(() => {
+    watchdogFired = true;
+    try { abort.abort(); } catch { /* ignore */ }
+  }, ROUND_TIMEOUT_MS);
+  if (typeof (watchdog as { unref?: () => void }).unref === 'function') (watchdog as { unref: () => void }).unref();
   const stream = await runAgentStream({
     messages,
     clientId: rt.status.treeId + '-research',
@@ -298,7 +310,17 @@ async function runOneRound(
     autoResearch: true,
     disableClientTools: true,
   });
-  return consumeStream(rt, nodeId, title, stream, abort);
+  try {
+    const res = await consumeStream(rt, nodeId, title, stream, abort);
+    // 看门狗触发的不是正常结束：当作可重试的单轮超时抛错，让 worker 退避重试同一分支，
+    // 而不是把半截/空结果当成成功一轮。消息含 "timeout" → isTransientError 命中，不累加致命计数。
+    if (watchdogFired && !rt.stopRequested) {
+      throw new Error(`单轮超时（>${Math.round(ROUND_TIMEOUT_MS / 60000)} 分钟），已中止本轮并重试`);
+    }
+    return res;
+  } finally {
+    clearTimeout(watchdog);
+  }
 }
 
 /** 单个 worker：不停领任务直到没活、被停、或达上限。
