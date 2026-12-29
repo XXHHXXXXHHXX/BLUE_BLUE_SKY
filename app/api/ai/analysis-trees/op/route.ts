@@ -67,12 +67,17 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const result = mergeBranches(body.treeId, body.nodeIds || [], body.sources, body.title);
-    return NextResponse.json({
-      success: true,
-      tree: result.trees.find((t) => t.id === body.treeId),
-      ...result,
-    });
+    if (body.op === 'merge') {
+      const result = mergeBranches(body.treeId, body.nodeIds || [], body.sources, body.title);
+      return NextResponse.json({
+        success: true,
+        tree: result.trees.find((t) => t.id === body.treeId),
+        ...result,
+      });
+    }
+
+    // 未知/缺失 op：明确报错，避免落进 merge 分支给出「至少选择两个节点」的误导性提示
+    return NextResponse.json({ success: false, message: `未知操作：${body.op ?? '（空）'}` }, { status: 400 });
   } catch (error) {
     if (error instanceof TreeOpError) {
       return NextResponse.json({ success: false, message: error.message }, { status: error.status });
