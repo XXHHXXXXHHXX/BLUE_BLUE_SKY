@@ -114,7 +114,10 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
       const etag = res.headers.get('ETag');
       if (etag) lastTreesEtag = etag;
       const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
-      const trees = data.trees || [];
+      // 服务端报错（500 等）时返回体没有 trees 字段，不能把本地树列表冲成空——
+      // 否则一次瞬时错误就会让整页树凭空消失。只有成功且真的带 trees 才更新。
+      if (!res.ok || data.success === false || !Array.isArray(data.trees)) return;
+      const trees = data.trees;
       const folders = data.folders || [];
       // 内容没变就不 set：轮询时服务端数据常无变化，跳过可避免每 2.5s 无谓重渲染
       // （每次 set 都会换掉 trees 数组身份 → activeTree/nodeChain 全新 → 整页刷新闪烁）。
