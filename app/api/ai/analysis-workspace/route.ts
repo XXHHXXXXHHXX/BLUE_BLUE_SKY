@@ -130,11 +130,15 @@ export async function POST(request: NextRequest) {
       if (!treeId || !nodeId || !file || typeof file === 'string') {
         return NextResponse.json({ success: false, message: '缺少参数或文件' }, { status: 400 });
       }
-      if (file.size > 20 * 1024 * 1024) {
-        return NextResponse.json({ success: false, message: '文件过大（>20MB）' }, { status: 400 });
+      if (file.size > 200 * 1024 * 1024) {
+        return NextResponse.json({ success: false, message: '单个文件过大（>200MB）' }, { status: 400 });
       }
       const root = nodeWorkspaceDir(treeId, nodeId);
-      const rel = [dir, path.basename(file.name || 'upload.bin')].filter(Boolean).join('/');
+      // relpath：上传目录时前端带上文件在整个目录内的相对路径（含子目录），保留目录结构；
+      // 不上传目录时缺省为空，退化为「只取文件名」。安全拼接前统一去盘符/前导斜杠。
+      const rawRel = String(form.get('relpath') || '').replace(/\\/g, '/').replace(/^\/+/, '');
+      const subName = rawRel || path.basename(file.name || 'upload.bin');
+      const rel = [dir, subName].filter(Boolean).join('/');
       const abs = safeJoin(root, rel);
       if (!abs) return NextResponse.json({ success: false, message: '路径越界' }, { status: 400 });
       const buf = Buffer.from(await file.arrayBuffer());

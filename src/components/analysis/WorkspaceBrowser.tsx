@@ -62,6 +62,7 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
   const [saving, setSaving] = useState(false);
   const [newName, setNewName] = useState<string | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
+  const uploadDirRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
   const [profiling, setProfiling] = useState(false);
   const [profile, setProfile] = useState<{
@@ -197,28 +198,42 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
     }
   };
 
-  const uploadFiles = async (files: FileList | null) => {
+  /** 上传文件/目录到当前目录。
+   *  - 普通上传（multiple）：任意类型、多选，平铺进当前目录；
+   *  - 目录上传（webkitdirectory）：保留目录内相对结构，落到当前目录下的同名子目录。
+   *  不限制文件类型与数量；单文件大小由后端上限约束（200MB）。 */
+  const uploadFiles = async (files: FileList | null, keepStructure = false) => {
     if (!files || files.length === 0) return;
     setUploading(true);
+    const list = Array.from(files);
+    let okCount = 0;
     try {
-      for (const f of Array.from(files)) {
+      for (const f of list) {
         const form = new FormData();
         form.append('treeId', treeId);
         form.append('nodeId', nodeId);
         form.append('path', dir);
         form.append('file', f);
+        if (keepStructure) {
+          // 目录上传：保留完整相对路径（含最外层目录名），落到当前目录下的同名子目录。
+          // 例：上传 data/ 内有 a/b.csv → 落到 <当前目录>/data/a/b.csv
+          const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          form.append('relpath', rel.split('/').filter(Boolean).join('/'));
+        }
         const res = await fetch('/api/ai/analysis-workspace', { method: 'POST', body: form });
         const data = (await res.json()) as { success?: boolean; message?: string };
         if (!data.success) {
           message.error(`${f.name}：${data.message || '上传失败'}`);
           break;
         }
+        okCount += 1;
       }
       setTick((t) => t + 1);
-      message.success('已上传到工作目录，AI 可直接读取');
+      if (okCount > 0) message.success(`已上传 ${okCount} 个文件到工作目录，AI 可直接读取`);
     } finally {
       setUploading(false);
       if (uploadRef.current) uploadRef.current.value = '';
+      if (uploadDirRef.current) uploadDirRef.current.value = '';
     }
   };
 
@@ -245,7 +260,7 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
           <Tooltip title="在此目录新建文本文件，喂给 AI 做分析">
             <Button size="small" type="text" icon={<FileAddOutlined />} onClick={() => setNewName('')} />
           </Tooltip>
-          <Tooltip title="上传文件到此目录（CSV/JSON/文本等，供 AI 分析）">
+          <Tooltip title="上传文件到此目录（任意类型、可多选，供 AI 分析）">
             <Button
               size="small"
               type="text"
@@ -254,12 +269,31 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
               onClick={() => uploadRef.current?.click()}
             />
           </Tooltip>
+          <Tooltip title="上传整个目录到此目录（保留子目录结构，任意文件）">
+            <Button
+              size="small"
+              type="text"
+              icon={<FolderOutlined />}
+              loading={uploading}
+              onClick={() => uploadDirRef.current?.click()}
+            />
+          </Tooltip>
           <input
             ref={uploadRef}
             type="file"
             multiple
             style={{ display: 'none' }}
-            onChange={(e) => void uploadFiles(e.target.files)}
+            onChange={(e) => void uploadFiles(e.target.files, false)}
+          />
+          <input
+            ref={uploadDirRef}
+            type="file"
+            multiple
+            // @ts-expect-error webkitdirectory 非标准但主流浏览器支持
+            webkitdirectory=""
+            directory=""
+            style={{ display: 'none' }}
+            onChange={(e) => void uploadFiles(e.target.files, true)}
           />
           <Tooltip title="刷新">
             <Button size="small" type="text" icon={<ReloadOutlined />} onClick={() => setTick((t) => t + 1)} />
