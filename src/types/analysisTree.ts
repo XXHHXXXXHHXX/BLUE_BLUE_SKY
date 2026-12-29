@@ -90,3 +90,11 @@ export interface AnalysisTree {
 /** 自主研究单任务并发度上限（同时并行深挖的分支数）。
  *  前后端共用同一常量，避免两处硬编码漂移。 */
 export const MAX_RESEARCH_CONCURRENCY = 32;
+
+/** 该节点是否「已研究结束」：**只看助手轮**是否出现【研究结束】标记。
+ *  坑：自主研究的用户提示词本身写着「…才写【研究结束】」，若扫全部轮（含 user）会把
+ *  正常继续的分支误判为已结束（实测 21/29 叶子被误判 → 整棵树挑不到活干、彻底卡死）。
+ *  因此必须只认 assistant 轮的标记。前后端共用这一处，避免再漂移。 */
+export function nodeResearchDone(node: AnalysisTreeNode): boolean {
+  return node.turns.some((t) => t.role === 'assistant' && /【研究结束】/.test(t.content || ''));
+}

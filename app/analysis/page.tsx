@@ -56,7 +56,7 @@ import BlockView from '../../src/components/analysis/BlockView';
 import { mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
 import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudget';
-import { MAX_RESEARCH_CONCURRENCY as MAX_CONCURRENCY } from '../../src/types/analysisTree';
+import { MAX_RESEARCH_CONCURRENCY as MAX_CONCURRENCY, nodeResearchDone } from '../../src/types/analysisTree';
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
@@ -692,7 +692,7 @@ export default function AnalysisPage() {
           .slice(-30) // 树很大时只取最近 30 个，避免撑爆 system
           .map((n) => {
             const len = n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
-            const done = n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+            const done = nodeResearchDone(n);
             const state = done ? '已了结' : !hasChild.has(n.id) && len < 320 ? '空/待深挖' : '进行中/有内容';
             const lastAssistant = [...n.turns].reverse().find((t) => t.role === 'assistant');
             const gist = lastAssistant ? String(lastAssistant.content).replace(/\s+/g, ' ').slice(0, 90) : '';

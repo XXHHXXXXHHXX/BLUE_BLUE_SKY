@@ -17,7 +17,7 @@ import { runAgentStream } from './agentRuntime';
 import { assembleAnalysisContext, buildAncestorContext } from './analysisContext';
 import { branchTip, collectAncestors, leavesOf } from './analysisTreeLogic';
 import { getTree } from '../storage/analysisTreeStore';
-import { MAX_RESEARCH_CONCURRENCY } from '../../types/analysisTree';
+import { MAX_RESEARCH_CONCURRENCY, nodeResearchDone } from '../../types/analysisTree';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 /** 单次任务最多推进多少轮（防无限烧资源）；真正停止靠【研究结束】/无进展/力竭/用户停 */
@@ -92,7 +92,8 @@ function newTaskId(): string {
 }
 
 const leafLen = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
-const leafDone = (n: AnalysisTreeNode) => n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+// 只认 assistant 轮：用户提示词里也含【研究结束】字样，扫全部轮会把继续分支误判为结束
+const leafDone = (n: AnalysisTreeNode) => nodeResearchDone(n);
 
 /** 把任务的运行时状态快照成可序列化的对外视图 */
 function snapshot(rt: ResearchTaskRuntime): ResearchTaskStatus {

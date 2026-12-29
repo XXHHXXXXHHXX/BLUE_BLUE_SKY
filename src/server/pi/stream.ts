@@ -647,11 +647,17 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
           // 模型只调了工具、没给任何正文就结束（或被轮数截断）：不能落库成「未返回文本」。
           // 用本轮实际做过的事拼成一段可见总结，既让用户看懂做了什么，也落进节点正文。
           // 关键：这些文案走 round.assistantText 累积（不是裸 send），否则落库正文仍为空。
+          // **但纯空轮**（既无正文、又无工具、又无画布，典型是被限流/429 打回）不能编造摘要：
+          // 否则会落出一个「本轮尚未给出结论…」的假轮次，被当成真实进展（甚至假【研究结束】）。
+          // 这种情况保持正文为空 → persistCurrentRound 的 hasContent=false → 不落库。
           if (!round.assistantText.trim()) {
             const doneTools = [...new Set([...round.executedTools, ...executedTools])];
-            const stepSummary = summarizeRoundWork(round, doneTools);
-            round.assistantText += stepSummary;
-            send({ type: 'text-delta', text: stepSummary });
+            const hadAnyWork = doneTools.length > 0 || (prepared.toolCtx.canvas || []).length > 0;
+            if (hadAnyWork) {
+              const stepSummary = summarizeRoundWork(round, doneTools);
+              round.assistantText += stepSummary;
+              send({ type: 'text-delta', text: stepSummary });
+            }
           }
           if (prepared.hitTurnLimit()) {
             // 触顶不是错误，但用户需要知道「没做完」，否则会看到半句话就结束。

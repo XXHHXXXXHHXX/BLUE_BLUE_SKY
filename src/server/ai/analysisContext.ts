@@ -9,6 +9,7 @@ import { collectAncestors } from './analysisTreeLogic';
 import { getTree, nodeWorkspaceDir } from '../storage/analysisTreeStore';
 import { ensureSamplesFiles } from './reportToCsv';
 import { getReportById } from '../storage/reportStore';
+import { nodeResearchDone } from '../../types/analysisTree';
 import type { AnalysisTree } from '../../types/analysisTree';
 
 /** 由树数据计算祖先脉络（各节点标题 + 每轮正文，限长，避免 system 无限膨胀） */
@@ -37,7 +38,7 @@ export function buildTreeOverview(tree: AnalysisTree): string {
     .slice(-30)
     .map((n) => {
       const len = n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
-      const done = n.turns.some((t) => /【研究结束】/.test(t.content || ''));
+      const done = nodeResearchDone(n);
       const state = done ? '已了结' : !hasChild.has(n.id) && len < 320 ? '空/待深挖' : '进行中/有内容';
       const lastAssistant = [...n.turns].reverse().find((t) => t.role === 'assistant');
       const gist = lastAssistant ? String(lastAssistant.content).replace(/\s+/g, ' ').slice(0, 90) : '';

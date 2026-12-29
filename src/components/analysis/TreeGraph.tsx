@@ -19,6 +19,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Modal, Popconfirm, Select, Space, Tag, Tooltip, Typography } from 'antd';
 import { BranchesOutlined, EditOutlined, MergeCellsOutlined, NodeIndexOutlined, ExpandOutlined, PlusOutlined, ScissorOutlined } from '@ant-design/icons';
+import { nodeResearchDone } from '../../types/analysisTree';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 const { Text } = Typography;
@@ -445,7 +446,7 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
     const done: AnalysisTreeNode[] = [];
     const waiting: AnalysisTreeNode[] = [];
     for (const n of leaves) {
-      if (n.turns.some((t) => /【研究结束】/.test(t.content || ''))) done.push(n);
+      if (nodeResearchDone(n)) done.push(n);
       else waiting.push(n);
     }
     // 待挖掘的按「内容从少到多」排：最空的最该先挖，排在前面
