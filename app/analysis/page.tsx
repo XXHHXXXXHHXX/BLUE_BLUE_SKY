@@ -1665,9 +1665,15 @@ export default function AnalysisPage() {
                 onClick={() => {
                   const turningOn = !autoResearch;
                   setAutoResearch(turningOn);
-                  if (turningOn && activeTreeId && researchRoundsRef.current[activeTreeId] === undefined) {
-                    // 一开启就立刻自动开跑，无需用户再输入任何信息
-                    void startResearchTask('');
+                  if (turningOn) {
+                    if (activeTreeId && researchRoundsRef.current[activeTreeId] === undefined) {
+                      // 一开启就立刻自动开跑，无需用户再输入任何信息
+                      void startResearchTask('');
+                    }
+                  } else if (activeTreeId) {
+                    // 关闭：立刻杀死该树后台所有 agent 并清空任务（不能只改前端开关，
+                    // 否则后台继续跑、前端却看不到运行中任务——实测踩过）。
+                    void stopResearchTask(activeTreeId);
                   }
                 }}
               >

@@ -186,9 +186,15 @@ async function consumeStream(
   let text = '';
   let steps = 0;
   let persistedNodeId: string | undefined;
+  // 关键：把 abort 真正接到流上。stopResearch 调 abort.abort() → 这里 cancel reader →
+  // 触发 pi 流的 cancel() → prepared.agent.abort()，才能真正杀死后台 agent。
+  // 旧实现只 set stopRequested 但卡在 await reader.read()，永远等不到下一个 chunk，agent 照跑。
+  const onAbort = () => { try { void reader.cancel(); } catch { /* ignore */ } };
+  if (abort.signal.aborted) onAbort();
+  else abort.signal.addEventListener('abort', onAbort);
   try {
     while (true) {
-      if (rt.stopRequested) {
+      if (rt.stopRequested || abort.signal.aborted) {
         try { await reader.cancel(); } catch { /* ignore */ }
         break;
       }
@@ -222,6 +228,7 @@ async function consumeStream(
       }
     }
   } finally {
+    try { abort.signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
     reader.releaseLock?.();
     rt.aborts.delete(abort);
   }
@@ -491,12 +498,23 @@ export function setResearchConcurrency(treeId: string, concurrency: number): Res
 export function stopResearch(treeId: string): boolean {
   const taskId = treeToTask.get(treeId);
   const rt = taskId ? tasks.get(taskId) : undefined;
-  if (!rt) return false;
+  if (!rt || !taskId) return false;
+  // 1) 置停止标志：worker 主循环在下一轮开始处会退出（含 sleep 中的等待）。
   rt.stopRequested = true;
   rt.status.status = 'stopped';
   rt.status.message = '已手动停止。';
+  rt.status.updatedAt = Date.now();
+  // 2) 真正杀死所有在途 agent：每个在跑的 round 都有 AbortController，
+  //    abort() 会被 consumeStream 的监听接到 → reader.cancel() → pi 的 agent.abort()。
   for (const a of rt.aborts) { try { a.abort(); } catch { /* ignore */ } }
+  rt.aborts.clear();
+  rt.claimed.clear();
+  // 3) 分支状态全部收尾，避免 UI 残留 running。
+  for (const b of Object.values(rt.branches)) b.status = 'done';
+  // 4) 彻底清空该树的任务记录：getResearchStatus 之后返回 null，前端即视为已停止，
+  //    不会因为「后台还有个 status=stopped 的僵尸任务」而复跑或显示残留。
   treeToTask.delete(treeId);
+  tasks.delete(taskId);
   return true;
 }
 
