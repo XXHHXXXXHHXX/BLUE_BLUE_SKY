@@ -57,6 +57,13 @@ export interface AnalysisTreeNode {
   canvas: AnalysisCanvasBlock[];
   /** 该节点的 Agent 过程轨迹（思考/工具调用/结果），用于实时展示与历史回放 */
   steps?: AnalysisStep[];
+  /** 模型在结案时对该分支「结论重要性」的评估分数（0~100，越高越有价值）。
+   *  仅【研究结束】的已结案分支才会写入，供拓扑按价值高→低排序。 */
+  valueScore?: number;
+  /** 与 valueScore 配套的分级（高/中/低/无），也由模型给出 */
+  valueTier?: 'high' | 'mid' | 'low' | 'none';
+  /** 模型写的一句话评估理由 */
+  valueNote?: string;
   createdAt: number;
 }
 

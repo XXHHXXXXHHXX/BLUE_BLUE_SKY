@@ -19,6 +19,8 @@ import { runWithWorkspaceRoot } from '../ai/workspaceContext';
 import { createToolContext, type AiToolSpec, type AiToolContext, type ToolCapability } from '../ai/pluginTypes';
 import type { AnalysisStep, AnalysisCanvasBlock } from '../../types/analysisTree';
 import { persistRoundToNode } from '../ai/persistRound';
+import { getTree, patchNodeValue } from '../storage/analysisTreeStore';
+import { assessConclusionValue } from '../ai/valueEvaluator';
 import { estimateTokens } from '@earendil-works/pi-coding-agent';
 import { buildPiTools } from './tools';
 import { compactHistory, convertHistory, toLlmMessages, type RawMessage } from './context';
@@ -685,6 +687,26 @@ export async function runPiStream(input: PiRunInput): Promise<ReadableStream<Uin
             if (persisted) {
               // 告诉前端本轮落到了哪个节点（前端据此刷新树并切到该节点，不再自己落库）
               send({ type: 'round-persisted', nodeId: persisted.nodeId, created: persisted.created });
+            }
+            // 结案（本轮宣布【研究结束】）：让模型趁热评估这条结论的重要性并落库，
+            // 供拓扑把已结案分支按价值高→低排序。**异步**执行，不拖慢 done 事件/后续研究。
+            const concludedText = /【研究结束】/.test(round.assistantText || '');
+            const tk = prepared.toolCtx;
+            if (persisted && concludedText && tk.treeId) {
+              const treeId = tk.treeId;
+              const nodeId = persisted.nodeId;
+              const title =
+                getTree(treeId)?.nodes.find((n) => n.id === nodeId)?.title || '已结案分支';
+              const goalHint = getTree(treeId)?.guidance;
+              const conclusionText = round.assistantText || '';
+              void (async () => {
+                try {
+                  const a = await assessConclusionValue({ title, conclusionText, goalHint });
+                  if (a) patchNodeValue(treeId, nodeId, { valueScore: a.score, valueTier: a.tier, valueNote: a.note });
+                } catch {
+                  /* 评估失败不影响结案 */
+                }
+              })();
             }
           }
           send({ type: 'done' });

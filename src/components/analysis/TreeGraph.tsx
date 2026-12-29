@@ -486,11 +486,17 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
     const hasChild = new Set<string>();
     for (const n of tree.nodes) for (const p of n.parents) hasChild.add(p);
     const leaves = tree.nodes.filter((n) => !hasChild.has(n.id));
-    const done: Array<{ node: AnalysisTreeNode; value: LeafValue }> = [];
+    const done: Array<{ node: AnalysisTreeNode; value: LeafValue; byModel: boolean }> = [];
     const waiting: AnalysisTreeNode[] = [];
     for (const n of leaves) {
-      if (nodeResearchDone(n)) done.push({ node: n, value: scoreLeafValue(n) });
-      else waiting.push(n);
+      if (nodeResearchDone(n)) {
+        // 优先用模型在结案时给出的价值评估（语义层面更准）；缺失时才回退启发式打分。
+        const byModel = typeof n.valueScore === 'number' && !!n.valueTier;
+        const value: LeafValue = byModel
+          ? { tier: n.valueTier as LeafValueTier, score: n.valueScore as number }
+          : scoreLeafValue(n);
+        done.push({ node: n, value, byModel });
+      } else waiting.push(n);
     }
     // 待挖掘的按「内容从少到多」排：最空的最该先挖，排在前面
     const len = (n: AnalysisTreeNode) => n.turns.reduce((a, t) => a + (t.content?.length || 0), 0);
@@ -802,13 +808,15 @@ const TreeGraph: React.FC<TreeGraphProps> = ({
                 <div className="ef-tree-leaf-empty">暂无已结案的终端节点</div>
               ) : (
                 <ul className="ef-tree-leaf-list">
-                  {doneLeaves.map(({ node: n, value }) => {
+                  {doneLeaves.map(({ node: n, value, byModel }) => {
                     const meta = VALUE_TIER_META[value.tier];
+                    const tip = `${n.title}\n价值：${meta.label}（${value.score} 分${byModel ? '，模型评估' : '，启发式'}）` +
+                      (byModel && n.valueNote ? `\n理由：${n.valueNote}` : '');
                     return (
                       <li
                         key={n.id}
                         className={`ef-tree-leaf-item${n.id === activeNodeId ? ' is-active' : ''}`}
-                        title={`${n.title}\n价值：${meta.label}（${value.score} 分）`}
+                        title={tip}
                         onClick={() => jumpToLeaf(n.id)}
                       >
                         <span

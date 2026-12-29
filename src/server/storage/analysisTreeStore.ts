@@ -222,6 +222,13 @@ function normalizeNode(n: AnalysisTreeNode): AnalysisTreeNode {
     turns: Array.isArray(n.turns) ? n.turns.slice(-40) : [],
     canvas: Array.isArray(n.canvas) ? n.canvas.slice(-60) : [],
     steps: Array.isArray(n.steps) ? n.steps.slice(-120) : undefined,
+    // 结案价值评估（模型给出）：必须保留，否则保存时被 normalize 丢掉（曾导致 guidance 存不住）
+    valueScore: typeof n.valueScore === 'number' ? n.valueScore : undefined,
+    valueTier:
+      n.valueTier === 'high' || n.valueTier === 'mid' || n.valueTier === 'low' || n.valueTier === 'none'
+        ? n.valueTier
+        : undefined,
+    valueNote: typeof n.valueNote === 'string' ? n.valueNote : undefined,
     createdAt: Number(n.createdAt) || Date.now(),
   };
 }
@@ -259,6 +266,27 @@ export function upsertTree(tree: AnalysisTree): AnalysisTree[] {
   if (list.length > MAX_TREES) list.splice(MAX_TREES);
   saveAll(all);
   return loadTrees();
+}
+
+/** 只更新某个节点的「结案价值评估」字段并落盘（模型评估完成后回填用）。
+ *  直接改内存缓存里的树再 saveAll，避免整树回传的竞态（多分支并发时不会互相覆盖）。
+ *  找不到树/节点则静默返回 false。 */
+export function patchNodeValue(
+  treeId: string,
+  nodeId: string,
+  value: { valueScore?: number; valueTier?: 'high' | 'mid' | 'low' | 'none'; valueNote?: string },
+): boolean {
+  const all = loadAll();
+  const tree = all.trees.find((t) => t.id === treeId);
+  if (!tree) return false;
+  const node = tree.nodes.find((n) => n.id === nodeId);
+  if (!node) return false;
+  if (typeof value.valueScore === 'number') node.valueScore = value.valueScore;
+  if (value.valueTier) node.valueTier = value.valueTier;
+  if (typeof value.valueNote === 'string') node.valueNote = value.valueNote;
+  tree.updatedAt = Date.now();
+  saveAll(all);
+  return true;
 }
 
 export function deleteTree(treeId: string): AnalysisTree[] {
