@@ -215,7 +215,9 @@ export default function AnalysisPage() {
   const clickedInsideSelectedText = (target: EventTarget | null) => {
     if (typeof window === 'undefined') return false;
     const el = target as HTMLElement | null;
-    if (!el?.closest?.('.ef-msg-body')) return false;
+    // 只要页面上存在非空选区（用户在任意消息正文里拖选后松手），这次 click 就视为
+    // 「选字」而非「切换节点」——否则切节点会重渲染、把选区清掉/带偏。
+    if (!el?.closest?.('.ef-analysis-messages')) return false;
     const sel = window.getSelection();
     return Boolean(sel && !sel.isCollapsed && sel.toString().trim());
   };

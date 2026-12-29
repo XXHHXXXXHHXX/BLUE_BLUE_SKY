@@ -10,6 +10,7 @@
  *    这不是合法的 GFM 表格，插件也不会解析。→ 渲染前做一次轻量规范化，把它拆成两行。
  * 3. 之前每个渲染点各写一份 `ReactMarkdown` 配置，样式/行为容易漂移；这里统一。
  */
+import { memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -90,7 +91,14 @@ export interface MarkdownProps {
   style?: React.CSSProperties;
 }
 
-const Markdown: React.FC<MarkdownProps> = ({ content, className, style }) => (
+/** 内层渲染器：用 memo 按 props 记忆化。
+ *
+ * 为什么必须 memo：页面里任何一次重渲染（流式输出、研究轮询、live store 更新）
+ * 若让 react-markdown 重新生成 VDOM，历史消息里的**文本节点会被替换成新节点**；
+ * 用户正在这些文本上拖选时，浏览器记录选区的锚点节点消失 → 选区回退到容器开头，
+ * 表现为「我明明选的是下面几行，一瞬间上面一大片全被选中」。
+ * memo 保证 content/className/style 不变时**不重渲染**，文本节点原封不动，选区稳定。 */
+const MarkdownInner: React.FC<MarkdownProps> = ({ content, className, style }) => (
   <div className={className ?? 'ai-markdown'} style={style}>
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
@@ -148,5 +156,8 @@ const Markdown: React.FC<MarkdownProps> = ({ content, className, style }) => (
     </ReactMarkdown>
   </div>
 );
+
+/** 记忆化：content/className/style 不变时跳过重渲染，保住 DOM 文本节点与用户选区 */
+const Markdown = memo(MarkdownInner);
 
 export default Markdown;
