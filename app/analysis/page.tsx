@@ -1453,7 +1453,11 @@ export default function AnalysisPage() {
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
-      onOk: () => treeStore.removeTree(treeId),
+      onOk: async () => {
+        // 若该树正在自主研究，先停掉后台任务，避免 worker 拿着已删树空跑一轮才报错
+        if (researchRoundsRef.current[treeId] !== undefined) await stopResearchTask(treeId);
+        await treeStore.removeTree(treeId);
+      },
     });
   };
 
