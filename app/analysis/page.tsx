@@ -1447,9 +1447,12 @@ export default function AnalysisPage() {
   };
 
   const removeTree = (treeId: string) => {
+    const researching = researchRoundsRef.current[treeId] !== undefined;
     Modal.confirm({
       title: '删除这棵分析树？',
-      content: '会一并删除该树所有节点与会话工作目录，不可恢复。',
+      content: researching
+        ? '该树正在自主研究中，删除会先停止其后台研究任务，再一并删除所有节点与会话工作目录，不可恢复。'
+        : '会一并删除该树所有节点与会话工作目录，不可恢复。',
       okText: '删除',
       okButtonProps: { danger: true },
       cancelText: '取消',
