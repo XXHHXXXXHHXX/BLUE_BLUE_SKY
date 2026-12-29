@@ -296,21 +296,24 @@ async function runOneRound(
     try { abort.abort(); } catch { /* ignore */ }
   }, ROUND_TIMEOUT_MS);
   if (typeof (watchdog as { unref?: () => void }).unref === 'function') (watchdog as { unref: () => void }).unref();
-  const stream = await runAgentStream({
-    messages,
-    clientId: rt.status.treeId + '-research',
-    bypass: true, // 研究期间自动放行写操作（无浏览器可审批）
-    modelName: process.env.AI_MODEL_NAME || 'gpt-4o-mini',
-    extraSystem,
-    workspaceRoot,
-    capability: 'analysis',
-    treeId,
-    nodeId,
-    // 服务端自驱：单请求内自动续跑；客户端工具剔除（无浏览器执行）
-    autoResearch: true,
-    disableClientTools: true,
-  });
+  // 关键：把 runAgentStream 也放进 try。旧实现它在 try 之外，一旦它本身抛错
+  // （模型初始化失败等），watchdog 永不清除（每轮泄漏一个定时器）、abort 也一直
+  // 留在 rt.aborts 里（停止时才清）。把 setup 纳入 try，finally 统一收尾。
   try {
+    const stream = await runAgentStream({
+      messages,
+      clientId: rt.status.treeId + '-research',
+      bypass: true, // 研究期间自动放行写操作（无浏览器可审批）
+      modelName: process.env.AI_MODEL_NAME || 'gpt-4o-mini',
+      extraSystem,
+      workspaceRoot,
+      capability: 'analysis',
+      treeId,
+      nodeId,
+      // 服务端自驱：单请求内自动续跑；客户端工具剔除（无浏览器执行）
+      autoResearch: true,
+      disableClientTools: true,
+    });
     const res = await consumeStream(rt, nodeId, title, stream, abort);
     // 看门狗触发的不是正常结束：当作可重试的单轮超时抛错，让 worker 退避重试同一分支，
     // 而不是把半截/空结果当成成功一轮。消息含 "timeout" → isTransientError 命中，不累加致命计数。
@@ -320,6 +323,7 @@ async function runOneRound(
     return res;
   } finally {
     clearTimeout(watchdog);
+    rt.aborts.delete(abort); // consumeStream 正常情况下也会删；此处兜底 setup 抛错的情况
   }
 }
 
