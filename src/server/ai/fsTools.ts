@@ -407,11 +407,33 @@ export function runShell(
 
   return new Promise((resolve) => {
     const startedAt = Date.now();
+    // POSIX 下 detached 让 child 成为进程组组长，超时时可 kill(-pid) 连同它派生的
+    // 孙子进程（AI 常跑 `xxx &`、远程脚本、反汇编工具）一起杀掉；否则只杀 bash 本身，
+    // 孤儿孙子进程会残留并长期累积。Windows 用 taskkill /T 杀整棵进程树（见 killTree）。
     const child = spawn(shell, args, {
       cwd: cwdAbs,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
       windowsHide: true,
+      detached: !isWin,
     });
+
+    /** 杀掉 child 及其全部后代：POSIX 杀进程组，Windows 用 taskkill /T */
+    const killTree = (signal: NodeJS.Signals) => {
+      if (child.killed || child.exitCode !== null) return;
+      try {
+        if (isWin) {
+          if (child.pid) {
+            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+          }
+        } else if (child.pid) {
+          // 负 pid = 整个进程组（detached 后 child 即组长）
+          process.kill(-child.pid, signal);
+        }
+      } catch {
+        // 进程已退出/组不存在：忽略
+        try { child.kill(signal); } catch { /* ignore */ }
+      }
+    };
 
     let stdout = '';
     let stderr = '';
@@ -446,19 +468,9 @@ export function runShell(
 
     const timer = setTimeout(() => {
       killedByTimeout = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      // 宽限期后强杀
-      setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 2000);
+      killTree('SIGTERM');
+      // 宽限期后强杀整个进程树
+      setTimeout(() => killTree('SIGKILL'), 2000);
     }, timeoutMs);
 
     child.on('error', (err) => {
