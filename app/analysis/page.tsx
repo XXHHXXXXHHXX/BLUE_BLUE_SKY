@@ -801,8 +801,10 @@ export default function AnalysisPage() {
     setResearchMessages((prev) => { if (!(treeId in prev)) return prev; const n = { ...prev }; delete n[treeId]; return n; });
     // 该树各分支的实时运行记录也要清掉：否则停止后「本树 N 个分支并行研究中」
     // 标签会残留（live store 里还挂着 streaming），用户以为后台仍在跑。
-    for (const [k, r] of Object.entries(useAnalysisLiveStore.getState().runs)) {
-      if (r.treeId === treeId) useAnalysisLiveStore.getState().finish(k);
+    useAnalysisLiveStore.getState().clearTree(treeId);
+    // 清理该树各分支的 abort 控制器，避免残留句柄
+    for (const k of [...analysisRuntime.abort.keys()]) {
+      if (k.startsWith(`${treeId}::`)) analysisRuntime.abort.delete(k);
     }
   }, []);
 
