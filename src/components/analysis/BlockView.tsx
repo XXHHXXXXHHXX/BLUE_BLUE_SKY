@@ -126,7 +126,9 @@ const BlockView: React.FC<{ block: AnalysisCanvasBlock }> = ({ block }) => {
         >
           <Table
             size="small"
-            pagination={false}
+            // 行数多时开分页，避免一次性把成百上千行塞进 DOM 卡死页面；
+            // 小表不分页保持紧凑。导出 CSV 仍走完整 rows，不受分页影响。
+            pagination={(block.rows || []).length > 50 ? { pageSize: 50, size: 'small', showSizeChanger: false } : false}
             scroll={{ x: 'max-content', y: 260 }}
             rowKey={(_, i) => String(i)}
             columns={(block.columns || []).map((c) => ({
