@@ -396,7 +396,17 @@ export default function AnalysisPage() {
   }, [trees, folders]);
 
   const activeTree = useMemo(() => trees.find((t) => t.id === activeTreeId), [trees, activeTreeId]);
-  const activeNodeId = treeStore.activeNodeId || activeTree?.nodes[activeTree.nodes.length - 1]?.id || null;
+  // 选中的节点可能已不存在（被 AI deleteBranch/合并删掉，或别的客户端改了这棵树）：
+  // 旧实现直接信任 treeStore.activeNodeId，一旦失效 activeNode 变 undefined → 对话区空白、
+  // canChat=false 且无从恢复。这里校验它确实在当前树里，失效则回退到最新节点。
+  const activeNodeId = useMemo(() => {
+    const preferred = treeStore.activeNodeId;
+    if (activeTree) {
+      if (preferred && activeTree.nodes.some((n) => n.id === preferred)) return preferred;
+      return activeTree.nodes[activeTree.nodes.length - 1]?.id || null;
+    }
+    return preferred || null;
+  }, [activeTree, treeStore.activeNodeId]);
 
   /** 当前正在看的这一分支的运行态（只读自己的，不会串到别的分支） */
   const live = (activeTree && activeNodeId ? liveRuns[liveKeyOf(activeTree.id, activeNodeId)] : undefined);
@@ -523,6 +533,17 @@ export default function AnalysisPage() {
     : '这是历史节点，已有后续分析。点 Fork 建一个新分支，即可从它的上下文继续对话';
 
   useEffect(() => { setShowFullHistory(false); }, [activeNodeId]);
+
+  // 选中的节点被删（AI deleteBranch / 合并 / 别的客户端改动，经轮询刷新发现）时，
+  // 把 store 里的 activeNodeId 一并接到回退节点，让下游所有读 getState().activeNodeId 的地方
+  // 都看到一致的有效节点，而不只是本页 memo 回退（否则两处视图会不一致）。
+  useEffect(() => {
+    if (!activeTree) return;
+    const stored = treeStore.activeNodeId;
+    if (stored && !activeTree.nodes.some((n) => n.id === stored)) {
+      treeStore.setActiveNode(activeTree.nodes[activeTree.nodes.length - 1]?.id || null);
+    }
+  }, [activeTree, treeStore]);
 
   /** 上一条轨迹是工具结果（用于显示「正在整理结果」状态） */
   const lastStepIsResult = () => liveSteps.length > 0 && liveSteps[liveSteps.length - 1].type === 'result';
@@ -1290,28 +1311,43 @@ export default function AnalysisPage() {
     else void runConversation(text);
   };
 
+  /** 统一的树操作请求：网络异常（服务重启/断网）时弹出明确提示并返回 null，
+   *  避免 fetch/json 抛错未捕获 → 用户点了按钮却毫无反应、也不知道失败了。
+   *  调用方拿到 null 直接 return，拿到对象再按 success 自行处理。 */
+  const postTreeOp = useCallback(
+    async <T = { success?: boolean; trees?: AnalysisTree[]; message?: string }>(url: string, body: unknown): Promise<T | null> => {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
+          body: JSON.stringify(body),
+        });
+        return (await res.json()) as T;
+      } catch (e) {
+        message.error((e as Error)?.message || '请求失败：服务可能正在重启，请稍后重试');
+        return null;
+      }
+    },
+    [],
+  );
+
   const doFork = async (fromNodeId: string) => {
     if (!activeTree) return;
-    const res = await fetch('/api/ai/analysis-trees/op', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ op: 'fork', treeId: activeTree.id, fromNodeId }),
-    });
-    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; newNodeId?: string; message?: string };
+    const data = await postTreeOp('/api/ai/analysis-trees/op', { op: 'fork', treeId: activeTree.id, fromNodeId });
+    if (!data) return;
     if (data.success && data.trees) {
-      useAnalysisTreeStore.setState({ trees: data.trees, activeNodeId: data.newNodeId || fromNodeId });
+      useAnalysisTreeStore.setState({ trees: data.trees, activeNodeId: (data as { newNodeId?: string }).newNodeId || fromNodeId });
       message.success('已分叉新分支');
     } else message.error(data.message || '分叉失败');
   };
 
   const doMerge = async (nodeIds: string[], external?: Array<{ treeId: string; nodeId: string }>) => {
     if (!activeTree) return;
-    const res = await fetch('/api/ai/analysis-trees/op', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ op: 'merge', treeId: activeTree.id, nodeIds, sources: external || [] }),
-    });
-    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; newNodeId?: string; message?: string };
+    const data = await postTreeOp<{ success?: boolean; trees?: AnalysisTree[]; newNodeId?: string; message?: string }>(
+      '/api/ai/analysis-trees/op',
+      { op: 'merge', treeId: activeTree.id, nodeIds, sources: external || [] },
+    );
+    if (!data) return;
     if (data.success && data.trees) {
       useAnalysisTreeStore.setState({ trees: data.trees, activeNodeId: data.newNodeId || null });
       message.success('已融合节点');
@@ -1329,12 +1365,11 @@ export default function AnalysisPage() {
       }
     }
     const survivor = activeTree.nodes.find((n) => !removed.has(n.id));
-    const res = await fetch('/api/ai/analysis-trees/op', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ op: 'deleteBranch', treeId: activeTree.id, fromNodeId: nodeId }),
-    });
-    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string; removed?: string[] };
+    const data = await postTreeOp<{ success?: boolean; trees?: AnalysisTree[]; message?: string; removed?: string[] }>(
+      '/api/ai/analysis-trees/op',
+      { op: 'deleteBranch', treeId: activeTree.id, fromNodeId: nodeId },
+    );
+    if (!data) return;
     if (data.success && data.trees) {
       useAnalysisTreeStore.setState({ trees: data.trees, activeNodeId: survivor?.id || null });
       message.success(`已删除 ${data.removed?.length || 1} 个节点`);
@@ -1346,12 +1381,8 @@ export default function AnalysisPage() {
     if (!name) { message.warning('标题不能为空'); return; }
     const tree = treeStore.trees.find((t) => t.id === treeId);
     if (!tree) return;
-    const res = await fetch('/api/ai/analysis-trees', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ tree: { ...tree, title: name.slice(0, 60), updatedAt: Date.now() } }),
-    });
-    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string };
+    const data = await postTreeOp('/api/ai/analysis-trees', { tree: { ...tree, title: name.slice(0, 60), updatedAt: Date.now() } });
+    if (!data) return;
     if (data.success && data.trees) {
       useAnalysisTreeStore.setState({ trees: data.trees });
       message.success('已重命名');
@@ -1360,12 +1391,8 @@ export default function AnalysisPage() {
 
   const doRename = async (nodeId: string, title: string) => {
     if (!activeTree) return;
-    const res = await fetch('/api/ai/analysis-trees/op', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-client-id': getClientId() },
-      body: JSON.stringify({ op: 'rename', treeId: activeTree.id, fromNodeId: nodeId, title }),
-    });
-    const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; message?: string };
+    const data = await postTreeOp('/api/ai/analysis-trees/op', { op: 'rename', treeId: activeTree.id, fromNodeId: nodeId, title });
+    if (!data) return;
     if (data.success && data.trees) {
       useAnalysisTreeStore.setState({ trees: data.trees });
       message.success('已重命名');
