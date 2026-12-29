@@ -53,6 +53,7 @@ import { copyText } from '../../src/utils/clipboard';
 import TreeGraph from '../../src/components/analysis/TreeGraph';
 import WorkspaceBrowser from '../../src/components/analysis/WorkspaceBrowser';
 import BlockView from '../../src/components/analysis/BlockView';
+import ErrorBoundary from '../../src/components/common/ErrorBoundary';
 import { mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
 import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudget';
@@ -2058,7 +2059,11 @@ export default function AnalysisPage() {
                         )}
                       </div>
                     )}
-                    {canvasOfNode(node).map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
+                    {canvasOfNode(node).map((b) => (
+                      <ErrorBoundary key={`${b.id}-${b.revision}`} title={b.title || '画布块'}>
+                        <BlockView block={b} />
+                      </ErrorBoundary>
+                    ))}
                   </div>
                 );
               })}
@@ -2106,7 +2111,11 @@ export default function AnalysisPage() {
                       </div>
                     )}
                     {liveText && <Markdown content={liveText} />}
-                    {liveCanvas.map((b) => <BlockView key={`${b.id}-${b.revision}`} block={b} />)}
+                    {liveCanvas.map((b) => (
+                      <ErrorBoundary key={`${b.id}-${b.revision}`} title={b.title || '画布块'}>
+                        <BlockView block={b} />
+                      </ErrorBoundary>
+                    ))}
                   </div>
                 </div>
               )}
