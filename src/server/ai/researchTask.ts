@@ -79,8 +79,7 @@ interface ResearchTaskRuntime {
   firstUserText: string;
   /** 任务级 AbortController：停止时中断在途请求 */
   aborts: Set<AbortController>;
-  /** 进展记账（多维度增长标记 / 连续无进展计数 / 连续出错计数） */
-  noProgressMarker: number;
+  /** 进展记账（连续无进展计数 / 连续出错计数） */
   noProgress: number;
   errors: number;
   /** 目标并发度：可运行时调整（用户在 UI 上改并发后实时生效）。
@@ -368,11 +367,13 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
           }
         }
 
-        // 进展判定（多维度）：正文 / 工具步数 / 新增节点
+        // 进展判定：本**轮**有没有实质产出（正文够长 / 调过工具 / 新增了节点），
+        // 而不是跟「历史最大产出」比。旧实现用一个绝对值 noProgressMarker 当阈值，
+        // 一旦某轮异常超长把 marker 抬得很高，后续正常但较小的产出都小于它，noProgress
+        // 会持续累加、误判力竭（并发多 worker 共享这个计数时更易踩到）。改为逐轮判「有没有干活」。
         const nodesAfter = getTree(treeId)?.nodes.length ?? nodesBefore;
-        const size = res.text.length + res.steps * 20 + Math.max(0, nodesAfter - nodesBefore) * 500;
-        if (size > rt.noProgressMarker) {
-          rt.noProgressMarker = size;
+        const produced = res.text.trim().length >= 200 || res.steps > 0 || nodesAfter > nodesBefore;
+        if (produced) {
           rt.noProgress = 0;
         } else if (++rt.noProgress >= NO_PROGRESS_LIMIT) {
           rt.status.status = 'done';
@@ -474,7 +475,6 @@ export function startResearch(opts: {
     abandoned: new Set(),
     firstUserText,
     aborts: new Set(),
-    noProgressMarker: -1,
     noProgress: 0,
     errors: 0,
     targetConcurrency: concurrency,
