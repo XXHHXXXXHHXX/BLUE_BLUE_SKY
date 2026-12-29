@@ -527,7 +527,10 @@ export function startResearch(opts: {
         if (b.status === 'running') b.status = 'done';
       }
       rt.status.updatedAt = Date.now();
-      treeToTask.delete(treeId);
+      // 只有当映射仍指向本任务时才删：同树快速重启时，旧任务的 finally 可能晚于
+      // 新任务 treeToTask.set 执行，无条件 delete 会把**新任务**的注册误删，
+      // 导致新任务在跑却查不到（GET 返回 null）——实测复现过。
+      if (treeToTask.get(treeId) === taskId) treeToTask.delete(treeId);
       pruneTasks();
     }
   })();
@@ -599,7 +602,8 @@ export function stopResearch(treeId: string): boolean {
   for (const b of Object.values(rt.branches)) b.status = 'done';
   // 4) 彻底清空该树的任务记录：getResearchStatus 之后返回 null，前端即视为已停止，
   //    不会因为「后台还有个 status=stopped 的僵尸任务」而复跑或显示残留。
-  treeToTask.delete(treeId);
+  //    仅在映射仍指向本任务时删除，避免误删同树并发启动的新任务。
+  if (treeToTask.get(treeId) === taskId) treeToTask.delete(treeId);
   tasks.delete(taskId);
   return true;
 }
