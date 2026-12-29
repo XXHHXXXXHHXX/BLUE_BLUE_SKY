@@ -313,6 +313,9 @@ export default function AnalysisPage() {
   const [researchRounds, setResearchRounds] = useState<Record<string, number>>({});
   const researchRoundsRef = useRef(researchRounds);
   useEffect(() => { researchRoundsRef.current = researchRounds; }, [researchRounds]);
+  /** 每棵树研究任务的实时提示（treeId → 服务端 message），让「退避重试/模型繁忙」对用户可见，
+   *  而不是只看到一个不动了的「第 N 轮」。 */
+  const [researchMessages, setResearchMessages] = useState<Record<string, string>>({});
   /** 设置某棵树的并发度：写入 map；若该树正在研究，实时 POST 调整（不重启任务）。 */
   const setTreeConcurrency = useCallback((treeId: string | null, n: number) => {
     if (!treeId) return;
@@ -795,6 +798,7 @@ export default function AnalysisPage() {
       });
     } catch { /* ignore */ }
     setResearchRounds((prev) => { const n = { ...prev }; delete n[treeId]; return n; });
+    setResearchMessages((prev) => { if (!(treeId in prev)) return prev; const n = { ...prev }; delete n[treeId]; return n; });
   }, []);
 
   /** 把服务端返回的研究状态同步到本地 UI（轮次 / 各分支实时文本 / 结束提示）。按 status.treeId 归位。 */
@@ -819,6 +823,14 @@ export default function AnalysisPage() {
       if (status.status === 'error') message.error(status.message);
       else message.success(status.message);
     }
+    // 服务端 message（如「模型服务繁忙，Xs 后自动重试」）：让运行中的提示对用户可见
+    setResearchMessages((prev) => {
+      if (prev[status.treeId] === status.message) return prev;
+      const n = { ...prev };
+      if (running && status.message) n[status.treeId] = status.message;
+      else delete n[status.treeId];
+      return n;
+    });
     // 把各分支的实时正文喂给 live store，让对话区/拓扑上能看到正在写什么。
     // 关键（性能/别乱刷新）：页面订阅的是整个 live store（任一 key 变都会整页重渲染）。
     // 若每 2.5s 给多个分支都 setLiveText，会疯狂重渲染=「UI 莫名其妙一直在刷新」。
@@ -1699,8 +1711,14 @@ export default function AnalysisPage() {
               </span>
             )}
             {autoLoop.active && autoLoop.treeId === activeTreeId && (
+              <Tooltip title={researchMessages[activeTreeId ?? ''] || '服务端托管研究进行中，可实时调并发或停止'}>
               <Tag color="green" style={{ marginInlineEnd: 0 }}>
                 研究中·第 {autoLoop.round} 轮（服务端）
+                {researchMessages[activeTreeId ?? ''] && /重试|繁忙|超时/.test(researchMessages[activeTreeId ?? '']) && (
+                  <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--ef-warning, #d46b08)' }}>
+                    · {researchMessages[activeTreeId ?? '']}
+                  </span>
+                )}
                 <Button
                   type="link"
                   size="small"
@@ -1710,6 +1728,7 @@ export default function AnalysisPage() {
                   停止
                 </Button>
               </Tag>
+              </Tooltip>
             )}
             {otherResearchTreeIds.length > 0 && (
               <Tooltip title="还有别的分析树正在独立自主研究（各树互不干扰），点此切过去查看/停止">
