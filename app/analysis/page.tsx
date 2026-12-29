@@ -799,6 +799,11 @@ export default function AnalysisPage() {
     } catch { /* ignore */ }
     setResearchRounds((prev) => { const n = { ...prev }; delete n[treeId]; return n; });
     setResearchMessages((prev) => { if (!(treeId in prev)) return prev; const n = { ...prev }; delete n[treeId]; return n; });
+    // 该树各分支的实时运行记录也要清掉：否则停止后「本树 N 个分支并行研究中」
+    // 标签会残留（live store 里还挂着 streaming），用户以为后台仍在跑。
+    for (const [k, r] of Object.entries(useAnalysisLiveStore.getState().runs)) {
+      if (r.treeId === treeId) useAnalysisLiveStore.getState().finish(k);
+    }
   }, []);
 
   /** 把服务端返回的研究状态同步到本地 UI（轮次 / 各分支实时文本 / 结束提示）。按 status.treeId 归位。 */
