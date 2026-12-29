@@ -92,8 +92,14 @@ export async function assessConclusionValue(input: {
 }): Promise<ValueAssessment | null> {
   const text = (input.conclusionText || '').trim();
   if (text.length < MIN_TEXT) return { score: 3, tier: 'none', note: '结论过短，基本无实质产出' };
-  // 只给模型看结论尾部（最相关）+ 标题，避免长篇把评估也拖慢
-  const excerpt = text.slice(-6000);
+  // 长篇结论：头部常是「一句话结论/核心定性」，尾部是「总结/下一步」，中间是过程细节。
+  // 只取尾部会漏掉开头下的定论（实测 11K/13K 长结论曾因此评估不稳），故头部 + 尾部各取一段。
+  const HEAD = 2500;
+  const TAIL = 3500;
+  const excerpt =
+    text.length <= HEAD + TAIL
+      ? text
+      : `${text.slice(0, HEAD)}\n\n……（中间过程略）……\n\n${text.slice(-TAIL)}`;
   const modelName = input.modelName || process.env.AI_MODEL_NAME || 'gpt-4o-mini';
   const system =
     '你是资深科研评审。任务：评估某条分析分支在结案时给出的「结论」对该研究的**重要性**。' +
@@ -103,7 +109,7 @@ export async function assessConclusionValue(input: {
     '不要输出 JSON 以外的任何内容。';
   const prompt =
     (input.goalHint ? `【研究目标】${input.goalHint}\n\n` : '') +
-    `【分支标题】${input.title}\n\n【结案结论正文（节选末尾）】\n${excerpt}\n\n请评估并只输出 JSON。`;
+    `【分支标题】${input.title}\n\n【结案结论正文（节选：头+尾）】\n${excerpt}\n\n请评估并只输出 JSON。`;
   // 推理型模型偶发把 token 全花在 reasoning、正文为空，或输出不可解析 → 重试一次通常能成。
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
