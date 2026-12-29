@@ -9,10 +9,11 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { runAgentStream, SSE_HEADERS } from '@/src/server/ai/agentRuntime';
-import { nodeWorkspaceDir, getTree } from '@/src/server/storage/analysisTreeStore';
+import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
 import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
 import { ensureSamplesFiles } from '@/src/server/ai/reportToCsv';
 import { getReportById } from '@/src/server/storage/reportStore';
+import { RESEARCH_HINT, buildGuidanceBlock } from '@/src/server/ai/analysisContext';
 import type { AnalysisTree, AnalysisCanvasBlock, AnalysisStep } from '@/src/types/analysisTree';
 
 export async function POST(request: NextRequest) {
@@ -116,45 +117,14 @@ export async function POST(request: NextRequest) {
     // analysis-252、vmcore-195」写死在这里，导致任何分析树（含刚建的空树）都被强行指向那个案子、
     // 并"知道"那两台机器。研究目标应由用户在该树里提供的数据/证据自然承载，而非产品代码写死。
     // 远程主机清单交给 remoteListHosts 工具按需获取，不在此点名。
-    const researchHint = treeId && nodeId && autoResearch
-      ? '【自主研究模式】你正在自主推进一个分析/排查任务，把自己当作能独立破案的侦探：\n' +
-        '**自己决定方向**：先摸清当前树里已有的数据、证据（工作目录、evidence/、祖先脉络），据此判断往哪深挖，' +
-        '别停下等指令、别只给建议。\n' +
-        '**分叉要开成真并行（关键）**：有多个并行的假设方向时，在**同一个父节点**上 forkBranch 出多条**兄弟**分支' +
-        '（fromNodeId 指回那个共同起点），各自取证、互相印证或推翻；有价值的线索用 mergeBranches 汇合继续追。' +
-        '不要在上一条新分支上接着再 fork——那样会串成一条链、每层只剩一句说明、看不到真正的蜘蛛网。\n' +
-        '**证据即结论**：所有远程/工具输出会自动归档进当前节点 workdir 的 evidence/；你自己的推导、对照、' +
-        '关键结论用 saveEvidence 写进去。工作目录随分叉继承，后续节点能接着用。\n' +
-        '**每一轮都必须交出一份结构化报告（写进回复正文，不是只放在思考里）**——只有思考没有正文=没干活。报告至少包含：\n' +
-        '  · 一句话本轮结论/进展；\n' +
-        '  · **实测数据**：具体数值、次数、占比、分位（p50/p95/p99/max）等，附原始证据文件名；\n' +
-        '  · **表格**：关键对照/统计用 Markdown 表格呈现；\n' +
-        '  · **解释**：这些数据如何支持或推翻你的判断，讲清机理与因果链；\n' +
-        '  · 待验证的假设与下一步取什么证。\n' +
-        '**质量底线**：结论必须建立在实测证据和真实数字上，不要用「可能、大概、看起来」这类空话糊弄，' +
-        '不要把「读了一堆文件」「我先看看」当成结论；宁可少写空话、多贴实测数字和表格。\n' +
-        '**自驱，不停（关键）**：每轮报告写完，立刻自问「还有没有没被验证的假设、没锁死的机理、更有力的实验」——' +
-        '**有，就自己 forkBranch 开分支接着挖、或 mergeBranches 汇合后继续，不要停下等用户催**。' +
-        '只有当任务确已有结论（可复现/证据充分能定性）、或用户要求结束，才在回复最后单独一行写 `【研究结束】`；' +
-        '否则继续往下潜。'
-      : undefined;
+    // 研究流程：**只在真正的自主研究请求**（autoResearch=true）才出现。
+    // 用共享常量 RESEARCH_HINT，避免与 analysisContext.ts（服务端研究任务管理器用）漂移。
+    // 研究目标应由用户在该树里提供的数据/证据自然承载，产品代码不硬编码任何靶心/主机名。
+    const researchHint = treeId && nodeId && autoResearch ? RESEARCH_HINT : undefined;
     // 树级「钉住指引」：用户为该分析树设定的研究守则/目标/限制/目标机器等。
-    // 从服务端树数据读取（不信任请求体，并行 worker 各自请求也都能拿到同一份）。
-    // 放在 system prompt 的**最前面**并显式声明"必须始终遵守、优先级高于后续一切"，
-    // 而 system 截断是「保 70% 头 + 30% 尾」——放最前就永不丢失，长分支也不会遗忘约束。
-    let guidanceBlock: string | undefined;
-    if (treeId) {
-      try {
-        const g = getTree(treeId)?.guidance;
-        if (g && g.trim()) {
-          guidanceBlock =
-            '【本分析树·用户钉住的指引（最高优先级，必须贯穿始终遵守）】\n' + g.trim() +
-            '\n（以上指引由用户设定，任何一轮、任何分叉都必须满足；若与后续上下文冲突，以此为准。）';
-        }
-      } catch {
-        /* 读树失败不阻断 */
-      }
-    }
+    // 从服务端树数据读取（不信任请求体，并行 worker 各自请求也都能拿到同一份），
+    // 放 system prompt 最前面、显式声明最高优先级（system 截断保 70% 头，放最前永不丢失）。
+    const guidanceBlock = treeId ? buildGuidanceBlock(treeId) : undefined;
     const fullExtra = [guidanceBlock, extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
     // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
