@@ -96,7 +96,11 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
         `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&path=${encodeURIComponent(dir)}`,
       );
       const data = (await res.json()) as { entries?: Entry[] };
+      // 服务端报错（500 等无 entries）时不要清空已有列表，保留上一次快照
+      if (!res.ok) return;
       setEntries(data.entries || []);
+    } catch {
+      // 网络异常（服务重启/断网）：保留旧列表，避免面板闪空
     } finally {
       setLoading(false);
     }
@@ -160,27 +164,35 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
     const name = (newName || '').trim();
     if (!name) { setNewName(null); return; }
     const rel = [dir, name].filter(Boolean).join('/');
-    const res = await fetch('/api/ai/analysis-workspace', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ treeId, nodeId, path: rel, content: '' }),
-    });
-    const data = (await res.json()) as { success?: boolean; message?: string };
-    if (data.success) {
-      setNewName(null);
-      setTick((t) => t + 1);
-      message.success('已创建');
-    } else message.error(data.message || '创建失败');
+    try {
+      const res = await fetch('/api/ai/analysis-workspace', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ treeId, nodeId, path: rel, content: '' }),
+      });
+      const data = (await res.json()) as { success?: boolean; message?: string };
+      if (data.success) {
+        setNewName(null);
+        setTick((t) => t + 1);
+        message.success('已创建');
+      } else message.error(data.message || '创建失败');
+    } catch (err) {
+      message.error((err as Error)?.message || '创建失败：服务可能正在重启');
+    }
   };
 
   const deleteFile = async (e: Entry) => {
-    const res = await fetch(
-      `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
-      { method: 'DELETE' },
-    );
-    const data = (await res.json()) as { success?: boolean; message?: string };
-    if (data.success) { setTick((t) => t + 1); message.success('已删除'); }
-    else message.error(data.message || '删除失败');
+    try {
+      const res = await fetch(
+        `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
+        { method: 'DELETE' },
+      );
+      const data = (await res.json()) as { success?: boolean; message?: string };
+      if (data.success) { setTick((t) => t + 1); message.success('已删除'); }
+      else message.error(data.message || '删除失败');
+    } catch (err) {
+      message.error((err as Error)?.message || '删除失败：服务可能正在重启');
+    }
   };
 
   /** 查看 AI 眼中的数据形状（与 profileData 同一套逻辑） */
