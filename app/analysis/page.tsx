@@ -852,6 +852,15 @@ export default function AnalysisPage() {
       if (status.status === 'error') message.error(status.message);
       else message.success(status.message);
     }
+    // 研究走到终态（挖完/出错/触顶）就把它从「自主研究已开启」里移除。
+    // 否则开关仍显示「已开启」但后台其实没在跑，用户下一条消息会被 sendMessage 判为
+    // 「开了研究但没在跑」→ 静默重启一整轮自主研究，与用户想「就普通问一句」的预期不符。
+    if (!running && wasRunning) {
+      setAutoResearchTrees((prev) => {
+        if (!prev.includes(status.treeId)) return prev;
+        return prev.filter((id) => id !== status.treeId);
+      });
+    }
     // 服务端 message（如「模型服务繁忙，Xs 后自动重试」）：让运行中的提示对用户可见
     setResearchMessages((prev) => {
       if (prev[status.treeId] === status.message) return prev;
