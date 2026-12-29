@@ -257,7 +257,7 @@ async function consumeStream(
     }
   } finally {
     try { abort.signal.removeEventListener('abort', onAbort); } catch { /* ignore */ }
-    reader.releaseLock?.();
+    try { reader.releaseLock?.(); } catch { /* 已释放/已取消，忽略 */ }
     rt.aborts.delete(abort);
   }
   return { persistedNodeId, text, steps };
