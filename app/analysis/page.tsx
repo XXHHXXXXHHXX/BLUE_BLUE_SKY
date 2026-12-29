@@ -1608,7 +1608,17 @@ export default function AnalysisPage() {
                 treeStore.setActiveNode(target);
               }}
             >
-              <span className="ef-tree-item-name" title={t.title}>{t.title}</span>
+              <span className="ef-tree-item-name" title={t.title}>
+                {t.title}
+                {researchRounds[t.id] !== undefined && (
+                  <span
+                    title={`自主研究中·第 ${researchRounds[t.id]} 轮`}
+                    style={{ marginLeft: 6, fontSize: 11, color: '#16a34a', whiteSpace: 'nowrap' }}
+                  >
+                    ● 研究中
+                  </span>
+                )}
+              </span>
               <span className="ef-tree-item-meta">
                 {t.nodes.length} 节点 · {leavesOf(t).length} 分支
                 {folderName(t.folderId) ? ` · ${folderName(t.folderId)}` : ''}
