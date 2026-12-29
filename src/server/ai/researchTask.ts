@@ -26,8 +26,18 @@ const MAX_ROUNDS = 300;
 const EMPTY_LEN = 320;
 /** 连续零进展多少轮判定力竭 */
 const NO_PROGRESS_LIMIT = 4;
-/** 连续出错多少轮暂停 */
+/** 连续出错多少轮暂停（只统计「真错误」；可重试的限流/超时不累加） */
 const ERROR_LIMIT = 4;
+/** 单轮因限流/超时重试次数上限：429/network 等瞬时错误退避重试，而不是直接判死整个任务 */
+const ROUND_RETRY_LIMIT = 5;
+/** 判定「可重试的瞬时错误」：限流(429/too many)、超时(timeout/timed out)、连接重置等。
+ *  高并发(如 32)时模型服务很容易短时限流，若当成致命错误连击 4 次就 `status=error`，
+ *  整棵树所有 worker 一起收工 = 用户实测「一开 32 并发整棵树就用不了」。 */
+function isTransientError(msg: string): boolean {
+  return /429|too many|rate.?limit|quota|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|fetch failed|network|503|502|504|服务繁忙|请求过多|限流/i.test(
+    msg,
+  );
+}
 /** 单任务并发度上限（同时并行深挖的分支数）：统一用前后端共享常量 */
 const MAX_CONCURRENCY = MAX_RESEARCH_CONCURRENCY;
 
@@ -294,6 +304,8 @@ async function runOneRound(
  *  超出就退出（调小并发=让多余 worker 自然退场）；新补的 worker 由 pumpWorkers 拉起。 */
 async function worker(rt: ResearchTaskRuntime, treeId: string) {
   rt.activeWorkers += 1;
+  // 连续「瞬时错误」(429/超时/网络) 计数：成功一轮即清零；退避重试而非判死，避免高并发整树崩
+  let transientStreak = 0;
   try {
     while (!rt.stopRequested && rt.status.status === 'running') {
       // 动态缩容：当前活跃 worker 数已超目标 → 让这个 worker 退出
@@ -373,17 +385,37 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
         } else {
           rt.errors = 0;
         }
+        transientStreak = 0; // 成功跑完一轮：瞬时错误连击清零
       } catch (err) {
         rt.claimed.delete(task.nodeId);
         // 出错/停止时也要把发起节点收尾，别留下 running 残留
         const srcTitle = getTree(treeId)?.nodes.find((n) => n.id === task.nodeId)?.title || task.title;
         setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
         if (rt.stopRequested) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        // 瞬时错误（429/超时/网络）→ 指数退避后重试同一批活，不累加致命错误计数。
+        // 高并发下模型服务短时限流很常见，若直接判死会让整棵树所有 worker 一起收工。
+        if (isTransientError(msg)) {
+          transientStreak += 1;
+          if (transientStreak <= ROUND_RETRY_LIMIT) {
+            const backoff = Math.min(30000, 1500 * Math.pow(2, transientStreak - 1));
+            rt.status.message = `模型服务繁忙/超时，${Math.round(backoff / 1000)}s 后自动重试（第 ${transientStreak} 次）……`;
+            rt.status.updatedAt = Date.now();
+            // 把该节点放回待挖集合（它没被挖成功），退避后再领
+            rt.fillTried.delete(task.nodeId);
+            await sleep(backoff);
+            continue;
+          }
+          // 退避重试用尽：才按致命错误处理（重置连击，让下一轮还能重新享受完整重试预算）
+          transientStreak = 0;
+        }
         if (++rt.errors >= ERROR_LIMIT) {
           rt.status.status = 'error';
-          rt.status.message = `研究出错：${err instanceof Error ? err.message : String(err)}`;
+          rt.status.message = `研究出错：${msg}`;
           return;
         }
+        // 连续出错但未达上限：稍等再继续，避免立刻又撞同一错误形成忙等
+        await sleep(1500);
       }
     }
   } finally {
@@ -395,7 +427,7 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** 把并发度夹到 [1,6] */
+/** 把并发度夹到 [1, MAX_CONCURRENCY]（MAX_CONCURRENCY 由前后端共享常量 MAX_RESEARCH_CONCURRENCY 决定） */
 function clampConcurrency(n: number): number {
   return Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(n) || 1));
 }
