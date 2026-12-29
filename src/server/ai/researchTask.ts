@@ -17,6 +17,7 @@ import { runAgentStream } from './agentRuntime';
 import { assembleAnalysisContext, buildAncestorContext } from './analysisContext';
 import { branchTip, collectAncestors, leavesOf } from './analysisTreeLogic';
 import { getTree } from '../storage/analysisTreeStore';
+import { MAX_RESEARCH_CONCURRENCY } from '../../types/analysisTree';
 import type { AnalysisTree, AnalysisTreeNode } from '../../types/analysisTree';
 
 /** 单次任务最多推进多少轮（防无限烧资源）；真正停止靠【研究结束】/无进展/力竭/用户停 */
@@ -27,6 +28,8 @@ const EMPTY_LEN = 320;
 const NO_PROGRESS_LIMIT = 4;
 /** 连续出错多少轮暂停 */
 const ERROR_LIMIT = 4;
+/** 单任务并发度上限（同时并行深挖的分支数）：统一用前后端共享常量 */
+const MAX_CONCURRENCY = MAX_RESEARCH_CONCURRENCY;
 
 const INPUT_BUDGET = 460000;
 
@@ -367,7 +370,7 @@ function sleep(ms: number) {
 
 /** 把并发度夹到 [1,6] */
 function clampConcurrency(n: number): number {
-  return Math.max(1, Math.min(6, Math.round(n) || 1));
+  return Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(n) || 1));
 }
 
 /** 启动一个研究任务（每棵树只允许一个；已有运行中的则更新并发度后复用） */

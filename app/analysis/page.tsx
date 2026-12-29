@@ -56,6 +56,7 @@ import BlockView from '../../src/components/analysis/BlockView';
 import { mergeBlock } from '../../src/components/analysis/analysisCanvas';
 import { branchTip, collectAncestors, leavesOf } from '../../src/server/ai/analysisTreeLogic';
 import { currentInputBudget, getModelCapabilities } from '../../src/utils/aiBudget';
+import { MAX_RESEARCH_CONCURRENCY as MAX_CONCURRENCY } from '../../src/types/analysisTree';
 import type { AnalysisCanvasBlock, AnalysisStep, AnalysisTree, AnalysisTreeNode } from '../../src/types/analysisTree';
 
 const { Text, Title } = Typography;
@@ -295,7 +296,7 @@ export default function AnalysisPage() {
         const out: Record<string, number> = {};
         for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
           const n = Number(v);
-          if (n >= 1 && n <= 6) out[k] = n;
+          if (n >= 1 && n <= MAX_CONCURRENCY) out[k] = n;
         }
         return out;
       }
@@ -315,7 +316,7 @@ export default function AnalysisPage() {
   /** 设置某棵树的并发度：写入 map；若该树正在研究，实时 POST 调整（不重启任务）。 */
   const setTreeConcurrency = useCallback((treeId: string | null, n: number) => {
     if (!treeId) return;
-    const c = Math.max(1, Math.min(6, Math.round(n) || 1));
+    const c = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(n) || 1));
     setAutoConcurrencyMap((prev) => ({ ...prev, [treeId]: c }));
     // 该树有运行中任务 → 实时下发；没有则只记下来，下次启动用它
     if (researchRoundsRef.current[treeId] !== undefined) {
@@ -1683,7 +1684,7 @@ export default function AnalysisPage() {
                   value={autoConcurrency}
                   onChange={(v) => setTreeConcurrency(activeTreeId, v)}
                   popupMatchSelectWidth={false}
-                  options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: n, label: `${n}` }))}
+                  options={Array.from({ length: MAX_CONCURRENCY }, (_, i) => i + 1).map((n) => ({ value: n, label: `${n}` }))}
                 />
               </span>
             )}

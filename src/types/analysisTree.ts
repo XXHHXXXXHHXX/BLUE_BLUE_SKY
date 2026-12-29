@@ -86,3 +86,7 @@ export interface AnalysisTree {
    *  长分支也不会遗忘最初的约束。 */
   guidance?: string;
 }
+
+/** 自主研究单任务并发度上限（同时并行深挖的分支数）。
+ *  前后端共用同一常量，避免两处硬编码漂移。 */
+export const MAX_RESEARCH_CONCURRENCY = 32;
