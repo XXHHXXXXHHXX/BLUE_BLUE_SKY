@@ -407,13 +407,17 @@ export default function AnalysisPage() {
   const pendingApprovals = live?.pendingApprovals || EMPTY_APPROVALS;
   const pendingText = live?.pendingText || '';
 
-  /** 其他分支上正在跑的运行（用于提示「另一分支正在思考」，可一键切过去） */
+  /** **当前这棵树**里、除当前节点外正在跑的其它分支（用于「另一分支运行中」提示）。
+   *  关键：只统计 activeTree 自己的分支，别的分析树的运行不串进来（各管各的显示）。 */
   const currentKey = activeTree && activeNodeId ? liveKeyOf(activeTree.id, activeNodeId) : '';
   const otherLiveRuns = useMemo(
     () => Object.entries(liveRuns).filter(
-      ([k, r]) => k !== currentKey && (r.streaming || r.pendingApprovals.length > 0),
+      ([k, r]) =>
+        k !== currentKey &&
+        r.treeId === activeTreeId &&
+        (r.streaming || r.pendingApprovals.length > 0),
     ),
-    [liveRuns, currentKey],
+    [liveRuns, currentKey, activeTreeId],
   );
   /** 切到另一分支的运行态（树内直接跳节点） */
   const jumpToRun = (treeId: string, nodeId: string) => {
@@ -1738,20 +1742,27 @@ export default function AnalysisPage() {
               {streaming && (
                 <Tag color="processing" bordered={false} style={{ marginInlineEnd: 0 }}>{elapsedSec}s</Tag>
               )}
-              {otherLiveRuns.slice(0, 2).map(([runKey, r]) => (
-                <Tooltip key={runKey} title="另一个分支正在运行，点击切过去查看（本分支不受影响）">
+              {otherLiveRuns.length > 0 && (
+                <Tooltip
+                  title={
+                    <>
+                      本树共 {otherLiveRuns.length + (streaming ? 1 : 0)} 个分支在并行研究（含当前）。
+                      点击切到第一个其它分支查看。
+                    </>
+                  }
+                >
                   <Tag
                     color="blue"
                     bordered={false}
                     style={{ cursor: 'pointer', marginInlineEnd: 0 }}
-                    onClick={() => jumpToRun(r.treeId, r.nodeId)}
+                    onClick={() => {
+                      const first = otherLiveRuns[0];
+                      if (first) jumpToRun(first[1].treeId, first[1].nodeId);
+                    }}
                   >
-                    {r.streaming ? `另一分支运行中 ${r.elapsedSec}s` : '另一分支待确认'} →
+                    本树 {otherLiveRuns.length + (streaming ? 1 : 0)} 个分支并行研究中 →
                   </Tag>
                 </Tooltip>
-              ))}
-              {otherLiveRuns.length > 2 && (
-                <Tag bordered={false} color="default" style={{ marginInlineEnd: 0 }}>+{otherLiveRuns.length - 2}</Tag>
               )}
               {activeNodeId && hasChildren && (
                 <Tooltip title="当前节点已有后续，跳到这条分支的末端继续">
