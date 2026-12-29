@@ -661,3 +661,15 @@ export function isResearchRunning(treeId: string): boolean {
   const rt = taskId ? tasks.get(taskId) : undefined;
   return !!rt && rt.status.status === 'running';
 }
+
+/** 列出所有正在研究中的树（treeId + 当前轮次）。
+ *  供前端「刷新页面/重进」时一次性把各树的研究徽标点亮——否则只有当前浏览的那棵树
+ *  能被 GET 到状态、别的树在跑却没有「● 研究中」标记，用户会误以为已停。 */
+export function listRunningResearch(): Array<{ treeId: string; roundDone: number }> {
+  const out: Array<{ treeId: string; roundDone: number }> = [];
+  for (const [, taskId] of treeToTask) {
+    const rt = tasks.get(taskId);
+    if (rt && rt.status.status === 'running') out.push({ treeId: rt.status.treeId, roundDone: rt.status.roundDone });
+  }
+  return out;
+}

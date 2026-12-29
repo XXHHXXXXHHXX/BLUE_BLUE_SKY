@@ -908,6 +908,29 @@ export default function AnalysisPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runningTreeIdsKey, applyResearchStatus]);
 
+  /** 页面初次加载：一次性拉取**所有**正在研究中的树，点亮它们的「● 研究中」徽标。
+   *  否则只有当前浏览的那棵树能被下面的 effect 接上状态，别的树在跑却没标记，用户会以为停了。 */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/ai/research?all=1', { headers: { 'x-client-id': getClientId() } });
+        const data = (await res.json()) as { success?: boolean; running?: Array<{ treeId: string; roundDone: number }> };
+        if (cancelled || !data.success || !Array.isArray(data.running)) return;
+        setResearchRounds((prev) => {
+          let changed = false;
+          const n = { ...prev };
+          for (const r of data.running!) {
+            const round = Math.max(1, r.roundDone + 1);
+            if (n[r.treeId] !== round) { n[r.treeId] = round; changed = true; }
+          }
+          return changed ? n : prev;
+        });
+      } catch { /* 忽略：轮询会再接上当前树 */ }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
   /** 刷新/重进页面 / 切到某棵树时：若该树有运行中的服务端研究任务，自动接上「研究中」状态并继续轮询。
    * 这样刷新页面/切树任务都不中断，UI 也能重新接上。 */
   useEffect(() => {

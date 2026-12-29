@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
-import { startResearch, stopResearch, getResearchStatus, setResearchConcurrency } from '@/src/server/ai/researchTask';
+import { startResearch, stopResearch, getResearchStatus, setResearchConcurrency, listRunningResearch } from '@/src/server/ai/researchTask';
 
 export async function POST(request: NextRequest) {
   try {
@@ -49,6 +49,10 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
+  // ?all=1：一次返回所有研究中的树（刷新后点亮全部徽标用），不需要 treeId
+  if (request.nextUrl.searchParams.get('all') === '1') {
+    return NextResponse.json({ success: true, running: listRunningResearch() });
+  }
   const treeId = request.nextUrl.searchParams.get('treeId') || '';
   if (!treeId) return NextResponse.json({ success: false, message: '缺少 treeId' }, { status: 400 });
   return NextResponse.json({ success: true, status: getResearchStatus(treeId) });
