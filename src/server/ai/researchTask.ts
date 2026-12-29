@@ -273,6 +273,9 @@ async function runOneRound(
 ): Promise<{ persistedNodeId?: string; text: string; steps: number }> {
   const tree = getTree(treeId);
   if (!tree) throw new Error('分析树不存在');
+  // 该节点可能在领任务后、开跑前被别的 worker 合并/删分支删掉了：直接标记跳过，
+  // 不要拿一个已删节点空跑一轮（会写孤儿目录、还浪费 noProgress 配额）。
+  if (!tree.nodes.some((n) => n.id === nodeId)) throw new Error('__NODE_GONE__');
   const messages = buildMessages(tree, nodeId, userText);
   const ancestorContext = buildAncestorContext(tree, nodeId);
   const { extraSystem, workspaceRoot } = assembleAnalysisContext({
@@ -397,6 +400,11 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
         setBranchTail(rt, task.nodeId, srcTitle, 'done', '');
         if (rt.stopRequested) return;
         const msg = err instanceof Error ? err.message : String(err);
+        if (msg === '__NODE_GONE__') {
+          // 领任务后节点被合并/删掉了：放弃该分支即可，不计错误、不惩罚进展，接着领下一个
+          rt.abandoned.add(task.nodeId);
+          continue;
+        }
         // 瞬时错误（429/超时/网络）→ 指数退避后重试同一批活，不累加致命错误计数。
         // 高并发下模型服务短时限流很常见，若直接判死会让整棵树所有 worker 一起收工。
         if (isTransientError(msg)) {
