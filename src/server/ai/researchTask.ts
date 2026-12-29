@@ -334,6 +334,9 @@ async function worker(rt: ResearchTaskRuntime, treeId: string) {
         rt.claimed.delete(task.nodeId);
         if (rt.stopRequested) return;
         rt.status.roundDone += 1;
+        // 运行中的提示不要一直停在「研究启动中……」：跑完一轮就换成有意义的进展描述
+        // （UI 会把 message 显示在「研究中·第 N 轮」上，退避重试文案也走这里）。
+        rt.status.message = `第 ${rt.status.roundDone} 轮已完成，继续深挖中……`;
         // 分支实时文本最终状态。
         // 关键：本轮的发起节点(task.nodeId)与落库节点(res.persistedNodeId)可能不同——
         // 模型在空叶子上深挖时可能 fork 出新子节点，结论落到新节点。此时必须把**发起节点**
