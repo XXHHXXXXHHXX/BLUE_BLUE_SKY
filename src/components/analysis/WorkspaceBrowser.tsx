@@ -126,11 +126,16 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
       message.info('二进制文件不支持预览，可直接下载查看');
       return;
     }
-    const res = await fetch(
-      `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
-    );
-    const data = (await res.json()) as { content?: string; message?: string };
-    if (data.content !== undefined) { setFile({ path: e.path, content: data.content }); setEditing(false); }
+    try {
+      const res = await fetch(
+        `/api/ai/analysis-workspace?treeId=${encodeURIComponent(treeId)}&nodeId=${encodeURIComponent(nodeId)}&file=${encodeURIComponent(e.path)}`,
+      );
+      const data = (await res.json()) as { content?: string; message?: string };
+      if (data.content !== undefined) { setFile({ path: e.path, content: data.content }); setEditing(false); }
+      else if (data.message) message.error(data.message);
+    } catch (err) {
+      message.error((err as Error)?.message || '打开文件失败：服务可能正在重启');
+    }
   };
 
   const startEdit = () => {
@@ -205,6 +210,8 @@ const WorkspaceBrowser: React.FC<WorkspaceBrowserProps> = ({ treeId, nodeId, ref
       const data = (await res.json()) as { success?: boolean; profile?: typeof profile; message?: string };
       if (data.success && data.profile) setProfile(data.profile);
       else message.error(data.message || '剖析失败');
+    } catch (err) {
+      message.error((err as Error)?.message || '剖析失败：服务可能正在重启');
     } finally {
       setProfiling(false);
     }
