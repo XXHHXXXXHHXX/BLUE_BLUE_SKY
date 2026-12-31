@@ -14,9 +14,87 @@
 import fs from 'fs';
 import path from 'path';
 import { REPORTS_DATA_DIR, type TestReportData } from '../storage/reportStore';
-import { writeFileCoW } from '../storage/workspaceCow';
+import { ensureOwnedFile, writeFileCoW } from '../storage/workspaceCow';
 import { sampleStride } from '../../utils/csvSampling';
 import { assignReportFileStem } from '../../utils/reportFileNames';
+
+/** 剥离报告里内联的原始采样点数组（老报告/导入报告可能仍内联在 monitorResults[].dataPoints），
+ *  换成空数组 + dataPointsCount（逐点数据另有 .samples.csv 与 dataPoints 文件，不需要塞进 JSON）。
+ *
+ *  背景：真实报告最大 1000 万采样点，若内联在 report 对象里，整份 JSON.stringify 会超过
+ *  V8 单字符串上限（约 512MB）直接抛 `RangeError: Invalid string length`——
+ *  表现为「报告很大时创建/追加分析树失败」。 */
+function stripInlineDataPoints(report: TestReportData): TestReportData {
+  const stripMonitors = (
+    monitors?: Record<string, {
+      commandId: string;
+      commandName: string;
+      averageValue: number;
+      dataPoints: Array<{ timestamp: string; value: number; raw: string }>;
+      dataPointsCount?: number;
+    }>,
+  ) => {
+    if (!monitors) return monitors;
+    const out: typeof monitors = {};
+    for (const [key, mr] of Object.entries(monitors)) {
+      if (!mr) { out[key] = mr; continue; }
+      out[key] = {
+        ...mr,
+        dataPoints: [],
+        dataPointsCount: Math.max(mr.dataPointsCount ?? 0, mr.dataPoints?.length ?? 0),
+      };
+    }
+    return out;
+  };
+  const results = Array.isArray(report.results) ? report.results : [];
+  return {
+    ...report,
+    results: results.map((r) => ({
+      ...r,
+      monitorResults: stripMonitors(r.monitorResults),
+    })),
+    // 旧版顶层 monitorResults（每列一个 dataPoints 数组）同样剥离，防止旧报告把整份撑爆
+    monitorResults: report.monitorResults
+      ? stripMonitors(report.monitorResults as unknown as Parameters<typeof stripMonitors>[0]) as unknown as TestReportData['monitorResults']
+      : report.monitorResults,
+  };
+}
+
+/** 分块写 JSON 文件（CoW）：顶层对象按字段逐块、results 按行逐块序列化写出。
+ *  不把整份对象拼成一个字符串，杜绝大报告 JSON.stringify 超过 V8 单字符串上限。 */
+function writeJsonCoW(absPath: string, value: unknown): void {
+  fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  ensureOwnedFile(absPath);
+  const fd = fs.openSync(absPath, 'w');
+  try {
+    const write = (s: string) => { if (s) fs.writeSync(fd, s); };
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>;
+      write('{');
+      let first = true;
+      for (const [k, v] of Object.entries(obj)) {
+        if (!first) write(',');
+        first = false;
+        write(`${JSON.stringify(k)}:`);
+        if (k === 'results' && Array.isArray(v)) {
+          write('[');
+          for (let i = 0; i < v.length; i += 1) {
+            if (i > 0) write(',');
+            write(JSON.stringify(v[i]) ?? 'null');
+          }
+          write(']');
+        } else {
+          write(JSON.stringify(v) ?? 'null');
+        }
+      }
+      write('}');
+    } else {
+      write(JSON.stringify(value) ?? 'null');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function csvCell(v: unknown): string {
   if (v === null || v === undefined) return '';
@@ -100,6 +178,9 @@ function readReportDataPoints(
  *  既撑爆内存也超过文件工具 1MB 的读取上限（读了也没用）。
  *  超过上限时按等间距抽样，保留整体形状。 */
 const MAX_SAMPLE_ROWS = 200_000;
+/** 长表字符预算（约 48MB）：即使行数未超上限，单行 raw 很长时总字符数仍可能撞 V8
+ *  单字符串上限（~512MB）导致 join 抛 Invalid string length。达到预算即停止累积。 */
+const MAX_SAMPLE_CHARS = 48 * 1024 * 1024;
 
 export function buildReportSamplesCsv(report: TestReportData): {
   csv: string;
@@ -110,49 +191,58 @@ export function buildReportSamplesCsv(report: TestReportData): {
   const headers = ['iteration', 'commandId', 'commandName', 'index', 'timestamp', 'value', 'raw', 'averageValue'];
   const lines = [headers.map(csvCell).join(',')];
   const results = Array.isArray(report.results) ? report.results : [];
-  // 先粗算总量，决定抽样步长（避免先拼完再截断）
+  const countOf = (mr: { dataPointsCount?: number; dataPoints?: unknown[] } | undefined) =>
+    mr ? Math.max(mr.dataPointsCount ?? 0, mr.dataPoints?.length ?? 0) : 0;
+  // 先粗算总量，决定抽样步长（避免先拼完再截断）；dataPointsCount 与内联点数取大者
   let totalRows = 0;
   for (const r of results) {
     for (const mr of Object.values(r.monitorResults || {})) {
-      if (mr) totalRows += mr.dataPointsCount ?? mr.dataPoints?.length ?? 0;
+      totalRows += countOf(mr);
     }
   }
   const stride = sampleStride(totalRows, MAX_SAMPLE_ROWS);
   let seen = 0;
+  let chars = lines[0].length;
+  let truncated = false;
   for (const r of results) {
+    if (truncated) break;
     if (!r.monitorResults) continue;
     for (const [commandId, mr] of Object.entries(r.monitorResults)) {
-      if (!mr) continue;
-      const count = mr.dataPointsCount ?? mr.dataPoints?.length ?? 0;
-      if (!count) continue;
+      if (!mr || truncated) continue;
+      if (!countOf(mr)) continue;
       const points = readReportDataPoints(report.id, r.iteration, commandId, mr.dataPoints);
       if (points.length === 0) continue;
-      points.forEach((p, i) => {
+      for (let i = 0; i < points.length; i += 1) {
+        const p = points[i];
         const keep = stride === 1 || seen % stride === 0;
         seen += 1;
-        if (!keep) return;
-        lines.push(
-          [
-            r.iteration,
-            commandId,
-            mr.commandName || commandId,
-            i,
-            p.timestamp,
-            p.value,
-            p.raw,
-            mr.averageValue,
-          ]
-            .map(csvCell)
-            .join(','),
-        );
-      });
+        if (!keep) continue;
+        const line = [
+          r.iteration,
+          commandId,
+          mr.commandName || commandId,
+          i,
+          p.timestamp,
+          p.value,
+          p.raw,
+          mr.averageValue,
+        ]
+          .map(csvCell)
+          .join(',');
+        if (chars + line.length + 1 > MAX_SAMPLE_CHARS) {
+          truncated = true;
+          break;
+        }
+        lines.push(line);
+        chars += line.length + 1;
+      }
     }
   }
   return {
     csv: lines.join('\n'),
     rows: lines.length - 1,
     totalRows,
-    downsampled: stride > 1,
+    downsampled: stride > 1 || truncated,
   };
 }
 
@@ -263,10 +353,14 @@ export function writeReportsToDir(reports: TestReportData[], dir: string): Writt
     const csv = buildReportCsv(report);
     // CoW 写入：这些文件名可能已被其他分支硬链接共享，直接覆盖会改穿对方
     writeFileCoW(path.join(dir, csvFile), csv, 'utf-8');
-    writeFileCoW(path.join(dir, jsonFile), JSON.stringify(report, null, 2), 'utf-8');
-    // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值
+    // 原始采样点长表：让 AI 能看到每个监控列的逐点数据，而不是只有均值。
+    // 必须在剥离内联采样点之前算——老报告可能只有内联数据、没有 dataPoints 文件。
     const samples = buildReportSamplesCsv(report);
     if (samples.rows > 0) writeFileCoW(path.join(dir, samplesFile), samples.csv, 'utf-8');
+    // 报告 JSON 剥离内联采样点并分块写出：整份 report 一次性 JSON.stringify
+    // 在大报告（旧数据/导入数据内联数百万采样点）上会撞 V8 单字符串上限，
+    // 抛 `RangeError: Invalid string length`，导致创建/追加分析树失败。
+    writeJsonCoW(path.join(dir, jsonFile), stripInlineDataPoints(report));
     const header = csv.split('\n')[0] || '';
     out.push({
       reportId: report.id,
