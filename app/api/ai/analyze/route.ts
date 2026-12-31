@@ -13,11 +13,12 @@ import { nodeWorkspaceDir } from '@/src/server/storage/analysisTreeStore';
 import { collectAncestors } from '@/src/server/ai/analysisTreeLogic';
 import { ensureSamplesFiles } from '@/src/server/ai/reportToCsv';
 import { getReportById } from '@/src/server/storage/reportStore';
-import type { AnalysisTree } from '@/src/types/analysisTree';
+import { RESEARCH_HINT, buildGuidanceBlock } from '@/src/server/ai/analysisContext';
+import type { AnalysisTree, AnalysisCanvasBlock, AnalysisStep } from '@/src/types/analysisTree';
 
 export async function POST(request: NextRequest) {
   try {
-    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext } =
+    const { messages, clientId, bypass, treeId, nodeId, tree, ancestorContext, priorCanvas, priorAssistantText, priorSteps, autoResearch } =
       (await request.json()) as {
         messages: Array<{ role: string; content: unknown }>;
         clientId?: string;
@@ -29,6 +30,13 @@ export async function POST(request: NextRequest) {
         tree?: AnalysisTree;
         /** 客户端直接给祖先脉络文本（优先于 tree 计算） */
         ancestorContext?: string;
+        /** 续跑时前端带回的本轮已画好的画布块（保证服务端落库画布完整） */
+        priorCanvas?: AnalysisCanvasBlock[];
+        /** 续跑时前端带回的本轮已累积助手正文与步骤（保证落库完整） */
+        priorAssistantText?: string;
+        priorSteps?: AnalysisStep[];
+        /** 自主研究：服务端在同一请求内自动续跑（不停深挖） */
+        autoResearch?: boolean;
       };
     const modelName = process.env.AI_MODEL_NAME || 'gpt-4o-mini';
 
@@ -79,7 +87,19 @@ export async function POST(request: NextRequest) {
       } catch {
         files = [];
       }
-      workspaceHint = files.length
+      // 已有证据：列出 evidence/ 下的文件，让模型知道之前取证到哪一步、可继续复用
+      let evidenceFiles: string[] = [];
+      try {
+        const evDir = `${workspaceRoot}/evidence`;
+        if (existsSync(evDir)) evidenceFiles = readdirSync(evDir).filter((f) => !f.startsWith('.')).slice(0, 40);
+      } catch {
+        evidenceFiles = [];
+      }
+      const evidenceHint = evidenceFiles.length
+        ? `\n【已有证据】evidence/ 目录下已有 ${evidenceFiles.length} 个文件：${evidenceFiles.join('、')}。` +
+          '先用 readFile 读它们（尤其 evidence/INDEX.md 看清单）再决定还需补什么证据，不要重复取证。'
+        : '';
+      workspaceHint = (files.length
         ? `你的工作目录里有这些文件：${files.join('、')}。` +
           '分析前先用 listDataFiles 看可分析的数据（非 CSV 用 listDirectory 看全部），' +
           '再用 profileData 剖析（列类型/样本/分布/相关），然后结合用户想论证的结论选图（renderChart 等）画出，不要凭空编造数据。' +
@@ -88,28 +108,34 @@ export async function POST(request: NextRequest) {
           '用户问某个监控列的逐点采样、波动或要画采样曲线时，读 `.samples.csv`，或对已选报告用 getReportDataPoints（reportId+iteration+commandId）。'
         : '你的工作目录当前是空的（没有任何数据文件）。' +
           '如果用户提到报告，用 listReports + getReportDetail 取数据；需要某个监控列的逐点采样时用 getReportDataPoints（reportId+iteration+commandId）；' +
-          '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。';
+          '再决定是直接用报告数据做分析，还是建议用户在页面上先选中报告/导入数据；不要在工作目录里反复找文件。') + evidenceHint;
     }
-    // 研究流程：只在数据分析页（有 treeId/nodeId）出现，明确「侦探/助理」分工，
-    // 避免模型在该动手时只给建议、或在该收手时到处分叉跑机器。
-    const researchHint = treeId && nodeId
-      ? '【研究流程】你是侦探，负责思考与结论；系统里的用例测试/实验工具是助理，负责替你跑机器。' +
-        '分析时如果发现结论缺少数据支撑（样本太少、缺某个参数的对照组、缺某个监控指标），不要只给建议：' +
-        '① 先想清楚要验证什么假设、需要哪些数据；' +
-        '② 用 forkBranch 从当前节点开一条分支，把假设写进 note；' +
-        '③ 在该分支上 listExperimentPresets 找可复用环境（看 reachable 选在线主机），再 runExperiment 派实验（优先复用 sourceJobId，不要编造目标机或密码；reachable=false 的先说明阻塞或换在线环境，别盲目派）；' +
-        '④ 实验没结束就用 waitForJob 继续等，或先切到别的分支做别的方向；' +
-        '⑤ 结束后 saveJobResultToBranch 把结果写进该分支，再读文件分析；' +
-        '⑥ 多条分支都有可比较结论时，用 mergeBranches 合并继续研究，并在合并节点里说明各自结论。' +
-        '派实验前必须用一句话说明「要验证的假设、为什么现有数据不够」；一次只派必要实验；' +
-        '用户没有明确要求跑机器、只问现象/解释时，不要擅自派任务，先给分析结论。' +
-        '树与实验都是会改变系统状态的操作，会弹确认框，直接调用即可，由用户决定是否执行。'
-      : undefined;
-    const fullExtra = [extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
+    // 研究流程：**只在真正的自主研究请求**（autoResearch=true，前端点开自主研究并驱动时）才出现。
+    // 普通一问一答、新建空树的普通对话绝不能注入这段——否则它会无视用户意图、自己开跑某个案子。
+    //
+    // 重要：这里**不再硬编码任何具体研究靶心/主机名**。旧版把「Kunpeng920 queued_spin_lock 写丢失、
+    // analysis-252、vmcore-195」写死在这里，导致任何分析树（含刚建的空树）都被强行指向那个案子、
+    // 并"知道"那两台机器。研究目标应由用户在该树里提供的数据/证据自然承载，而非产品代码写死。
+    // 远程主机清单交给 remoteListHosts 工具按需获取，不在此点名。
+    // 研究流程：**只在真正的自主研究请求**（autoResearch=true）才出现。
+    // 用共享常量 RESEARCH_HINT，避免与 analysisContext.ts（服务端研究任务管理器用）漂移。
+    // 研究目标应由用户在该树里提供的数据/证据自然承载，产品代码不硬编码任何靶心/主机名。
+    const researchHint = treeId && nodeId && autoResearch ? RESEARCH_HINT : undefined;
+    // 树级「钉住指引」：用户为该分析树设定的研究守则/目标/限制/目标机器等。
+    // 从服务端树数据读取（不信任请求体，并行 worker 各自请求也都能拿到同一份），
+    // 放 system prompt 最前面、显式声明最高优先级（system 截断保 70% 头，放最前永不丢失）。
+    const guidanceBlock = treeId ? buildGuidanceBlock(treeId) : undefined;
+    const fullExtra = [guidanceBlock, extraSystem, workspaceHint, researchHint].filter(Boolean).join('\n\n') || undefined;
 
     // 带 treeId/nodeId 的是数据分析页：额外注册画布与数据剖析工具；
     // 全局助手（右下角）不传，只拿到通用操作工具，避免画布/分析类工具干扰
     const capability = treeId && nodeId ? 'analysis' : undefined;
+
+    // 推导本服务 base url：AI 通过 OpenAPI 调自身后端时据此拼请求。
+    // 优先用请求头里的 host（用户实际访问的地址），回退到 nextUrl 的 origin。
+    const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+    const proto = request.headers.get('x-forwarded-proto') || request.nextUrl.protocol.replace(':', '') || 'http';
+    const baseUrl = host ? `${proto}://${host}` : request.nextUrl.origin;
 
     const stream = await runAgentStream({
       messages,
@@ -121,6 +147,11 @@ export async function POST(request: NextRequest) {
       capability,
       treeId,
       nodeId,
+      baseUrl,
+      priorCanvas,
+      priorAssistantText,
+      priorSteps,
+      autoResearch,
     });
 
     return new Response(stream, { headers: SSE_HEADERS });

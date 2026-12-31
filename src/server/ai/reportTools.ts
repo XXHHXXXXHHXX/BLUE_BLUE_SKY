@@ -295,8 +295,15 @@ export async function runSmartAnalysis(
 
     let stdout = '';
     let stderr = '';
-    python.stdin.write(inputData);
-    python.stdin.end();
+    // Python 若在读完 stdin 前就退出（缺依赖/语法错），写入会触发 EPIPE；
+    // 无监听时是未捕获的 'error' 事件 → 直接崩掉整个服务进程。这里吞掉，交给 close 分支报错。
+    python.stdin.on('error', () => { /* EPIPE：进程已退出，close 回调会给出 stderr */ });
+    try {
+      python.stdin.write(inputData);
+      python.stdin.end();
+    } catch {
+      /* 同步写入异常：同上，等 close/error 事件 */
+    }
     python.stdout.on('data', (data) => {
       stdout += data.toString();
     });
@@ -317,6 +324,7 @@ export async function runSmartAnalysis(
       }
     });
     python.on('error', (err) => {
+      clearTimeout(timer);
       // 解释器缺失时给出可操作的提示，而不是裸 ENOENT
       const msg =
         (err as NodeJS.ErrnoException).code === 'ENOENT'
@@ -326,6 +334,8 @@ export async function runSmartAnalysis(
     });
     const timer = setTimeout(() => {
       python.kill('SIGTERM');
+      // 宽限期后强杀，避免个别 Python 忽略 SIGTERM 一直占着
+      setTimeout(() => { try { python.kill('SIGKILL'); } catch { /* 已退出 */ } }, 2000);
       reject(new Error('Python 分析引擎超时'));
     }, 30_000);
     python.on('close', () => clearTimeout(timer));

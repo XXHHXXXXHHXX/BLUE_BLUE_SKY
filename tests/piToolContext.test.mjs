@@ -10,8 +10,8 @@ import assert from 'node:assert/strict';
 import { createToolContext } from '../src/server/ai/pluginTypes.ts';
 
 test('createToolContext 只复制已知字段', () => {
-  const ctx = createToolContext({ clientId: 'c1', treeId: 't1', nodeId: 'n1', extra: 'x' });
-  assert.deepEqual(ctx, { clientId: 'c1', treeId: 't1', nodeId: 'n1' });
+  const ctx = createToolContext({ clientId: 'c1', treeId: 't1', nodeId: 'n1', baseUrl: 'http://h:5555', extra: 'x' });
+  assert.deepEqual(ctx, { clientId: 'c1', treeId: 't1', nodeId: 'n1', baseUrl: 'http://h:5555' });
 });
 
 test('createToolContext 缺省字段为 undefined', () => {

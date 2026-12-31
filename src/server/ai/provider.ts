@@ -12,8 +12,10 @@
 import { createOpenAI } from '@ai-sdk/openai';
 import { EnvHttpProxyAgent, fetch as undiciFetch } from 'undici';
 
-/** 等待模型返回响应头的上限（共享推理服务排队可能很久） */
-const HEADERS_TIMEOUT_MS = 10 * 60 * 1000;
+/** 等待模型返回响应头的上限（共享推理服务排队 + 推理模型长思考可能超过 10 分钟）。
+ * 必须与 pi 侧单请求超时（model.ts REQUEST_TIMEOUT_MS=30min）对齐，否则模型还在
+ * 思考就被 undici 按 10min 掐断 → `UND_ERR_HEADERS_TIMEOUT`，表现为「没回复」。 */
+const HEADERS_TIMEOUT_MS = 30 * 60 * 1000;
 /** 建连上限（经代理建连可能稍慢） */
 const CONNECT_TIMEOUT_MS = 30 * 1000;
 

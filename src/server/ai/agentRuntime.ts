@@ -17,6 +17,7 @@
  */
 import { runPiStream, SSE_HEADERS } from '../pi/stream';
 import type { ToolCapability } from './pluginTypes';
+import type { AnalysisCanvasBlock, AnalysisStep } from '../../types/analysisTree';
 
 /** 基础 system prompt；各插件可通过 promptHint 追加能力说明 */
 export const BASE_SYSTEM_PROMPT =
@@ -94,6 +95,17 @@ export interface AgentRunInput {
   /** 数据分析页当前树/节点：树操作与实验工具据此定位分支 */
   treeId?: string;
   nodeId?: string;
+  /** 蓝天系统自身 base url，供 AI 通过 OpenAPI 调自身后端 */
+  baseUrl?: string;
+  /** 续跑时带回本轮已画好的画布块，保证服务端累积完整、落库不丢图 */
+  priorCanvas?: AnalysisCanvasBlock[];
+  /** 续跑时带回本轮已累积的助手正文与步骤，保证落库的是完整一轮 */
+  priorAssistantText?: string;
+  priorSteps?: AnalysisStep[];
+  /** 自主研究：服务端在同一请求内自动续跑（见 PiRunInput.autoResearch） */
+  autoResearch?: boolean;
+  /** 服务端托管研究：剔除客户端工具，避免无浏览器时被拦下致本轮不落库 */
+  disableClientTools?: boolean;
 }
 
 /**
@@ -112,6 +124,12 @@ export async function runAgentStream(input: AgentRunInput): Promise<ReadableStre
     capability: input.capability,
     treeId: input.treeId,
     nodeId: input.nodeId,
+    baseUrl: input.baseUrl,
+    priorCanvas: input.priorCanvas,
+    priorAssistantText: input.priorAssistantText,
+    priorSteps: input.priorSteps,
+    autoResearch: input.autoResearch,
+    disableClientTools: input.disableClientTools,
   });
 }
 

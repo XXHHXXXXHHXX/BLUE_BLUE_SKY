@@ -23,9 +23,12 @@ interface AnalysisTreeState {
   activeTree: () => AnalysisTree | undefined;
   activeNode: () => AnalysisTreeNode | undefined;
 
-  fetchTrees: () => Promise<void>;
+  /** 拉取分析树列表。silent=true 时不翻 loading、且内容未变则不 set（供轮询用，避免闪烁）。 */
+  fetchTrees: (opts?: { silent?: boolean }) => Promise<void>;
   createTree: (input: { title?: string; reportIds: string[]; reportSummary: string; folderId?: string | null }) => Promise<AnalysisTree | null>;
   saveTree: (tree: AnalysisTree) => Promise<void>;
+  /** 更新某棵树的「钉住指引」（研究守则/目标/限制），保存到服务端 */
+  setGuidance: (treeId: string, guidance: string) => Promise<void>;
   removeTree: (treeId: string) => Promise<void>;
   moveTree: (treeId: string, folderId: string | null) => Promise<void>;
   createFolder: (name: string, parentId?: string | null) => Promise<void>;
@@ -49,6 +52,15 @@ interface AnalysisTreeState {
 
 function headers() {
   return { 'Content-Type': 'application/json', 'x-client-id': getClientId() };
+}
+
+/** 上次拉取到的树/目录快照（序列化串）：silent 轮询时内容不变就跳过 set，避免无谓重渲染。 */
+let lastTreesSnapshot = '';
+/** 上次 GET 拿到的 ETag：轮询时带上 If-None-Match，服务端数据没变就回 304，省掉整份大树传输。 */
+let lastTreesEtag = '';
+/** 任何写操作后置空：确保下一次 GET 一定重新拉全量（写后版本已变，缓存不再可信）。 */
+function invalidateTreesEtag() {
+  lastTreesEtag = '';
 }
 
 export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
@@ -89,13 +101,32 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     return tree.nodes.find((n) => n.id === get().activeNodeId);
   },
 
-  fetchTrees: async () => {
-    set({ loading: true });
+  fetchTrees: async (opts?: { silent?: boolean }) => {
+    const silent = opts?.silent === true;
+    // 轮询用 silent：不翻 loading（避免每次轮询都触发一次 loading→unloaded 的整页重渲染闪烁）
+    if (!silent) set({ loading: true });
     try {
-      const res = await fetch('/api/ai/analysis-trees', { headers: headers() });
+      const reqHeaders: Record<string, string> = { ...headers() };
+      if (lastTreesEtag) reqHeaders['If-None-Match'] = lastTreesEtag;
+      const res = await fetch('/api/ai/analysis-trees', { headers: reqHeaders });
+      // 304：数据未变，直接用本地缓存，跳过整份大树的下载+解析
+      if (res.status === 304) return;
+      const etag = res.headers.get('ETag');
+      if (etag) lastTreesEtag = etag;
       const data = (await res.json()) as { success?: boolean; trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
-      const trees = data.trees || [];
-      set({ trees, folders: data.folders || [], loaded: true });
+      // 服务端报错（500 等）时返回体没有 trees 字段，不能把本地树列表冲成空——
+      // 否则一次瞬时错误就会让整页树凭空消失。只有成功且真的带 trees 才更新。
+      if (!res.ok || data.success === false || !Array.isArray(data.trees)) return;
+      const trees = data.trees;
+      const folders = data.folders || [];
+      // 内容没变就不 set：轮询时服务端数据常无变化，跳过可避免每 2.5s 无谓重渲染
+      // （每次 set 都会换掉 trees 数组身份 → activeTree/nodeChain 全新 → 整页刷新闪烁）。
+      const serialized = JSON.stringify({ trees, folders });
+      if (silent && serialized === lastTreesSnapshot) {
+        return;
+      }
+      lastTreesSnapshot = serialized;
+      set({ trees, folders, loaded: true });
       if (!get().activeTreeId && trees.length) {
         // 优先恢复上次查看的树（localStorage），失效则退回第一棵
         let remembered: string | null = null;
@@ -104,11 +135,12 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
         set({ activeTreeId: target.id });
       }
     } finally {
-      set({ loading: false });
+      if (!silent) set({ loading: false });
     }
   },
 
   createTree: async (input) => {
+    invalidateTreesEtag();
     const res = await fetch('/api/ai/analysis-trees', {
       method: 'POST',
       headers: headers(),
@@ -128,6 +160,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   },
 
   saveTree: async (tree) => {
+    invalidateTreesEtag();
     const res = await fetch('/api/ai/analysis-trees', {
       method: 'POST',
       headers: headers(),
@@ -137,7 +170,24 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
     if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
   },
 
+  setGuidance: async (treeId, guidance) => {
+    const tree = get().trees.find((t) => t.id === treeId);
+    if (!tree) return;
+    // 先乐观更新本地，UI 立即反映
+    const next: AnalysisTree = { ...tree, guidance, updatedAt: Date.now() };
+    set((s) => ({ trees: s.trees.map((t) => (t.id === treeId ? next : t)) }));
+    invalidateTreesEtag();
+    const res = await fetch('/api/ai/analysis-trees', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({ tree: next }),
+    });
+    const data = (await res.json()) as { trees?: AnalysisTree[]; folders?: AnalysisFolder[] };
+    if (data.trees) set({ trees: data.trees, folders: data.folders || get().folders });
+  },
+
   removeTree: async (treeId) => {
+    invalidateTreesEtag();
     const res = await fetch(`/api/ai/analysis-trees?treeId=${encodeURIComponent(treeId)}`, {
       method: 'DELETE',
       headers: headers(),
@@ -158,6 +208,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   },
 
   moveTree: async (treeId, folderId) => {
+    invalidateTreesEtag();
     const res = await fetch('/api/ai/analysis-trees', {
       method: 'PATCH',
       headers: headers(),
@@ -168,6 +219,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   },
 
   createFolder: async (name, parentId = null) => {
+    invalidateTreesEtag();
     const res = await fetch('/api/ai/analysis-trees', {
       method: 'PATCH',
       headers: headers(),
@@ -178,6 +230,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   },
 
   renameFolder: async (folderId, name) => {
+    invalidateTreesEtag();
     const res = await fetch('/api/ai/analysis-trees', {
       method: 'PATCH',
       headers: headers(),
@@ -188,6 +241,7 @@ export const useAnalysisTreeStore = create<AnalysisTreeState>((set, get) => ({
   },
 
   removeFolder: async (folderId) => {
+    invalidateTreesEtag();
     const res = await fetch(`/api/ai/analysis-trees?folderId=${encodeURIComponent(folderId)}`, {
       method: 'DELETE',
       headers: headers(),

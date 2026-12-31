@@ -23,9 +23,6 @@ import {
   summarizeReport,
 } from './reportTools';
 import type { AiPlugin } from './pluginTypes';
-import { topologyPlugin } from './topologyPlugin';
-import { testPlugin } from './testPlugin';
-import { operationPlugin } from './operationPlugin';
 import { uiPlugin } from './uiPlugin';
 import { canvasPlugin } from './canvasPlugin';
 import { fsPlugin } from './fsPlugin';
@@ -33,6 +30,8 @@ import { dataPlugin } from './dataPlugin';
 import { analysisTreePlugin } from './analysisTreePlugin';
 import { experimentPlugin } from './experimentPlugin';
 import { skillPlugin } from './skillPlugin';
+import { apiPlugin } from './apiPlugin';
+import { remotePlugin } from './remotePlugin';
 
 /** 报告查询插件 */
 const reportQueryPlugin: AiPlugin = {
@@ -260,9 +259,7 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   webPlugin,
   utilityPlugin,
   exportPlugin,
-  topologyPlugin,
-  testPlugin,
-  operationPlugin,
+  apiPlugin,
   uiPlugin,
   canvasPlugin,
   fsPlugin,
@@ -270,4 +267,5 @@ export const BUILTIN_PLUGINS: AiPlugin[] = [
   analysisTreePlugin,
   experimentPlugin,
   skillPlugin,
+  remotePlugin,
 ];

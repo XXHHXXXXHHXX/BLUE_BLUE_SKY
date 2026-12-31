@@ -55,6 +55,8 @@ interface AnalysisLiveState {
   setSteps: (key: string, steps: AnalysisStep[]) => void;
   /** 运行结束：移除该分支的运行态 */
   finish: (key: string) => void;
+  /** 清掉某棵树所有分支的运行态（停止自主研究时用，避免「本树N个分支并行研究中」标签残留） */
+  clearTree: (treeId: string) => void;
   setError: (key: string, msg: string) => void;
   /** 暂停等待用户确认 */
   setPending: (key: string, approvals: ApprovalLite[], text: string) => void;
@@ -142,6 +144,14 @@ export const useAnalysisLiveStore = create<AnalysisLiveState>((set, get) => ({
     set((s) => ({ runs: patchRun(s.runs, key, { liveReasoning: (s.runs[key]?.liveReasoning || '') + text }) })),
   setCanvas: (key, blocks) => set((s) => ({ runs: patchRun(s.runs, key, { liveCanvas: blocks }) })),
   setSteps: (key, steps) => set((s) => ({ runs: patchRun(s.runs, key, { liveSteps: steps }) })),
+
+  clearTree: (treeId) => {
+    const runs = get().runs;
+    const rest = Object.fromEntries(Object.entries(runs).filter(([, r]) => r.treeId !== treeId));
+    if (Object.keys(rest).length === Object.keys(runs).length) return;
+    set({ runs: rest });
+    if (!Object.values(rest).some((r) => r.streaming)) stopTicker();
+  },
 
   finish: (key) => {
     const { [key]: _removed, ...rest } = get().runs;

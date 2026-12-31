@@ -89,8 +89,16 @@ export async function getPiRuntime(): Promise<PiRuntime> {
     );
 
     // 自定义 fetch：走环境变量代理 + 10 分钟响应头超时（共享 vLLM 会排队）
+    // timeoutMs 是「单次模型请求」的整体超时（OpenAI SDK 默认仅 10 分钟）。推理模型一次
+    // 深研究的长思考/长结论很容易超过 10 分钟，超时会被 abort → 前端只看到 error、节点没回复。
+    // 这里放宽到 30 分钟，交给上层 abort（用户停止）控制，避免长研究被误杀。
+    const REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
     const streamFn: StreamFn = (m: Model<any>, context: any, options?: any) =>
-      models.streamSimple(m, context, { ...(options as SimpleStreamOptions), fetch: aiFetchImpl });
+      models.streamSimple(m, context, {
+        ...(options as SimpleStreamOptions),
+        timeoutMs: REQUEST_TIMEOUT_MS,
+        fetch: aiFetchImpl,
+      });
 
     console.info(
       `[AI Agent] pi 底座就绪：模型 ${modelName} · 窗口 ${contextWindow} · 输出 ${maxTokens}`,

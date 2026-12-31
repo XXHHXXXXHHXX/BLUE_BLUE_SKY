@@ -2086,6 +2086,86 @@ body.ef-skin .ef-tree-canvas {
   background:
     radial-gradient(circle, color-mix(in srgb, var(--ef-accent) 12%, transparent) 1px, transparent 1px) 0 0 / 18px 18px;
 }
+/* 放大到独立窗口的拓扑画布：撑满弹窗高度、可滚动 */
+body.ef-skin .ef-tree-canvas-expanded {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  border-radius: 6px;
+}
+/* 放大窗口：左侧终端节点列表 + 右侧拓扑，两栏布局 */
+body.ef-skin .ef-tree-expanded-wrap {
+  display: flex;
+  height: 100%;
+  gap: 10px;
+}
+body.ef-skin .ef-tree-leaf-panel {
+  flex: 0 0 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding: 8px;
+  border-right: 1px solid var(--ef-rule);
+}
+body.ef-skin .ef-tree-leaf-group { display: flex; flex-direction: column; gap: 6px; }
+body.ef-skin .ef-tree-leaf-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ef-ink-2);
+}
+body.ef-skin .ef-leaf-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ef-ink-3);
+  background: var(--ef-chip);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+body.ef-skin .ef-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+body.ef-skin .ef-dot-wait { background: #f59e0b; }
+body.ef-skin .ef-dot-done { background: #12b5a5; }
+body.ef-skin .ef-tree-leaf-empty { font-size: 11px; color: var(--ef-ink-3); padding: 2px 4px; }
+body.ef-skin .ef-tree-leaf-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+body.ef-skin .ef-tree-leaf-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--ef-rule);
+  border-radius: 5px;
+  background: var(--ef-panel);
+  cursor: pointer;
+  transition: background-color 0.12s var(--ef-ease), border-color 0.12s var(--ef-ease);
+}
+body.ef-skin .ef-tree-leaf-item:hover { background: var(--ef-accent-soft); border-color: var(--ef-accent-edge); }
+body.ef-skin .ef-tree-leaf-item.is-active { background: #e6f4ff; border-color: #1677ff; }
+body.ef-skin .ef-tree-leaf-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--ef-ink);
+}
+body.ef-skin .ef-leaf-badge {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+body.ef-skin .ef-leaf-badge.is-empty { background: #fef3c7; color: #b45309; }
+body.ef-skin .ef-leaf-badge.is-done { background: #d1fae5; color: #047857; }
 body.ef-skin .ef-tree-active-hint {
   padding: 6px 10px;
   border-top: 1px solid var(--ef-rule);
@@ -2108,12 +2188,36 @@ body.ef-skin .ef-analysis-center {
 }
 body.ef-skin .ef-analysis-tabs {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--ef-rule);
   flex: none;
+}
+/* 选项栏每一行：固定结构，避免切分支时元素增删导致整行左右抖动 */
+body.ef-skin .ef-tabs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+/* 撑开中间空隙，让右对齐组位置稳定 */
+body.ef-skin .ef-tabs-spacer { flex: 1 1 auto; min-width: 8px; }
+/* 第二行（分支路径 + 操作）；未激活时不渲染，但激活时高度稳定 */
+body.ef-skin .ef-tabs-info {
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px dashed var(--ef-rule-soft);
+  margin-top: 2px;
+  min-height: 30px;
+}
+body.ef-skin .ef-auto-concurrency {
+  font-size: 12px;
+  color: var(--ef-ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
 }
 body.ef-skin .ef-analysis-messages {
   flex: 1;
@@ -2265,10 +2369,11 @@ body.ef-skin .ef-workspace-pre {
 
 /* 分析页：当前分支路径 */
 body.ef-skin .ef-branch-path {
-  margin-left: auto;
+  margin-left: 0;
   font-size: 11px;
   color: var(--ef-ink-3);
-  max-width: 55%;
+  flex: 0 1 auto;
+  max-width: 60%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2419,6 +2524,24 @@ body.ef-skin .ef-live-step-detail {
   white-space: nowrap;
   color: var(--ef-ink-3);
   font-family: var(--ef-font-mono);
+}
+/* 历史节点里的「运行过程」折叠区 */
+body.ef-skin .ef-history-steps { margin: 4px 0 8px; }
+body.ef-skin .ef-history-steps-toggle {
+  font-size: 11px;
+  color: var(--ef-ink-3);
+  padding: 0 4px;
+  height: auto;
+}
+body.ef-skin .ef-history-steps .ef-live-steps { margin-bottom: 0; }
+body.ef-skin .ef-live-step-reasoning {
+  flex: 1;
+  min-width: 0;
+  color: var(--ef-ink-2);
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+  font-size: 11px;
 }
 body.ef-skin .ef-live-reasoning {
   margin-bottom: 8px;
